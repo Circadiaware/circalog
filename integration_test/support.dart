@@ -1,6 +1,18 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+
+/// A dedicated integration-test database shared by the two test processes.
+/// Production path resolution is unchanged; this path is never the
+/// application-support diary file, so a test cannot delete real diary data.
+String integrationTestDatabasePath() {
+  return p.join(
+    Directory.systemTemp.path,
+    'circalog-integration',
+    'circalog.sqlite',
+  );
+}
 
 /// Pumps in real time until the finder matches or the deadline expires. The
 /// integration binding runs with real asynchronous I/O, unlike widget tests.

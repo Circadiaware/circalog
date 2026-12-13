@@ -9,7 +9,7 @@
 - Material UI 1.13.0 (the official Material library used by the Flutter 3.50 scaffold).
 - Local store: `sqlite3` 3.9.3 with its bundled native library, reporting SQLite 3.54.1 at runtime. `sqlite3_flutter_libs` is end-of-life and is not used; the acquisition check is recorded in decision 0001.
 - Paths: `path_provider` 2.1.6 and `path` 1.9.1.
-- Database path class: the process-independent application-support directory, `<application-support>/circalog.sqlite`, with WAL and shared-memory companions. The directory is created on first use and the same file is shared by every process of the application.
+- Database path class: production uses the process-independent application-support directory, `<application-support>/circalog.sqlite`, with WAL and shared-memory companions. The directory is created on first use and the same file is shared by every process of the application. The Windows integration tests use a dedicated `<system-temp>/circalog-integration/circalog.sqlite` shared by the two test processes and delete only that path; they never open or delete application-support diary data. Production path resolution in `lib/platform/path_provider_adapter.dart` is unchanged.
 - Test and integration harness: `flutter_test`, `test` 1.32.0 (the release compatible with the Flutter-pinned `test_api` 0.7.14) and the Flutter `integration_test` SDK package.
 
 ## Included commits
@@ -32,12 +32,13 @@ The accumulated chronological version is 0.8.0; the release commit carries 0.8.0
 |---|---|
 | `flutter analyze` | No issues found. |
 | `flutter test` | 44 tests passed. |
-| `flutter test integration_test/start_sleep_test.dart -d windows` | Passed. Built `build/windows/x64/runner/Debug/circalog.exe`; the first process showed `End sleep` and its elapsed label after one tap, and a second connection found one open Sleep row for Me. |
-| `flutter test integration_test/end_sleep_test.dart -d windows` | Passed. A separate process found the open sleep, ended it once, showed `Closed` and `Me · Sleep ended HH:mm`, corrected only the start through History while the end stayed fixed, and then verified one closed Sleep row, no open sleep, the original end instant, and start 23:00. |
+| `flutter test integration_test/start_sleep_test.dart -d windows` | Passed. Built `build/windows/x64/runner/Debug/circalog.exe`; the first process used `<system-temp>/circalog-integration/circalog.sqlite`, showed `End sleep` and its elapsed label after one tap, and a second connection found one open Sleep row for Me. |
+| `flutter test integration_test/end_sleep_test.dart -d windows` | Passed. A separate process used the same dedicated test path, found the open sleep, ended it once, showed `Closed` and `Me · Sleep ended HH:mm`, corrected only the start through History while the end stayed fixed, and then verified one closed Sleep row, no open sleep, the original end instant, and start 23:00. |
 | `flutter test integration_test/end_sleep_test.dart -d windows` (second run) | Passed. No open sleep was found, `Start sleep` and the closed state were shown, and no entry was invented. |
 | `flutter build windows --release` | Built `build/windows/x64/runner/Release/circalog.exe`. |
 | `flutter devices` | Windows desktop and Edge web only; no Android device or emulator was started. |
 | `dart run tool/semver.dart --apply --before-merge` | Seven qualifying features from 0.1.0+1; wrote 0.8.0+2. |
+| SHA-256 of the real application-support database before and after two runs of the start and end integration processes | Identical before and after; the tests used only `<system-temp>/circalog-integration/circalog.sqlite`. |
 
 Database integrity in the end process: `PRAGMA integrity_check` returned `ok` and `PRAGMA foreign_key_check` returned no rows after the end and the History correction.
 
@@ -64,6 +65,7 @@ Database integrity in the end process: `PRAGMA integrity_check` returned `ok` an
 - The Task 1.7 tests and implementation were prepared together during the Windows integration build, so the first Task 1.7 test run was green rather than red. The behavior is verified by the named tests.
 - The Task 1.6 commit also carried the then-unused editor strings because they were added while preparing Task 1.7. They became active in Task 1.7.
 - Windows can briefly lock a just-closed test database while an external scanner releases it; the test cleanup retries for a short period and never changes shipped store behavior.
+- The integration tests never touch application-support diary data: they resolve `<system-temp>/circalog-integration/circalog.sqlite` themselves and delete only that path. Production path resolution remains the application-support adapter.
 
 ## Stop point
 

@@ -5,7 +5,6 @@ import 'package:sqlite3/sqlite3.dart';
 
 import 'package:circalog/app/app.dart';
 import 'package:circalog/data/sqlite_store.dart';
-import 'package:circalog/platform/path_provider_adapter.dart';
 
 import 'support.dart';
 
@@ -15,7 +14,7 @@ void main() {
   testWidgets('second process ends the open sleep and corrects its start', (
     tester,
   ) async {
-    final path = await defaultDatabasePath();
+    final path = integrationTestDatabasePath();
 
     await tester.pumpWidget(CircalogApp(databasePath: path));
     await pumpUntilFound(tester, find.byKey(const Key('tile-t-sleep')));

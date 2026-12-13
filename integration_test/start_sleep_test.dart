@@ -4,7 +4,6 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:circalog/app/app.dart';
 import 'package:circalog/data/sqlite_store.dart';
-import 'package:circalog/platform/path_provider_adapter.dart';
 
 import 'support.dart';
 
@@ -14,7 +13,7 @@ void main() {
   testWidgets('first process starts sleep and records the open entry', (
     tester,
   ) async {
-    final path = await defaultDatabasePath();
+    final path = integrationTestDatabasePath();
     deleteDatabaseFiles(path);
 
     await tester.pumpWidget(CircalogApp(databasePath: path));
