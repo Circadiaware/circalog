@@ -11,6 +11,7 @@ import '../domain/person.dart';
 import 'local_store.dart';
 import 'mapping.dart';
 import 'schema.dart';
+import 'settings_store.dart';
 
 /// Durable SQLite implementation of [LocalStore]. Every write runs in a
 /// `BEGIN IMMEDIATE` transaction; the operation receipt is checked before the
@@ -46,32 +47,57 @@ final class SqliteStore implements LocalStore {
 
   @override
   Future<Person> ensureDefaultPerson() async {
-    final existing = _database.select(
-      'SELECT * FROM persons ORDER BY created_at_utc ASC, id ASC LIMIT 1',
-    );
-    if (existing.isNotEmpty) {
-      return personFromRow(existing.first);
+    _database.execute('BEGIN IMMEDIATE');
+    try {
+      final marker = _readSchemaMeta(seedPersonMarker);
+      if (marker != null) {
+        final existing = _personById(marker);
+        if (existing != null) {
+          _database.execute('COMMIT');
+          return existing;
+        }
+        // A reset flow must clear the marker. If the row is nevertheless
+        // missing, create a fresh Me rather than leaving the app unusable.
+        final replacement = Person(
+          id: PersonId(newId()),
+          displayName: defaultPersonName,
+        );
+        _insertPerson(replacement);
+        _writeSchemaMeta(seedPersonMarker, replacement.id.value);
+        _database.execute('COMMIT');
+        return replacement;
+      }
+      final first = _firstPerson();
+      if (first != null) {
+        _writeSchemaMeta(seedPersonMarker, first.id.value);
+        _database.execute('COMMIT');
+        return first;
+      }
+      final person = Person(
+        id: PersonId(newId()),
+        displayName: defaultPersonName,
+      );
+      _insertPerson(person);
+      _writeSchemaMeta(seedPersonMarker, person.id.value);
+      _database.execute('COMMIT');
+      return person;
+    } catch (_) {
+      _database.execute('ROLLBACK');
+      rethrow;
     }
-    final person = Person(id: PersonId(newId()), displayName: 'Me');
-    _database.execute(
-      'INSERT INTO persons (id, display_name, created_at_utc) VALUES (?, ?, ?)',
-      <Object?>[
-        person.id.value,
-        person.displayName,
-        _nowUtc().toIso8601String(),
-      ],
-    );
-    return person;
   }
 
   @override
   Future<List<EventType>> ensureDefaultTypes() async {
     _database.execute('BEGIN IMMEDIATE');
     try {
-      for (final type in _defaultTypes) {
-        if (_eventTypeById(type.id.value) == null) {
-          _insertEventType(type);
+      if (_readSchemaMeta(seedTypesMarker) == null) {
+        for (final type in defaultEventTypes) {
+          if (_eventTypeById(type.id.value) == null) {
+            _insertEventType(type);
+          }
         }
+        _writeSchemaMeta(seedTypesMarker, '1');
       }
       _database.execute('COMMIT');
     } catch (_) {
@@ -168,6 +194,17 @@ final class SqliteStore implements LocalStore {
         .first;
     return row['count']! as int;
   }
+
+  @override
+  Future<int> countPersons() async {
+    final row = _database
+        .select('SELECT COUNT(*) AS count FROM persons')
+        .first;
+    return row['count']! as int;
+  }
+
+  @override
+  SettingsStore get settings => SettingsStore(_database);
 
   @override
   Future<Person?> personById(PersonId personId) async {
@@ -349,6 +386,40 @@ final class SqliteStore implements LocalStore {
     return rows.isEmpty ? null : personFromRow(rows.first);
   }
 
+  Person? _firstPerson() {
+    final rows = _database.select(
+      'SELECT * FROM persons ORDER BY created_at_utc ASC, id ASC LIMIT 1',
+    );
+    return rows.isEmpty ? null : personFromRow(rows.first);
+  }
+
+  void _insertPerson(Person person) {
+    _database.execute(
+      'INSERT INTO persons (id, display_name, created_at_utc) VALUES (?, ?, ?)',
+      <Object?>[
+        person.id.value,
+        person.displayName,
+        _nowUtc().toIso8601String(),
+      ],
+    );
+  }
+
+  String? _readSchemaMeta(String key) {
+    final rows = _database.select(
+      'SELECT value FROM schema_meta WHERE key = ?',
+      <Object?>[key],
+    );
+    return rows.isEmpty ? null : rows.first['value']! as String;
+  }
+
+  void _writeSchemaMeta(String key, String value) {
+    _database.execute(
+      'INSERT INTO schema_meta (key, value) VALUES (?, ?) '
+      'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      <Object?>[key, value],
+    );
+  }
+
   EventType? _eventTypeById(String typeId) {
     final rows = _database.select(
       'SELECT * FROM event_types WHERE id = ?',
@@ -441,20 +512,3 @@ final class SqliteStore implements LocalStore {
 
   DateTime _nowUtc() => DateTime.now().toUtc();
 }
-
-const List<EventType> _defaultTypes = <EventType>[
-  EventType(
-    id: EventTypeId('t-sleep'),
-    name: 'Sleep',
-    kind: EventTypeKind.interval,
-    pinned: true,
-    pinnedPosition: 0,
-  ),
-  EventType(
-    id: EventTypeId('t-coffee'),
-    name: 'Coffee',
-    kind: EventTypeKind.instant,
-    pinned: true,
-    pinnedPosition: 1,
-  ),
-];

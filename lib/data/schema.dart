@@ -1,8 +1,34 @@
 import 'package:sqlite3/sqlite3.dart';
 
+import '../domain/event_type.dart';
+import '../domain/ids.dart';
+
 /// Schema version 1. Migrations are applied in order; the adapter owns them
 /// because the plan uses direct SQL rather than a generator.
 const int currentSchemaVersion = 1;
+
+/// Seed definitions. Markers live in schema_meta so a one-time seed is never
+/// repeated and deleted or renamed definitions are not resurrected.
+const String defaultPersonName = 'Me';
+const String seedPersonMarker = 'seed.default_person.v1';
+const String seedTypesMarker = 'seed.default_types.v1';
+
+const List<EventType> defaultEventTypes = <EventType>[
+  EventType(
+    id: EventTypeId('t-sleep'),
+    name: 'Sleep',
+    kind: EventTypeKind.interval,
+    pinned: true,
+    pinnedPosition: 0,
+  ),
+  EventType(
+    id: EventTypeId('t-coffee'),
+    name: 'Coffee',
+    kind: EventTypeKind.instant,
+    pinned: true,
+    pinnedPosition: 1,
+  ),
+];
 
 void migrateToLatest(Database database) {
   final version = _readUserVersion(database);
@@ -99,6 +125,12 @@ void _createVersion1(Database database) {
   ''');
   database.execute('''
     CREATE TABLE schema_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    ) STRICT
+  ''');
+  database.execute('''
+    CREATE TABLE app_settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     ) STRICT

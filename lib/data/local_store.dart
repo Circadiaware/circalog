@@ -3,6 +3,7 @@ import '../domain/event_type.dart';
 import '../domain/ids.dart';
 import '../domain/operation.dart';
 import '../domain/person.dart';
+import 'settings_store.dart';
 
 /// The store port used by controllers and tests. The shipped implementation is
 /// a real durable SQLite file; an in-memory store is a test double only.
@@ -28,6 +29,11 @@ abstract interface class LocalStore {
   );
 
   Future<int> countEvents(PersonId personId);
+
+  Future<int> countPersons();
+
+  /// Device-local settings, including the selected person.
+  SettingsStore get settings;
 
   Future<Person?> personById(PersonId personId);
 
