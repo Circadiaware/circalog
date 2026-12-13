@@ -19,6 +19,22 @@ Future<void> pumpUntilFound(
   fail('Timed out waiting for $finder');
 }
 
+/// Pumps in real time until the finder matches nothing or the deadline expires.
+Future<void> pumpUntilGone(
+  WidgetTester tester,
+  Finder finder, {
+  Duration timeout = const Duration(seconds: 45),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (DateTime.now().isBefore(deadline)) {
+    await tester.pump(const Duration(milliseconds: 100));
+    if (finder.evaluate().isEmpty) {
+      return;
+    }
+  }
+  fail('Timed out waiting for $finder to disappear');
+}
+
 /// Removes the test application-support database and its WAL companions. Used
 /// only by the first process of the two-process sleep journey.
 void deleteDatabaseFiles(String path) {

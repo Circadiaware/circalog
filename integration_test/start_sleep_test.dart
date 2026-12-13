@@ -26,6 +26,9 @@ void main() {
 
     final receipt = find.textContaining('Sleep saved');
     expect(receipt, findsOneWidget);
+    expect(find.text('End sleep'), findsOneWidget);
+    expect(find.text('Start sleep'), findsNothing);
+    expect(find.textContaining('since '), findsOneWidget);
 
     final verification = await SqliteStore.open(path);
     final person = await verification.ensureDefaultPerson();
