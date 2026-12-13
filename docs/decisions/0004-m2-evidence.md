@@ -19,22 +19,28 @@
 | `329da5e` | feat(types): add pins, deterministic order and milestones |
 | `a611064` | feat(entries): add tags, notes, links and ordered questions |
 | `95c7048` | feat(entries): add configurable Undo and recoverable Delete |
+| `36199ab` | fix(profiles): refresh person-scoped views on selection change |
 
-The validation commit carries this record and `integration_test/m2_journey_test.dart`. The accumulated chronological version is 0.12.0; the release commit carries 0.12.0+3 because the build number is incremented once by that version commit and is not derived from SemVer.
+The validation commit carries this record and the History regression plus Windows journey updates. The chronological arithmetic from `main` is four features and one review fix.
+
+There are two release commits because the review fix arrived after the first release commit and history was not rewritten. The first release commit `ba448ce` carries 0.12.0+3. The review fix `36199ab` follows it, and the second accumulated release commit carries 0.12.1+4. The build number increments once per version commit, so the second release reads the first release as its base rather than restarting from the pre-release build. The eventual milestone merge message must carry the same explanation.
+
 
 ## Commands and results
 
 | Command | Result |
 |---|---|
 | `flutter analyze` | No issues found. |
-| `flutter test` | 70 tests passed. |
+| `flutter test` | 71 tests passed. |
 | `flutter test test/data/migration_test.dart` | 1 test passed: a version 1 database with a person, type, closed event, revision and selected-person setting migrated to version 4 with every value preserved. |
-| `flutter test integration_test/m2_journey_test.dart -d windows` | 2 tests passed. Built `build/windows/x64/runner/Debug/circalog.exe`. |
+| `flutter test integration_test/m2_journey_test.dart -d windows` | 2 tests passed. Built `build/windows/x64/runner/Debug/circalog.exe`. History is read before and after switching person in both directions. |
 | `flutter test integration_test/start_sleep_test.dart -d windows` | Passed; first process started Sleep with a dedicated test database. |
 | `flutter test integration_test/end_sleep_test.dart -d windows` | Passed; second process found the open Sleep, ended it once, corrected only the start, and kept the end fixed. |
 | `flutter build windows --release` | Built `build/windows/x64/runner/Release/circalog.exe`. |
-| `dart run tool/semver.dart --apply --before-merge` | Four qualifying features from 0.8.0+2; wrote 0.12.0+3. |
-| `dart run tool/semver.dart --check` | The release commit is checked after it is written; result recorded in the delivery report. |
+| `dart run tool/semver.dart --apply --before-merge` before the first release | Four qualifying features from 0.8.0+2; wrote 0.12.0+3. |
+| `dart run tool/semver.dart --apply --before-merge` after the review fix | Recomputes the build from the merge base and wrote 0.12.1+3; this is not the expected build 4. |
+| `dart run tool/semver.dart --apply --base ba448ce` | The documented idempotent second-release path: one review fix from the first release `0.12.0+3`, writing 0.12.1+4. |
+| `dart run tool/semver.dart --check --base ba448ce` | The second release commit is checked after it is written; result recorded in the delivery report. |
 
 Database integrity: both integration journeys finish with `PRAGMA integrity_check` returning `ok` and `PRAGMA foreign_key_check` returning no rows. The migration test performs the same checks after reopening the migrated file. A separate test proves a replayed operation remains `AlreadyApplied` and never duplicates an entry.
 
