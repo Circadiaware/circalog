@@ -6,15 +6,20 @@ import 'profiles_screen.dart';
 import 'questions_screen.dart';
 import 'types_screen.dart';
 
-/// More groups local customization and device settings. M2 adds people here;
-/// types and questions join the same list in their own tasks.
-class MoreScreen extends StatelessWidget {
+/// More groups local customization and device settings.
+class MoreScreen extends StatefulWidget {
   const MoreScreen({super.key, required this.controller});
 
   final LogController controller;
 
   @override
+  State<MoreScreen> createState() => _MoreScreenState();
+}
+
+class _MoreScreenState extends State<MoreScreen> {
+  @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
     return ListView(
       padding: const EdgeInsets.all(16),
       children: <Widget>[
@@ -64,11 +69,68 @@ class MoreScreen extends StatelessWidget {
           },
         ),
         const Divider(),
+        ListTile(
+          key: const Key('more-undo-window'),
+          leading: const Icon(Icons.undo),
+          title: const Text(CircalogStrings.undoWindow),
+          subtitle: Text(
+            CircalogStrings.undoWindowValue(
+              controller.store.settings.undoWindowMinutes,
+            ),
+          ),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: _editUndoWindow,
+        ),
+        const Divider(),
         const ListTile(
           leading: Icon(Icons.lock_outline),
           title: Text(CircalogStrings.moreLocalOnly),
         ),
       ],
     );
+  }
+
+  Future<void> _editUndoWindow() async {
+    final controller = widget.controller;
+    final text = TextEditingController(
+      text: controller.store.settings.undoWindowMinutes.toString(),
+    );
+    final minutes = await showDialog<int>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text(CircalogStrings.undoWindow),
+        content: TextField(
+          key: const Key('undo-window-field'),
+          controller: text,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+            labelText: CircalogStrings.undoWindow,
+            helperText: CircalogStrings.undoWindowHelp,
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text(CircalogStrings.cancel),
+          ),
+          FilledButton(
+            key: const Key('undo-window-save'),
+            onPressed: () {
+              final parsed = int.tryParse(text.text.trim());
+              Navigator.of(context).pop(parsed);
+            },
+            child: const Text(CircalogStrings.save),
+          ),
+        ],
+      ),
+    );
+    text.dispose();
+    if (minutes == null) {
+      return;
+    }
+    controller.store.settings.undoWindowMinutes = minutes;
+    if (mounted) {
+      setState(() {});
+    }
   }
 }

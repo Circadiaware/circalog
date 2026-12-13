@@ -131,6 +131,30 @@ abstract final class CircalogStrings {
 
   static String tagsLine(String tags) => 'Tags: $tags';
 
+  static const String nothingToUndo = 'Nothing to undo.';
+  static const String undoAnyway = 'Undo anyway';
+  static const String undoChangedTitle = 'This entry changed';
+  static String undoEnded(String typeName) =>
+      'Undo · $typeName end removed; entry is open again';
+  static String undoStarted(String typeName) =>
+      'Undo · $typeName start retracted';
+  static const String showDeleted = 'Show deleted';
+  static const String deleted = 'Deleted';
+  static const String restore = 'Restore';
+  static const String deleteEntry = 'Delete entry';
+  static const String deleteEntryConfirm =
+      'Delete this entry? It is kept as a recoverable row and can be restored '
+      'from Show deleted.';
+  static const String entryDeleted = 'Entry deleted · recoverable';
+  static const String entryRestored = 'Entry restored';
+  static const String undoWindow = 'Undo window';
+  static const String undoWindowHelp =
+      'The grace period for Undo last step on a start or an end.';
+
+  static String undoExpired(int minutes) =>
+      'The $minutes min Undo window has passed.';
+  static String undoWindowValue(int minutes) => '$minutes min';
+
   static const String localStoreUnavailable =
       'The local diary could not be opened.';
 

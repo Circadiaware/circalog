@@ -135,6 +135,64 @@ final class AnswerQuestion extends DiaryOperation {
   final String? value;
 }
 
+/// Reopens an interval ended by the last step. The end is cleared only here;
+/// a normal correction never moves it.
+final class UndoEnd extends DiaryOperation {
+  UndoEnd({
+    required super.operationId,
+    required super.personId,
+    required super.requestedAt,
+    required this.eventId,
+    required this.expectedRevision,
+  });
+
+  final EventId eventId;
+  final RevisionId expectedRevision;
+}
+
+/// Retracts a start by writing a tombstone revision. The row, its revision
+/// chain and its details remain recoverable.
+final class UndoStart extends DiaryOperation {
+  UndoStart({
+    required super.operationId,
+    required super.personId,
+    required super.requestedAt,
+    required this.eventId,
+    required this.expectedRevision,
+  });
+
+  final EventId eventId;
+  final RevisionId expectedRevision;
+}
+
+/// Marks an entry deleted without removing the row, so it can be restored.
+final class DeleteEvent extends DiaryOperation {
+  DeleteEvent({
+    required super.operationId,
+    required super.personId,
+    required super.requestedAt,
+    required this.eventId,
+    required this.expectedRevision,
+  });
+
+  final EventId eventId;
+  final RevisionId expectedRevision;
+}
+
+/// Clears a deletion marker by writing a new revision.
+final class RestoreEvent extends DiaryOperation {
+  RestoreEvent({
+    required super.operationId,
+    required super.personId,
+    required super.requestedAt,
+    required this.eventId,
+    required this.expectedRevision,
+  });
+
+  final EventId eventId;
+  final RevisionId expectedRevision;
+}
+
 sealed class CommitResult {
   const CommitResult();
 }

@@ -3,10 +3,10 @@ import 'package:sqlite3/sqlite3.dart';
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
 
-/// Schema version 3 adds notes, shared tags, event links and ordered questions
-/// with per-event answers. Every migration is additive: existing persons,
-/// definitions, events, revisions and settings are preserved exactly.
-const int currentSchemaVersion = 3;
+/// Schema version 4 adds deletion tombstones so Undo Start and Delete keep a
+/// recoverable row. Every migration is additive: existing persons, definitions,
+/// events, revisions and settings are preserved exactly.
+const int currentSchemaVersion = 4;
 
 /// Seed definitions. Markers live in schema_meta so a one-time seed is never
 /// repeated and deleted or renamed definitions are not resurrected.
@@ -59,6 +59,9 @@ void migrateToLatest(Database database, {int? targetVersion}) {
           break;
         case 3:
           _migrateTo3(database);
+          break;
+        case 4:
+          _migrateTo4(database);
           break;
         default:
           throw StateError('No migration is defined to version $next.');
@@ -254,4 +257,13 @@ void _migrateTo3(Database database) {
     'CREATE INDEX question_answers_event ON question_answers(event_id)',
   );
 }
+
+void _migrateTo4(Database database) {
+  database.execute('ALTER TABLE events ADD COLUMN deleted_at_utc TEXT');
+  database.execute('ALTER TABLE events ADD COLUMN deletion_kind TEXT');
+  database.execute(
+    'CREATE INDEX events_person_deleted ON events(person_id, deleted_at_utc)',
+  );
+}
+
 

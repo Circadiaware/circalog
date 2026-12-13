@@ -2,6 +2,7 @@ import 'package:sqlite3/sqlite3.dart';
 
 import '../domain/ids.dart';
 import '../domain/type_order.dart';
+import '../domain/undo.dart';
 
 /// Device-local settings. The selected person is stored on this device only
 /// and is never part of the diary records that an exchange would carry.
@@ -56,6 +57,16 @@ final class SettingsStore {
 
   set usageWindowDays(int days) {
     write(usageWindowKey, normalizeUsageWindowDays(days).toString());
+  }
+
+  int get undoWindowMinutes {
+    final raw = read(undoWindowKey);
+    final parsed = int.tryParse(raw ?? '');
+    return normalizeUndoWindowMinutes(parsed ?? defaultUndoWindowMinutes);
+  }
+
+  set undoWindowMinutes(int minutes) {
+    write(undoWindowKey, normalizeUndoWindowMinutes(minutes).toString());
   }
 
   void write(String key, String value) {

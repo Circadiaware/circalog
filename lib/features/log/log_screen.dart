@@ -219,8 +219,10 @@ class _Receipt extends StatelessWidget {
       Saved() => receipt.text,
       Failed() => receipt.text,
       RetryPending() => receipt.text,
+      Undone() => receipt.text,
     };
     final busy = receipt is Saving || receipt is RetryPending;
+    final undoDifference = controller.pendingUndoDifference;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
       child: Card(
@@ -256,6 +258,29 @@ class _Receipt extends StatelessWidget {
                   ),
                 ],
               ),
+              if (undoDifference != null) ...<Widget>[
+                const SizedBox(height: 8),
+                Text(
+                  '${CircalogStrings.undoChangedTitle}: $undoDifference',
+                  key: const Key('undo-difference'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: <Widget>[
+                    TextButton(
+                      key: const Key('undo-cancel'),
+                      onPressed: controller.cancelUndo,
+                      child: const Text(CircalogStrings.cancel),
+                    ),
+                    FilledButton(
+                      key: const Key('undo-confirm'),
+                      onPressed: controller.confirmUndo,
+                      child: const Text(CircalogStrings.undoAnyway),
+                    ),
+                  ],
+                ),
+              ],
               if (receipt is Saved)
                 Row(
                   mainAxisAlignment: MainAxisAlignment.end,
@@ -265,11 +290,16 @@ class _Receipt extends StatelessWidget {
                         onPressed: () => onEditEvent!(receipt.event),
                         child: const Text(CircalogStrings.edit),
                       ),
-                    if (onUndoEvent != null)
-                      TextButton(
-                        onPressed: () => onUndoEvent!(receipt.event),
-                        child: const Text(CircalogStrings.undo),
-                      ),
+                    TextButton(
+                      onPressed: () {
+                        if (onUndoEvent != null) {
+                          onUndoEvent!(receipt.event);
+                        } else {
+                          controller.undoLastStep();
+                        }
+                      },
+                      child: const Text(CircalogStrings.undo),
+                    ),
                   ],
                 ),
               if (receipt is Failed)

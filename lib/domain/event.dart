@@ -19,6 +19,8 @@ final class EventRecord {
     required this.revisionId,
     this.parentRevisionId,
     this.note = '',
+    this.deletedAtUtc,
+    this.deletionKind,
   });
 
   final EventId id;
@@ -31,6 +33,12 @@ final class EventRecord {
   final RevisionId revisionId;
   final RevisionId? parentRevisionId;
   final String note;
+
+  /// Set for a recoverable tombstone. The row and its revision chain remain.
+  final DateTime? deletedAtUtc;
+  final String? deletionKind;
+
+  bool get isDeleted => deletedAtUtc != null;
 
   bool get hasEnd => end != null;
 
@@ -72,6 +80,8 @@ final class EventRecord {
       revisionId: revisionId,
       parentRevisionId: parentRevisionId,
       note: note,
+      deletedAtUtc: deletedAtUtc,
+      deletionKind: deletionKind,
     );
   }
 
@@ -87,6 +97,70 @@ final class EventRecord {
       typeId: typeId,
       start: start,
       end: newEnd,
+      createdAtUtc: createdAtUtc,
+      modifiedAtUtc: modifiedAtUtc,
+      revisionId: revisionId,
+      parentRevisionId: parentRevisionId,
+      note: note,
+      deletedAtUtc: deletedAtUtc,
+      deletionKind: deletionKind,
+    );
+  }
+
+  EventRecord withoutEnd({
+    required DateTime modifiedAtUtc,
+    required RevisionId revisionId,
+    required RevisionId parentRevisionId,
+  }) {
+    return EventRecord(
+      id: id,
+      personId: personId,
+      typeId: typeId,
+      start: start,
+      createdAtUtc: createdAtUtc,
+      modifiedAtUtc: modifiedAtUtc,
+      revisionId: revisionId,
+      parentRevisionId: parentRevisionId,
+      note: note,
+      deletedAtUtc: deletedAtUtc,
+      deletionKind: deletionKind,
+    );
+  }
+
+  EventRecord withDeletion(
+    DateTime deletedAtUtc, {
+    required String deletionKind,
+    required DateTime modifiedAtUtc,
+    required RevisionId revisionId,
+    required RevisionId parentRevisionId,
+  }) {
+    return EventRecord(
+      id: id,
+      personId: personId,
+      typeId: typeId,
+      start: start,
+      end: end,
+      createdAtUtc: createdAtUtc,
+      modifiedAtUtc: modifiedAtUtc,
+      revisionId: revisionId,
+      parentRevisionId: parentRevisionId,
+      note: note,
+      deletedAtUtc: deletedAtUtc,
+      deletionKind: deletionKind,
+    );
+  }
+
+  EventRecord withRestored({
+    required DateTime modifiedAtUtc,
+    required RevisionId revisionId,
+    required RevisionId parentRevisionId,
+  }) {
+    return EventRecord(
+      id: id,
+      personId: personId,
+      typeId: typeId,
+      start: start,
+      end: end,
       createdAtUtc: createdAtUtc,
       modifiedAtUtc: modifiedAtUtc,
       revisionId: revisionId,
@@ -112,6 +186,8 @@ final class EventRecord {
       revisionId: revisionId,
       parentRevisionId: parentRevisionId,
       note: newNote,
+      deletedAtUtc: deletedAtUtc,
+      deletionKind: deletionKind,
     );
   }
 
@@ -128,6 +204,9 @@ final class EventRecord {
       if (parentRevisionId != null)
         'parentRevisionId': parentRevisionId!.value,
       if (note.isNotEmpty) 'note': note,
+      if (deletedAtUtc != null)
+        'deletedAtUtc': deletedAtUtc!.toUtc().toIso8601String(),
+      if (deletionKind != null) 'deletionKind': deletionKind,
     };
   }
 
@@ -154,6 +233,10 @@ final class EventRecord {
           ? RevisionId(json['parentRevisionId']! as String)
           : null,
       note: json['note'] as String? ?? '',
+      deletedAtUtc: json['deletedAtUtc'] is String
+          ? DateTime.parse(json['deletedAtUtc']! as String).toUtc()
+          : null,
+      deletionKind: json['deletionKind'] as String?,
     );
   }
 }

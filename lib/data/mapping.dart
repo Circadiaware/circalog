@@ -68,6 +68,10 @@ EventRecord eventFromRow(Map<String, Object?> row) {
         ? null
         : RevisionId(row['parent_revision_id']! as String),
     note: row['note']! as String,
+    deletedAtUtc: row['deleted_at_utc'] == null
+        ? null
+        : DateTime.parse(row['deleted_at_utc']! as String).toUtc(),
+    deletionKind: row['deletion_kind'] as String?,
   );
 }
 
@@ -87,6 +91,8 @@ Map<String, Object?> eventToRow(EventRecord event) {
     'revision_id': event.revisionId.value,
     'parent_revision_id': event.parentRevisionId?.value,
     'note': event.note,
+    'deleted_at_utc': event.deletedAtUtc?.toIso8601String(),
+    'deletion_kind': event.deletionKind,
   };
 }
 

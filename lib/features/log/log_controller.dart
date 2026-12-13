@@ -11,6 +11,7 @@ import '../../domain/operation.dart';
 import '../../domain/person.dart';
 import '../../domain/question.dart';
 import '../../domain/type_order.dart';
+import '../../domain/undo.dart';
 
 sealed class LogReceipt {
   const LogReceipt();
@@ -41,6 +42,24 @@ final class RetryPending extends LogReceipt {
   final String text;
 }
 
+final class Undone extends LogReceipt {
+  const Undone(this.text);
+
+  final String text;
+}
+
+class _LastAction {
+  _LastAction({
+    required this.event,
+    required this.kind,
+    required this.atUtc,
+  });
+
+  final EventRecord event;
+  final UndoActionKind kind;
+  final DateTime atUtc;
+}
+
 /// Turns a tap into an idempotent operation, waits for the committed result and
 /// then refreshes from the store. It never derives the active tile from a timer
 /// or from a local tap table.
@@ -63,6 +82,11 @@ class LogController extends ChangeNotifier {
 
   QuestionPrompt? get pendingPrompt =>
       _promptQueue.isEmpty ? null : _promptQueue.first;
+
+  _LastAction? _lastAction;
+  String? pendingUndoDifference;
+  UndoActionKind? _pendingUndoKind;
+  EventRecord? _pendingUndoCurrent;
 
   bool _disposed = false;
 
@@ -136,6 +160,10 @@ class LogController extends ChangeNotifier {
     pendingOperation = null;
     lastClosed = null;
     _promptQueue.clear();
+    _lastAction = null;
+    pendingUndoDifference = null;
+    _pendingUndoCurrent = null;
+    _pendingUndoKind = null;
     activeEvents = const <EventRecord>[];
     await _refreshFromStore();
     _notify();
@@ -250,6 +278,7 @@ class LogController extends ChangeNotifier {
           }
           receipt = Saved(event: event, text: _savedText(event, type, isEnd));
           pendingOperation = null;
+          _rememberLastAction(operation, event);
           await _queuePrompts(operation, event, type);
         case AlreadyApplied(:final event):
           await _refreshFromStore();
@@ -258,6 +287,7 @@ class LogController extends ChangeNotifier {
           }
           receipt = Saved(event: event, text: _savedText(event, type, isEnd));
           pendingOperation = null;
+          _rememberLastAction(operation, event);
           await _queuePrompts(operation, event, type);
         case RevisionConflict():
           await _refreshFromStore();
@@ -396,6 +426,135 @@ class LogController extends ChangeNotifier {
     _notify();
   }
 
+  void _rememberLastAction(DiaryOperation operation, EventRecord event) {
+    if (operation is StartEvent) {
+      _lastAction = _LastAction(
+        event: event,
+        kind: UndoActionKind.start,
+        atUtc: operation.requestedAt,
+      );
+    } else if (operation is EndEvent) {
+      _lastAction = _LastAction(
+        event: event,
+        kind: UndoActionKind.end,
+        atUtc: operation.requestedAt,
+      );
+    }
+  }
+
+  /// Evaluates the configurable Undo window against committed state. It never
+  /// writes when the entry changed; [pendingUndoDifference] must be shown and
+  /// [confirmUndo] called first.
+  Future<void> undoLastStep() async {
+    final action = _lastAction;
+    if (action == null) {
+      receipt = const Failed(CircalogStrings.nothingToUndo);
+      _notify();
+      return;
+    }
+    final current = await store.eventById(action.event.id);
+    if (current == null) {
+      receipt = const Failed(CircalogStrings.nothingToUndo);
+      _notify();
+      return;
+    }
+    final decision = evaluateUndo(
+      savedEvent: action.event,
+      currentEvent: current,
+      kind: action.kind,
+      actionAtUtc: action.atUtc,
+      nowUtc: clock.now().utc,
+      windowMinutes: store.settings.undoWindowMinutes,
+    );
+    switch (decision) {
+      case UndoExpired(:final windowMinutes):
+        receipt = Failed(CircalogStrings.undoExpired(windowMinutes));
+      case UndoBlocked(:final reason):
+        receipt = Failed(reason);
+      case UndoAvailable(:final requiresConfirmation, :final difference):
+        if (requiresConfirmation) {
+          _pendingUndoCurrent = current;
+          _pendingUndoKind = action.kind;
+          pendingUndoDifference = difference;
+          _notify();
+          return;
+        }
+        await _writeUndo(current, action.kind);
+        return;
+    }
+    _notify();
+  }
+
+  Future<void> confirmUndo() async {
+    final current = _pendingUndoCurrent;
+    final kind = _pendingUndoKind;
+    pendingUndoDifference = null;
+    _pendingUndoCurrent = null;
+    _pendingUndoKind = null;
+    if (current == null || kind == null) {
+      return;
+    }
+    await _writeUndo(current, kind);
+  }
+
+  void cancelUndo() {
+    pendingUndoDifference = null;
+    _pendingUndoCurrent = null;
+    _pendingUndoKind = null;
+    _notify();
+  }
+
+  Future<void> _writeUndo(EventRecord current, UndoActionKind kind) async {
+    final currentPerson = person;
+    if (currentPerson == null) {
+      return;
+    }
+    final operation = kind == UndoActionKind.end
+        ? UndoEnd(
+            operationId: OperationId(newId()),
+            personId: currentPerson.id,
+            requestedAt: clock.now().utc,
+            eventId: current.id,
+            expectedRevision: current.revisionId,
+          )
+        : UndoStart(
+            operationId: OperationId(newId()),
+            personId: currentPerson.id,
+            requestedAt: clock.now().utc,
+            eventId: current.id,
+            expectedRevision: current.revisionId,
+          );
+    final result = await store.apply(operation);
+    switch (result) {
+      case Committed(:final event):
+      case AlreadyApplied(:final event):
+        _lastAction = null;
+        _promptQueue.clear();
+        pendingUndoDifference = null;
+        await _refreshFromStore();
+        final typeName = _typeNameFor(event.typeId);
+        receipt = Undone(
+          kind == UndoActionKind.end
+              ? CircalogStrings.undoEnded(typeName)
+              : CircalogStrings.undoStarted(typeName),
+        );
+      case RevisionConflict():
+        receipt = const Failed(CircalogStrings.changedElsewhere);
+      case Rejected(:final issue):
+        receipt = Failed(issue.message);
+    }
+    _notify();
+  }
+
+  String _typeNameFor(EventTypeId typeId) {
+    for (final type in types) {
+      if (type.id == typeId) {
+        return type.name;
+      }
+    }
+    return 'entry';
+  }
+
 
   Future<void> _refreshTypes() async {
     final currentPerson = person;
@@ -428,6 +587,14 @@ class LogController extends ChangeNotifier {
       case SetEventLinks():
         eventId = operation.eventId;
       case AnswerQuestion():
+        eventId = operation.eventId;
+      case UndoEnd():
+        eventId = operation.eventId;
+      case UndoStart():
+        eventId = operation.eventId;
+      case DeleteEvent():
+        eventId = operation.eventId;
+      case RestoreEvent():
         eventId = operation.eventId;
     }
     if (typeId != null) {
@@ -475,6 +642,10 @@ class LogController extends ChangeNotifier {
       SetEventTags() => null,
       SetEventLinks() => null,
       AnswerQuestion() => null,
+      UndoEnd() => null,
+      UndoStart() => null,
+      DeleteEvent() => null,
+      RestoreEvent() => null,
     };
     return instant == null ? '' : clockLabel(instant);
   }

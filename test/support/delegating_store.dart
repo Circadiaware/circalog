@@ -66,8 +66,10 @@ class DelegatingLocalStore implements LocalStore {
   ) => delegate.eventsInRange(personId, fromUtc, toUtc);
 
   @override
-  Future<List<EventRecord>> history(PersonId personId) =>
-      delegate.history(personId);
+  Future<List<EventRecord>> history(
+    PersonId personId, {
+    bool includeDeleted = false,
+  }) => delegate.history(personId, includeDeleted: includeDeleted);
 
   @override
   Future<Person?> personById(PersonId personId) =>

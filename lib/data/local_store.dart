@@ -43,7 +43,10 @@ abstract interface class LocalStore {
 
   Future<EventRecord?> eventById(EventId eventId);
 
-  Future<List<EventRecord>> history(PersonId personId);
+  Future<List<EventRecord>> history(
+    PersonId personId, {
+    bool includeDeleted = false,
+  });
 
   /// Events overlapping [fromUtc, toUtc). An interval that crosses an edge is
   /// included once; it is never split into two records.

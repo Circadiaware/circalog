@@ -205,9 +205,13 @@ final class SqliteStore implements LocalStore {
   }
 
   @override
-  Future<List<EventRecord>> history(PersonId personId) async {
+  Future<List<EventRecord>> history(
+    PersonId personId, {
+    bool includeDeleted = false,
+  }) async {
     final rows = _database.select(
       'SELECT * FROM events WHERE person_id = ? '
+      '${includeDeleted ? '' : 'AND deleted_at_utc IS NULL '}'
       'ORDER BY start_utc DESC, id DESC',
       <Object?>[personId.value],
     );
@@ -225,6 +229,7 @@ final class SqliteStore implements LocalStore {
       SELECT e.* FROM events e
       JOIN event_types t ON t.id = e.type_id
       WHERE e.person_id = ?
+        AND e.deleted_at_utc IS NULL
         AND e.start_utc < ?
         AND (
           (t.kind = 'interval' AND (e.end_utc IS NULL OR e.end_utc > ?))
@@ -246,7 +251,8 @@ final class SqliteStore implements LocalStore {
   Future<int> countEvents(PersonId personId) async {
     final row = _database
         .select(
-          'SELECT COUNT(*) AS count FROM events WHERE person_id = ?',
+          'SELECT COUNT(*) AS count FROM events '
+          'WHERE person_id = ? AND deleted_at_utc IS NULL',
           <Object?>[personId.value],
         )
         .first;
@@ -350,7 +356,8 @@ final class SqliteStore implements LocalStore {
   ) async {
     final rows = _database.select(
       'SELECT type_id, COUNT(*) AS count FROM events '
-      'WHERE person_id = ? AND start_utc >= ? GROUP BY type_id',
+      'WHERE person_id = ? AND deleted_at_utc IS NULL AND start_utc >= ? '
+      'GROUP BY type_id',
       <Object?>[personId.value, fromUtc.toUtc().toIso8601String()],
     );
     return <EventTypeId, int>{
@@ -594,7 +601,8 @@ final class SqliteStore implements LocalStore {
   ) async {
     final rows = _database.select(
       'SELECT * FROM events WHERE person_id = ? AND type_id = ? '
-      'AND start_utc < ? ORDER BY start_utc DESC, id DESC LIMIT 1',
+      'AND deleted_at_utc IS NULL AND start_utc < ? '
+      'ORDER BY start_utc DESC, id DESC LIMIT 1',
       <Object?>[
         personId.value,
         typeId.value,
@@ -613,6 +621,10 @@ final class SqliteStore implements LocalStore {
       SetEventTags() => _applySetTags(operation),
       SetEventLinks() => _applySetLinks(operation),
       AnswerQuestion() => _applyAnswerQuestion(operation),
+      UndoEnd() => _applyUndoEnd(operation),
+      UndoStart() => _applyRetract(operation, 'undo-start'),
+      DeleteEvent() => _applyRetract(operation, 'delete'),
+      RestoreEvent() => _applyRestore(operation),
     };
   }
 
@@ -933,6 +945,143 @@ final class SqliteStore implements LocalStore {
     return Committed(event);
   }
 
+  CommitResult _applyUndoEnd(UndoEnd operation) {
+    final check = _validateEventWrite(
+      operation.eventId,
+      operation.personId,
+      operation.expectedRevision,
+    );
+    if (check.failure != null) {
+      return check.failure!;
+    }
+    final event = check.event!;
+    if (event.end == null) {
+      return const Rejected(
+        DiaryIssue('end', 'This entry is already open.'),
+      );
+    }
+    final updated = event.withoutEnd(
+      modifiedAtUtc: operation.requestedAt,
+      revisionId: RevisionId(newId()),
+      parentRevisionId: event.revisionId,
+    );
+    _updateEventColumns(updated, <String>[
+      'end_utc',
+      'end_offset_minutes',
+      'end_zone',
+      'modified_at_utc',
+      'revision_id',
+      'parent_revision_id',
+    ]);
+    _insertRevision(updated, 'undo-end');
+    _insertOperation(operation, event.id, 'undo-end');
+    return Committed(updated);
+  }
+
+  CommitResult _applyRetract(DiaryOperation operation, String kind) {
+    final eventId = switch (operation) {
+      UndoStart() => operation.eventId,
+      DeleteEvent() => operation.eventId,
+      _ => throw StateError('Unsupported retraction operation.'),
+    };
+    final expectedRevision = switch (operation) {
+      UndoStart() => operation.expectedRevision,
+      DeleteEvent() => operation.expectedRevision,
+      _ => throw StateError('Unsupported retraction operation.'),
+    };
+    final check = _validateEventWrite(
+      eventId,
+      operation.personId,
+      expectedRevision,
+    );
+    if (check.failure != null) {
+      return check.failure!;
+    }
+    final event = check.event!;
+    if (event.isDeleted) {
+      return const Rejected(
+        DiaryIssue('event', 'This entry is already deleted.'),
+      );
+    }
+    final updated = event.withDeletion(
+      operation.requestedAt,
+      deletionKind: kind,
+      modifiedAtUtc: operation.requestedAt,
+      revisionId: RevisionId(newId()),
+      parentRevisionId: event.revisionId,
+    );
+    _updateEventColumns(updated, <String>[
+      'deleted_at_utc',
+      'deletion_kind',
+      'modified_at_utc',
+      'revision_id',
+      'parent_revision_id',
+    ]);
+    _insertRevision(updated, kind);
+    _insertOperation(operation, event.id, kind);
+    return Committed(updated);
+  }
+
+  CommitResult _applyRestore(RestoreEvent operation) {
+    final check = _validateEventWrite(
+      operation.eventId,
+      operation.personId,
+      operation.expectedRevision,
+    );
+    if (check.failure != null) {
+      return check.failure!;
+    }
+    final event = check.event!;
+    if (!event.isDeleted) {
+      return const Rejected(
+        DiaryIssue('event', 'This entry is not deleted.'),
+      );
+    }
+    final updated = event.withRestored(
+      modifiedAtUtc: operation.requestedAt,
+      revisionId: RevisionId(newId()),
+      parentRevisionId: event.revisionId,
+    );
+    _updateEventColumns(updated, <String>[
+      'deleted_at_utc',
+      'deletion_kind',
+      'modified_at_utc',
+      'revision_id',
+      'parent_revision_id',
+    ]);
+    _insertRevision(updated, 'restore');
+    _insertOperation(operation, event.id, 'restore');
+    return Committed(updated);
+  }
+
+  ({EventRecord? event, CommitResult? failure}) _validateEventWrite(
+    EventId eventId,
+    PersonId personId,
+    RevisionId expectedRevision,
+  ) {
+    final event = _eventById(eventId.value);
+    if (event == null) {
+      return (
+        event: null,
+        failure: const Rejected(
+          DiaryIssue('event', 'The entry is not present on this device.'),
+        ),
+      );
+    }
+    if (event.personId != personId) {
+      return (
+        event: null,
+        failure: const Rejected(
+          DiaryIssue('event', 'The entry belongs to another person.'),
+        ),
+      );
+    }
+    if (event.revisionId != expectedRevision) {
+      return (event: null, failure: RevisionConflict(event));
+    }
+    return (event: event, failure: null);
+  }
+
   Row? _receiptFor(OperationId operationId) {
     final rows = _database.select(
       'SELECT * FROM operations WHERE operation_id = ?',
@@ -1177,7 +1326,7 @@ final class SqliteStore implements LocalStore {
   bool _hasLaterEvent(PersonId personId, EventRecord event) {
     final rows = _database.select(
       'SELECT 1 AS present FROM events WHERE person_id = ? AND type_id = ? '
-      'AND start_utc > ? LIMIT 1',
+      'AND deleted_at_utc IS NULL AND start_utc > ? LIMIT 1',
       <Object?>[
         personId.value,
         event.typeId.value,
