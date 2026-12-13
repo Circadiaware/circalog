@@ -50,6 +50,22 @@ class _HistoryScreenState extends State<HistoryScreen> {
     _load();
   }
 
+  @override
+  void didUpdateWidget(covariant HistoryScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.person.id != widget.person.id ||
+        oldWidget.store != widget.store) {
+      setState(() {
+        _events = const <EventRecord>[];
+        _details = const <EventId, EventDetails>{};
+        _incomplete = const <EventId>{};
+        _loading = true;
+        _error = null;
+      });
+      _load();
+    }
+  }
+
   Future<void> _load() async {
     try {
       final events = await widget.store.history(

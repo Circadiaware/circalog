@@ -72,6 +72,7 @@ abstract final class CircalogStrings {
   static const String oneTap = 'One tap';
 
   static const String editEntry = 'Edit entry';
+  static String personLabel(String name) => 'Person: $name';
   static const String save = 'Save';
   static const String cancel = 'Cancel';
   static const String start = 'Start';

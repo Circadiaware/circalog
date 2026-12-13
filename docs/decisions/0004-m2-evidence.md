@@ -53,12 +53,26 @@ Database integrity: both integration journeys finish with `PRAGMA integrity_chec
 - iOS, macOS and Linux were not built or run. Chrome is absent and web is not a target.
 - No sensor, sync, export or pairing path is added by M2.
 
+## M2 review fix
+
+The independent review found a major isolation defect: after switching person, History could still show and edit the previous person's entries until the application restarted, while Log switched correctly. The cause was twofold. The application root built the four shell pages once from the then-selected person, and the History state kept its loaded events when a new selected person arrived.
+
+The fix makes the shell rebuild its pages from the selected person on every controller change and makes History reload and clear its previous rows when the person or store changes. The shared editor now names its owner (`Person: <name>`), so an entry opened from History is visibly tied to the selected person. A regression test seeds one coffee for Me and one for Inez, switches to Inez, opens History and its editor, then switches back and verifies the opposite isolation. The Windows M2 journey also visits History before and after a switch and checks both directions.
+
+Because the first release commit `ba448ce` already existed when the review fix arrived, history was not rewritten. The first release commit remains at 0.12.0+3. The review fix is followed by a second accumulated release commit at 0.12.1+4, computed from four features plus one fix. The eventual milestone merge message must carry the same explanation.
+
+## Accepted minors after review
+
+These are known limits, recorded rather than left as silent behavior:
+
+- A required `onEdit` question does not set the persistent Incomplete flag. It is shown when the entry editor opens; only due required `afterStart`, `afterEnd` and `nextStart` questions drive the flag.
+- Questions are global definitions rather than joined to specific event types. A question therefore applies to every type.
+- Changing an open interval type to instant leaves its History row shown as Open, but the Log tile no longer derives an active interval from that definition, so it cannot be ended from Log. Type edits never rewrite the stored event.
+
 ## Limits and process deviations
 
 - Undo last step is remembered by the running Log controller. After a process restart, the saved entry remains but the prior action is not reconstructed for the grace period. The window itself is persisted.
-- Questions apply to every event type in M2. The design's per-type junction is not added; it belongs to a later customization refinement. `onEdit` questions appear in the editor but only due required `afterStart`, `afterEnd` and `nextStart` questions drive the Incomplete flag.
 - Stage rows and labels are stored and preserved, but explicit stage editing is M3 work.
-- A type kind change never rewrites historical events or stage rows. An open interval whose type becomes instant remains in History; the active-tile derivation follows the edited definition. No entry is deleted or silently closed.
 - The day-milestone flag is configurable and stored; a dedicated milestone surface beyond the type list is later work.
 - The type editor supports pinning, order, milestones and stage labels; tags are edited inside the entry editor; questions have their own More screen.
 - The M1 integration tests use the real system clock, so exact receipt times are matched as patterns rather than fixed wall-clock values.

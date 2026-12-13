@@ -128,27 +128,32 @@ class _CircalogAppState extends State<CircalogApp> {
         ),
       );
     }
-    final person = controller.person;
-    return NavigationShell(
-      pages: <Widget?>[
-        LogScreen(
-          controller: controller,
-          onEditEvent: _editEvent,
-          onManagePeople: _openProfiles,
-        ),
-        if (person != null)
-          HistoryScreen(
-            store: controller.store,
-            person: person,
-            types: controller.types,
-            clock: controller.clock,
-            onChanged: () => unawaited(controller.load()),
-          )
-        else
-          null,
-        null,
-        MoreScreen(controller: controller),
-      ],
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final currentPerson = controller.person;
+        return NavigationShell(
+          pages: <Widget?>[
+            LogScreen(
+              controller: controller,
+              onEditEvent: _editEvent,
+              onManagePeople: _openProfiles,
+            ),
+            if (currentPerson != null)
+              HistoryScreen(
+                store: controller.store,
+                person: currentPerson,
+                types: controller.types,
+                clock: controller.clock,
+                onChanged: () => unawaited(controller.load()),
+              )
+            else
+              null,
+            null,
+            MoreScreen(controller: controller),
+          ],
+        );
+      },
     );
   }
 

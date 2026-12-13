@@ -41,11 +41,27 @@ void main() {
     await pumpUntilFound(tester, find.textContaining('Sleep saved'));
     expect(find.text('End sleep'), findsOneWidget);
 
+    await tester.tap(find.text('History').first);
+    await pumpUntilFound(tester, find.text('Leo · Sleep'));
+    expect(find.text('Inez · Sleep'), findsNothing);
+    await tester.tap(find.text('Log').first);
+    await pumpUntilFound(tester, find.text('End sleep'));
+
     await _switchPerson(tester, inez.id);
     await pumpUntilFound(tester, find.text('Start sleep'));
     expect(find.text('End sleep'), findsNothing);
+    await tester.tap(find.text('History').first);
+    await pumpUntilFound(tester, find.text('No entries yet.'));
+    expect(find.text('Leo · Sleep'), findsNothing);
+    await tester.tap(find.text('Log').first);
+    await pumpUntilFound(tester, find.text('Start sleep'));
 
     await _switchPerson(tester, leo.id);
+    await pumpUntilFound(tester, find.text('End sleep'));
+    await tester.tap(find.text('History').first);
+    await pumpUntilFound(tester, find.text('Leo · Sleep'));
+    expect(find.text('Inez · Sleep'), findsNothing);
+    await tester.tap(find.text('Log').first);
     await pumpUntilFound(tester, find.text('End sleep'));
 
     await tester.pumpWidget(const SizedBox());

@@ -54,6 +54,12 @@ class _EventEditorState extends State<EventEditor> {
           body: ListView(
             padding: const EdgeInsets.all(16),
             children: <Widget>[
+              Text(
+                CircalogStrings.personLabel(controller.person.displayName),
+                key: const Key('editor-person'),
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              const SizedBox(height: 12),
               TextField(
                 key: const Key('editor-start'),
                 controller: _startField,
