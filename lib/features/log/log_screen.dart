@@ -223,7 +223,10 @@ class _TypeTile extends StatelessWidget {
     }
     String? subtitle;
     if (active != null) {
-      subtitle = CircalogStrings.since(clockLabel(active.start));
+      subtitle = CircalogStrings.elapsedSince(
+        durationLabel(controller.elapsedFor(active)),
+        clockLabel(active.start),
+      );
     } else if (isInterval && controller.lastClosed?.typeId == type.id) {
       subtitle = CircalogStrings.closedAt(
         clockLabel(controller.lastClosed!.end!),

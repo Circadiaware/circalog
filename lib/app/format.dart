@@ -35,6 +35,9 @@ String durationLabel(Duration duration) {
   final absolute = totalMinutes.abs();
   final hours = absolute ~/ 60;
   final minutes = absolute % 60;
+  if (minutes == 0) {
+    return '$sign$hours h';
+  }
   return '$sign$hours h ${_two(minutes)}';
 }
 

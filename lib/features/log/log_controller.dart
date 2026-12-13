@@ -87,6 +87,12 @@ class LogController extends ChangeNotifier {
     return null;
   }
 
+  /// Elapsed time derived from the committed start and the current clock, never
+  /// from a local tap table.
+  Duration elapsedFor(EventRecord event) {
+    return clock.now().utc.difference(event.start.utc);
+  }
+
   Future<void> onTapType(EventTypeId typeId) async {
     final currentPerson = person;
     if (currentPerson == null) {

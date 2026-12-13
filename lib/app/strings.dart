@@ -24,6 +24,21 @@ abstract final class CircalogStrings {
   static const String undo = 'Undo';
   static const String oneTap = 'One tap';
 
+  static const String editEntry = 'Edit entry';
+  static const String save = 'Save';
+  static const String cancel = 'Cancel';
+  static const String start = 'Start';
+  static const String end = 'End';
+  static const String open = 'Open';
+  static const String endStaysFixed = 'The end stays fixed.';
+  static const String draftFormat = 'Use YYYY-MM-DD HH:MM.';
+  static const String startBeforeEnd =
+      'The start must be before the end.';
+  static const String changedElsewhere =
+      'This entry changed. Reopen it and try again.';
+  static const String changeNotSaved = 'The change was not saved. Try again.';
+  static const String loading = 'Loading…';
+
   static const String localStoreUnavailable =
       'The local diary could not be opened.';
 
@@ -33,6 +48,8 @@ abstract final class CircalogStrings {
   static String endType(String typeName) => 'End ${typeName.toLowerCase()}';
 
   static String since(String time) => 'since $time';
+  static String elapsedSince(String elapsed, String time) =>
+      '$elapsed since $time';
   static String closedAt(String time) => 'Closed $time';
 
   static String savedReceipt(String person, String type, String time) {

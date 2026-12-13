@@ -1,0 +1,31 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+/// Pumps in real time until the finder matches or the deadline expires. The
+/// integration binding runs with real asynchronous I/O, unlike widget tests.
+Future<void> pumpUntilFound(
+  WidgetTester tester,
+  Finder finder, {
+  Duration timeout = const Duration(seconds: 45),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (DateTime.now().isBefore(deadline)) {
+    await tester.pump(const Duration(milliseconds: 100));
+    if (finder.evaluate().isNotEmpty) {
+      return;
+    }
+  }
+  fail('Timed out waiting for $finder');
+}
+
+/// Removes the test application-support database and its WAL companions. Used
+/// only by the first process of the two-process sleep journey.
+void deleteDatabaseFiles(String path) {
+  for (final suffix in <String>['', '-wal', '-shm']) {
+    final file = File('$path$suffix');
+    if (file.existsSync()) {
+      file.deleteSync();
+    }
+  }
+}
