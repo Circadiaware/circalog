@@ -2,6 +2,7 @@ import '../domain/event.dart';
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
 import '../domain/instant.dart';
+import '../domain/interruption.dart';
 import '../domain/operation.dart';
 import '../domain/person.dart';
 import '../domain/question.dart';
@@ -48,6 +49,10 @@ abstract interface class LocalStore {
   /// means the night was recorded as a start and an end only; it never means an
   /// onset was inferred.
   Future<List<EventStage>> stagesFor(EventId eventId);
+
+  /// Interruptions stored for one event: dated gaps ordered by start, then
+  /// unknown placements as labelled durations.
+  Future<List<Interruption>> interruptionsFor(EventId eventId);
 
   Future<List<EventRecord>> history(
     PersonId personId, {

@@ -59,3 +59,8 @@ extension type const EventLinkId(String value) {
 extension type const StageId(String value) {
   static StageId fromJson(Object? json) => StageId(json! as String);
 }
+
+extension type const InterruptionId(String value) {
+  static InterruptionId fromJson(Object? json) =>
+      InterruptionId(json! as String);
+}

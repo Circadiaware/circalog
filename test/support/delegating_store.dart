@@ -4,6 +4,7 @@ import 'package:circalog/domain/event.dart';
 import 'package:circalog/domain/event_type.dart';
 import 'package:circalog/domain/ids.dart';
 import 'package:circalog/domain/instant.dart';
+import 'package:circalog/domain/interruption.dart';
 import 'package:circalog/domain/operation.dart';
 import 'package:circalog/domain/person.dart';
 import 'package:circalog/domain/question.dart';
@@ -58,6 +59,10 @@ class DelegatingLocalStore implements LocalStore {
   @override
   Future<List<EventStage>> stagesFor(EventId eventId) =>
       delegate.stagesFor(eventId);
+
+  @override
+  Future<List<Interruption>> interruptionsFor(EventId eventId) =>
+      delegate.interruptionsFor(eventId);
 
   @override
   Future<EventType?> eventTypeById(EventTypeId typeId) =>

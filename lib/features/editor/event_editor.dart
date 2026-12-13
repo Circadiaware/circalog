@@ -431,30 +431,6 @@ class _EventEditorState extends State<EventEditor> {
   }
 }
 
-/// Shared parser for the start field and the four optional stage fields.
-DateTime? parseWallClock(String text) {
-  final match = RegExp(
-    r'^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$',
-  ).firstMatch(text.trim());
-  if (match == null) {
-    return null;
-  }
-  final year = int.parse(match.group(1)!);
-  final month = int.parse(match.group(2)!);
-  final day = int.parse(match.group(3)!);
-  final hour = int.parse(match.group(4)!);
-  final minute = int.parse(match.group(5)!);
-  final parsed = DateTime.utc(year, month, day, hour, minute);
-  if (parsed.year != year ||
-      parsed.month != month ||
-      parsed.day != day ||
-      parsed.hour != hour ||
-      parsed.minute != minute) {
-    return null;
-  }
-  return parsed;
-}
-
 /// One optional stage field. A blank field keeps the recorded stage; the value
 /// is parsed only when the person types a complete YYYY-MM-DD HH:MM reading.
 class _StageField extends StatefulWidget {

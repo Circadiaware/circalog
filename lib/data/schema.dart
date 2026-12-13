@@ -3,12 +3,10 @@ import 'package:sqlite3/sqlite3.dart';
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
 
-/// Schema version 5 adds the unique stage slot: one explicit observation per
-/// kind on an event. It is additive; stage rows themselves already existed and
-/// are preserved. M2 code never wrote a stage row, and an event with two rows
-/// of the same kind is not a valid state, so the index can fail loudly rather
-/// than duplicate an observation.
-const int currentSchemaVersion = 5;
+/// Schema version 6 adds interruptions. A dated interruption has its own
+/// instants; an unknown placement has only a labelled duration, never a
+/// fictional notch.
+const int currentSchemaVersion = 6;
 
 /// Seed definitions. Markers live in schema_meta so a one-time seed is never
 /// repeated and deleted or renamed definitions are not resurrected.
@@ -67,6 +65,9 @@ void migrateToLatest(Database database, {int? targetVersion}) {
           break;
         case 5:
           _migrateTo5(database);
+          break;
+        case 6:
+          _migrateTo6(database);
           break;
         default:
           throw StateError('No migration is defined to version $next.');
@@ -275,6 +276,47 @@ void _migrateTo5(Database database) {
   database.execute(
     'CREATE UNIQUE INDEX event_stages_event_kind '
     'ON event_stages(event_id, stage_kind)',
+  );
+}
+
+void _migrateTo6(Database database) {
+  database.execute('''
+    CREATE TABLE event_interruptions (
+      id TEXT PRIMARY KEY,
+      event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('awake', 'sleep')),
+      start_utc TEXT,
+      start_offset_minutes INTEGER,
+      start_zone TEXT,
+      end_utc TEXT,
+      end_offset_minutes INTEGER,
+      end_zone TEXT,
+      duration_minutes INTEGER,
+      placement_unknown INTEGER NOT NULL
+        CHECK (placement_unknown IN (0, 1)),
+      source TEXT NOT NULL,
+      created_at_utc TEXT NOT NULL,
+      CHECK (
+        (
+          placement_unknown = 1
+          AND start_utc IS NULL
+          AND end_utc IS NULL
+          AND duration_minutes IS NOT NULL
+          AND duration_minutes > 0
+        )
+        OR
+        (
+          placement_unknown = 0
+          AND start_utc IS NOT NULL
+          AND duration_minutes IS NULL
+          AND (end_utc IS NULL OR end_utc > start_utc)
+        )
+      )
+    ) STRICT
+  ''');
+  database.execute(
+    'CREATE INDEX event_interruptions_event '
+    'ON event_interruptions(event_id, start_utc)',
   );
 }
 

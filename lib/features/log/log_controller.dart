@@ -7,6 +7,8 @@ import '../../domain/clock.dart';
 import '../../domain/event.dart';
 import '../../domain/event_type.dart';
 import '../../domain/ids.dart';
+import '../../domain/instant.dart';
+import '../../domain/interruption.dart';
 import '../../domain/operation.dart';
 import '../../domain/person.dart';
 import '../../domain/question.dart';
@@ -48,6 +50,14 @@ final class Undone extends LogReceipt {
   final String text;
 }
 
+/// A committed note about an interruption or a resume. It has no Clickable
+/// entry action because it does not start or end the sleep itself.
+final class Noted extends LogReceipt {
+  const Noted(this.text);
+
+  final String text;
+}
+
 class _LastAction {
   _LastAction({
     required this.event,
@@ -77,6 +87,8 @@ class LogController extends ChangeNotifier {
   DiaryOperation? pendingOperation;
   EventRecord? lastClosed;
   final List<QuestionPrompt> _promptQueue = <QuestionPrompt>[];
+  Map<EventId, List<Interruption>> _interruptions =
+      <EventId, List<Interruption>>{};
   bool isLoading = false;
   String? loadError;
 
@@ -165,6 +177,7 @@ class LogController extends ChangeNotifier {
     _pendingUndoCurrent = null;
     _pendingUndoKind = null;
     activeEvents = const <EventRecord>[];
+    _interruptions = <EventId, List<Interruption>>{};
     await _refreshFromStore();
     _notify();
   }
@@ -240,21 +253,299 @@ class LogController extends ChangeNotifier {
     );
   }
 
+  /// Ends a specific active event by its ID. With two independent starts the
+  /// caller chooses which one ends; the other remains open.
+  Future<void> endActive(EventId eventId) async {
+    final event = _activeById(eventId);
+    if (event == null) {
+      return;
+    }
+    final type = _typeForEvent(event);
+    if (type == null) {
+      return;
+    }
+    final at = clock.now();
+    await _commit(
+      EndEvent(
+        operationId: OperationId(newId()),
+        personId: person!.id,
+        requestedAt: at.utc,
+        eventId: event.id,
+        end: at,
+        expectedRevision: event.revisionId,
+      ),
+      type,
+      isEnd: true,
+    );
+  }
+
+  /// Marks the selected active sleep as interrupted now.
+  Future<void> startInterruption(EventId eventId) async {
+    final event = _activeById(eventId);
+    if (event == null) {
+      return;
+    }
+    final at = clock.now();
+    final operation = StartInterruption(
+      operationId: OperationId(newId()),
+      personId: person!.id,
+      requestedAt: at.utc,
+      eventId: event.id,
+      start: at,
+      expectedRevision: event.revisionId,
+    );
+    await _commitInterruption(
+      operation,
+      () => CircalogStrings.interruptionStarted(clockLabel(at)),
+    );
+  }
+
+  /// Resumes sleep by closing the selected open interruption at the clock's
+  /// current instant.
+  Future<void> resumeSleep(
+    EventId eventId,
+    InterruptionId interruptionId,
+  ) async {
+    final event = _activeById(eventId);
+    if (event == null) {
+      return;
+    }
+    final at = clock.now();
+    final operation = ResumeSleep(
+      operationId: OperationId(newId()),
+      personId: person!.id,
+      requestedAt: at.utc,
+      eventId: event.id,
+      interruptionId: interruptionId,
+      end: at,
+      expectedRevision: event.revisionId,
+    );
+    await _commitInterruption(
+      operation,
+      () => CircalogStrings.interruptionResumed(clockLabel(at)),
+    );
+  }
+
+  /// Closes the night and every open interruption at the wake instant. No
+  /// resume is invented and the selected event is ended by its ID.
+  Future<void> endAtWake(EventId eventId) async {
+    final event = _activeById(eventId);
+    if (event == null) {
+      return;
+    }
+    final at = clock.now();
+    final operation = EndAtWake(
+      operationId: OperationId(newId()),
+      personId: person!.id,
+      requestedAt: at.utc,
+      eventId: event.id,
+      wake: at,
+      expectedRevision: event.revisionId,
+    );
+    await _commitEndAtWake(operation, wake: at);
+  }
+
+  /// Adds a dated interruption selected by the person.
+  Future<void> addInterruption(
+    EventId eventId, {
+    required Instant start,
+    required Instant end,
+  }) async {
+    final event = _activeById(eventId);
+    if (event == null) {
+      return;
+    }
+    final operation = AddInterruption.known(
+      operationId: OperationId(newId()),
+      personId: person!.id,
+      requestedAt: clock.now().utc,
+      eventId: event.id,
+      start: start,
+      end: end,
+      expectedRevision: event.revisionId,
+    );
+    await _commitInterruption(
+      operation,
+      () => CircalogStrings.interruptionSaved(
+        clockLabel(start),
+        clockLabel(end),
+      ),
+    );
+  }
+
+  /// Adds "about N min" without inventing where the gap belongs.
+  Future<void> addUnknownInterruption(EventId eventId, int minutes) async {
+    final event = _activeById(eventId);
+    if (event == null) {
+      return;
+    }
+    final operation = AddInterruption.unknown(
+      operationId: OperationId(newId()),
+      personId: person!.id,
+      requestedAt: clock.now().utc,
+      eventId: event.id,
+      durationMinutes: minutes,
+      expectedRevision: event.revisionId,
+    );
+    await _commitInterruption(
+      operation,
+      () => CircalogStrings.interruptionUnknownSaved(minutes),
+    );
+  }
+
+  /// Dated gaps for [event], ordered by start; unknown placements follow.
+  List<Interruption> interruptionsFor(EventRecord event) {
+    return _interruptions[event.id] ?? const <Interruption>[];
+  }
+
+  /// Sleep elapsed after the known gaps are cut out. Unknown placements are
+  /// kept separate by [uncertainDurationFor].
+  Duration sleepDurationFor(EventRecord event) {
+    return interruptedElapsed(elapsedFor(event), interruptionsFor(event));
+  }
+
+  Duration uncertainDurationFor(EventRecord event) {
+    return uncertainInterruptionTotal(interruptionsFor(event));
+  }
+
+  EventRecord? _activeById(EventId eventId) {
+    for (final event in activeEvents) {
+      if (event.id == eventId) {
+        return event;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _commitInterruption(
+    DiaryOperation operation,
+    String Function() savedText, {
+    bool retrying = false,
+  }) async {
+    pendingOperation = operation;
+    receipt = retrying
+        ? RetryPending(CircalogStrings.retryingReceipt(_operationTime(operation)))
+        : const Saving();
+    _notify();
+    try {
+      final result = await store.apply(operation);
+      switch (result) {
+        case Committed():
+        case AlreadyApplied():
+          await _refreshFromStore();
+          receipt = Noted(savedText());
+          pendingOperation = null;
+        case RevisionConflict():
+          await _refreshFromStore();
+          receipt = const Failed('This entry changed. Review history.');
+          pendingOperation = null;
+        case Rejected(:final issue):
+          receipt = Failed(issue.message);
+          pendingOperation = null;
+      }
+    } catch (_) {
+      receipt = Failed(
+        CircalogStrings.interruptionNotSaved(_operationTime(operation)),
+      );
+    }
+    _notify();
+  }
+
+  Future<void> _commitEndAtWake(
+    EndAtWake operation, {
+    required Instant wake,
+    bool retrying = false,
+  }) async {
+    pendingOperation = operation;
+    receipt = retrying
+        ? RetryPending(CircalogStrings.retryingReceipt(clockLabel(wake)))
+        : const Saving();
+    _notify();
+    try {
+      final result = await store.apply(operation);
+      switch (result) {
+        case Committed(:final event):
+        case AlreadyApplied(:final event):
+          await _refreshFromStore();
+          lastClosed = event;
+          final typeName = _typeNameFor(event.typeId);
+          receipt = Saved(
+            event: event,
+            text: CircalogStrings.endedAtWakeReceipt(
+              person?.displayName ?? '',
+              typeName,
+              clockLabel(wake),
+            ),
+          );
+          pendingOperation = null;
+        case RevisionConflict():
+          await _refreshFromStore();
+          receipt = const Failed('This entry changed. Review history.');
+          pendingOperation = null;
+        case Rejected(:final issue):
+          receipt = Failed(issue.message);
+          pendingOperation = null;
+      }
+    } catch (_) {
+      receipt = Failed(CircalogStrings.endFailedReceipt(clockLabel(wake)));
+    }
+    _notify();
+  }
+
+  /// The interruption paths never queue entry questions.
   Future<void> retry() async {
     final operation = pendingOperation;
     if (operation == null) {
       return;
     }
-    final type = _typeFor(operation);
-    if (type == null) {
-      return;
+    switch (operation) {
+      case StartEvent():
+      case EndEvent():
+        final type = _typeFor(operation);
+        if (type == null) {
+          return;
+        }
+        await _commit(
+          operation,
+          type,
+          isEnd: operation is EndEvent,
+          retrying: true,
+        );
+      case EndAtWake():
+        await _commitEndAtWake(
+          operation,
+          wake: operation.wake,
+          retrying: true,
+        );
+      case StartInterruption():
+        await _commitInterruption(
+          operation,
+          () => CircalogStrings.interruptionStarted(
+            clockLabel(operation.start),
+          ),
+          retrying: true,
+        );
+      case ResumeSleep():
+        await _commitInterruption(
+          operation,
+          () => CircalogStrings.interruptionResumed(
+            clockLabel(operation.end),
+          ),
+          retrying: true,
+        );
+      case AddInterruption():
+        final text = operation.placementUnknown
+            ? CircalogStrings.interruptionUnknownSaved(
+                operation.durationMinutes ?? 0,
+              )
+            : CircalogStrings.interruptionSaved(
+                clockLabel(operation.start!),
+                clockLabel(operation.end!),
+              );
+        await _commitInterruption(operation, () => text, retrying: true);
+      default:
+        return;
     }
-    await _commit(
-      operation,
-      type,
-      isEnd: operation is EndEvent,
-      retrying: true,
-    );
   }
 
   Future<void> _commit(
@@ -329,6 +620,16 @@ class LogController extends ChangeNotifier {
     }
     activeEvents = active;
     lastClosed = closed ?? lastClosed;
+    final interruptions = <EventId, List<Interruption>>{};
+    for (final event in active) {
+      interruptions[event.id] = await store.interruptionsFor(event.id);
+    }
+    if (lastClosed != null) {
+      interruptions[lastClosed!.id] = await store.interruptionsFor(
+        lastClosed!.id,
+      );
+    }
+    _interruptions = interruptions;
     await _refreshTypes();
   }
 
@@ -570,6 +871,15 @@ class LogController extends ChangeNotifier {
     types = rankTypes(await store.types(), counts);
   }
 
+  EventType? _typeForEvent(EventRecord event) {
+    for (final type in types) {
+      if (type.id == event.typeId) {
+        return type;
+      }
+    }
+    return null;
+  }
+
   EventType? _typeFor(DiaryOperation operation) {
     EventTypeId? typeId;
     EventId? eventId;
@@ -583,6 +893,12 @@ class LogController extends ChangeNotifier {
       case SetStage():
         eventId = operation.eventId;
       case EndAtWake():
+        eventId = operation.eventId;
+      case AddInterruption():
+        eventId = operation.eventId;
+      case StartInterruption():
+        eventId = operation.eventId;
+      case ResumeSleep():
         eventId = operation.eventId;
       case SetEventNote():
         eventId = operation.eventId;
@@ -644,6 +960,9 @@ class LogController extends ChangeNotifier {
       CorrectStart() => operation.start,
       SetStage() => operation.at,
       EndAtWake() => operation.wake,
+      AddInterruption() => operation.start,
+      StartInterruption() => operation.start,
+      ResumeSleep() => operation.end,
       SetEventNote() => null,
       SetEventTags() => null,
       SetEventLinks() => null,

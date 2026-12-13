@@ -7,6 +7,7 @@ import '../domain/event.dart';
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
 import '../domain/instant.dart';
+import '../domain/interruption.dart';
 import '../domain/operation.dart';
 import '../domain/person.dart';
 import '../domain/question.dart';
@@ -208,6 +209,11 @@ final class SqliteStore implements LocalStore {
   @override
   Future<List<EventStage>> stagesFor(EventId eventId) async {
     return _stagesFor(eventId.value);
+  }
+
+  @override
+  Future<List<Interruption>> interruptionsFor(EventId eventId) async {
+    return _interruptionsFor(eventId.value);
   }
 
   @override
@@ -625,6 +631,9 @@ final class SqliteStore implements LocalStore {
       CorrectStart() => _applyCorrectStart(operation),
       SetStage() => _applySetStage(operation),
       EndAtWake() => _applyEndAtWake(operation),
+      AddInterruption() => _applyAddInterruption(operation),
+      StartInterruption() => _applyStartInterruption(operation),
+      ResumeSleep() => _applyResumeSleep(operation),
       SetEventNote() => _applySetNote(operation),
       SetEventTags() => _applySetTags(operation),
       SetEventLinks() => _applySetLinks(operation),
@@ -879,9 +888,200 @@ final class SqliteStore implements LocalStore {
       'revision_id',
       'parent_revision_id',
     ]);
+    // "End at wake" closes every still-open interruption at the same instant;
+    // no resume is invented and no gap is left dangling.
+    _database.execute(
+      'UPDATE event_interruptions SET end_utc = ?, end_offset_minutes = ?, '
+      'end_zone = ? WHERE event_id = ? AND end_utc IS NULL '
+      'AND placement_unknown = 0',
+      <Object?>[
+        operation.wake.utc.toIso8601String(),
+        operation.wake.offsetMinutes,
+        operation.wake.zoneName,
+        event.id.value,
+      ],
+    );
     _insertRevision(updated, 'end-at-wake');
     _insertOperation(operation, event.id, 'end-at-wake');
     return Committed(updated);
+  }
+
+  /// Adds one interruption without touching the event endpoints. A duration
+  /// without a placement is stored as such; the store never invents a notch.
+  CommitResult _applyAddInterruption(AddInterruption operation) {
+    final check = _validateEventWrite(
+      operation.eventId,
+      operation.personId,
+      operation.expectedRevision,
+    );
+    if (check.failure != null) {
+      return check.failure!;
+    }
+    final event = check.event!;
+    final type = _eventTypeById(event.typeId.value);
+    if (type == null || type.kind != EventTypeKind.interval) {
+      return const Rejected(
+        DiaryIssue('type', 'Only an interval can carry an interruption.'),
+      );
+    }
+    final interruption = Interruption(
+      id: InterruptionId(newId()),
+      eventId: event.id,
+      kind: operation.kind,
+      placementUnknown: operation.placementUnknown,
+      start: operation.start,
+      end: operation.end,
+      durationMinutes: operation.durationMinutes,
+      source: operation.source,
+    );
+    final issue = interruption.validate();
+    if (issue != null) {
+      return Rejected(issue);
+    }
+    _insertInterruption(interruption, operation.requestedAt);
+    final updated = _touchEvent(event, operation);
+    _updateEventColumns(updated, <String>[
+      'modified_at_utc',
+      'revision_id',
+      'parent_revision_id',
+    ]);
+    _insertRevision(updated, 'interruption');
+    _insertOperation(operation, event.id, 'interruption');
+    return Committed(updated);
+  }
+
+  CommitResult _applyStartInterruption(StartInterruption operation) {
+    final check = _validateEventWrite(
+      operation.eventId,
+      operation.personId,
+      operation.expectedRevision,
+    );
+    if (check.failure != null) {
+      return check.failure!;
+    }
+    final event = check.event!;
+    final type = _eventTypeById(event.typeId.value);
+    if (type == null || type.kind != EventTypeKind.interval) {
+      return const Rejected(
+        DiaryIssue('type', 'Only an interval can carry an interruption.'),
+      );
+    }
+    if (event.end != null) {
+      return const Rejected(
+        DiaryIssue('event', 'This entry is already closed.'),
+      );
+    }
+    final interruption = Interruption(
+      id: InterruptionId(newId()),
+      eventId: event.id,
+      kind: InterruptionKind.awake,
+      placementUnknown: false,
+      start: operation.start,
+      source: StageSource.tap,
+    );
+    final issue = interruption.validate();
+    if (issue != null) {
+      return Rejected(issue);
+    }
+    _insertInterruption(interruption, operation.requestedAt);
+    final updated = _touchEvent(event, operation);
+    _updateEventColumns(updated, <String>[
+      'modified_at_utc',
+      'revision_id',
+      'parent_revision_id',
+    ]);
+    _insertRevision(updated, 'interruption-start');
+    _insertOperation(operation, event.id, 'interruption-start');
+    return Committed(updated);
+  }
+
+  CommitResult _applyResumeSleep(ResumeSleep operation) {
+    final check = _validateEventWrite(
+      operation.eventId,
+      operation.personId,
+      operation.expectedRevision,
+    );
+    if (check.failure != null) {
+      return check.failure!;
+    }
+    final event = check.event!;
+    final rows = _database.select(
+      'SELECT * FROM event_interruptions WHERE id = ? AND event_id = ?',
+      <Object?>[operation.interruptionId.value, event.id.value],
+    );
+    if (rows.isEmpty) {
+      return const Rejected(
+        DiaryIssue('interruption', 'The interruption is not present.'),
+      );
+    }
+    final interruption = _interruptionFromRow(rows.first);
+    if (interruption.placementUnknown || interruption.start == null) {
+      return const Rejected(
+        DiaryIssue('interruption', 'This interruption has no dated start.'),
+      );
+    }
+    if (interruption.end != null) {
+      return const Rejected(
+        DiaryIssue('interruption', 'This interruption is already closed.'),
+      );
+    }
+    if (!operation.end.utc.isAfter(interruption.start!.utc)) {
+      return const Rejected(
+        DiaryIssue('interruption', 'The resume must follow the interruption.'),
+      );
+    }
+    _database.execute(
+      'UPDATE event_interruptions SET end_utc = ?, end_offset_minutes = ?, '
+      'end_zone = ? WHERE id = ?',
+      <Object?>[
+        operation.end.utc.toIso8601String(),
+        operation.end.offsetMinutes,
+        operation.end.zoneName,
+        operation.interruptionId.value,
+      ],
+    );
+    final updated = _touchEvent(event, operation);
+    _updateEventColumns(updated, <String>[
+      'modified_at_utc',
+      'revision_id',
+      'parent_revision_id',
+    ]);
+    _insertRevision(updated, 'interruption-resume');
+    _insertOperation(operation, event.id, 'interruption-resume');
+    return Committed(updated);
+  }
+
+  EventRecord _touchEvent(EventRecord event, DiaryOperation operation) {
+    return event.withChildChange(
+      modifiedAtUtc: operation.requestedAt,
+      revisionId: RevisionId(newId()),
+      parentRevisionId: event.revisionId,
+    );
+  }
+
+  void _insertInterruption(Interruption interruption, DateTime createdAtUtc) {
+    _database.execute(
+      'INSERT INTO event_interruptions '
+      '(id, event_id, kind, start_utc, start_offset_minutes, start_zone, '
+      'end_utc, end_offset_minutes, end_zone, duration_minutes, '
+      'placement_unknown, source, created_at_utc) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      <Object?>[
+        interruption.id.value,
+        interruption.eventId.value,
+        interruption.kind.name,
+        interruption.start?.utc.toIso8601String(),
+        interruption.start?.offsetMinutes,
+        interruption.start?.zoneName,
+        interruption.end?.utc.toIso8601String(),
+        interruption.end?.offsetMinutes,
+        interruption.end?.zoneName,
+        interruption.durationMinutes,
+        interruption.placementUnknown ? 1 : 0,
+        interruption.source.name,
+        createdAtUtc.toIso8601String(),
+      ],
+    );
   }
 
   CommitResult _applySetNote(SetEventNote operation) {    final event = _eventById(operation.eventId.value);
@@ -1255,6 +1455,47 @@ final class SqliteStore implements LocalStore {
     ];
     stages.sort((a, b) => a.kind.index.compareTo(b.kind.index));
     return stages;
+  }
+
+  List<Interruption> _interruptionsFor(String eventId) {
+    final rows = _database.select(
+      'SELECT * FROM event_interruptions WHERE event_id = ?',
+      <Object?>[eventId],
+    );
+    return sortInterruptions(<Interruption>[
+      for (final row in rows) _interruptionFromRow(row),
+    ]);
+  }
+
+  Interruption _interruptionFromRow(Row row) {
+    Instant? instantFor(String prefix) {
+      final utc = row['${prefix}_utc'] as String?;
+      if (utc == null) {
+        return null;
+      }
+      return Instant(
+        utc: DateTime.parse(utc).toUtc(),
+        offsetMinutes: row['${prefix}_offset_minutes'] as int? ?? 0,
+        zoneName: row['${prefix}_zone'] as String?,
+      );
+    }
+
+    return Interruption(
+      id: InterruptionId(row['id']! as String),
+      eventId: EventId(row['event_id']! as String),
+      kind: InterruptionKind.values.firstWhere(
+        (kind) => kind.name == row['kind'],
+        orElse: () => InterruptionKind.awake,
+      ),
+      placementUnknown: (row['placement_unknown']! as int) == 1,
+      start: instantFor('start'),
+      end: instantFor('end'),
+      durationMinutes: row['duration_minutes'] as int?,
+      source: StageSource.values.firstWhere(
+        (source) => source.name == row['source'],
+        orElse: () => StageSource.manual,
+      ),
+    );
   }
 
   Person? _personById(String personId) {

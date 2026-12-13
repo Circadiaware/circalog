@@ -1,6 +1,7 @@
 import 'event.dart';
 import 'ids.dart';
 import 'instant.dart';
+import 'interruption.dart';
 import 'question.dart';
 import 'stage.dart';
 
@@ -111,6 +112,81 @@ final class EndAtWake extends DiaryOperation {
 
   final EventId eventId;
   final Instant wake;
+  final RevisionId expectedRevision;
+}
+
+/// Adds one interruption with a known span, or a duration whose placement is
+/// unknown. The unknown form carries no instants, so no fictional notch can be
+/// stored.
+final class AddInterruption extends DiaryOperation {
+  AddInterruption.known({
+    required super.operationId,
+    required super.personId,
+    required super.requestedAt,
+    required this.eventId,
+    required this.start,
+    required this.end,
+    this.kind = InterruptionKind.awake,
+    this.source = StageSource.manual,
+    required this.expectedRevision,
+  }) : placementUnknown = false,
+       durationMinutes = null;
+
+  AddInterruption.unknown({
+    required super.operationId,
+    required super.personId,
+    required super.requestedAt,
+    required this.eventId,
+    required this.durationMinutes,
+    this.kind = InterruptionKind.awake,
+    this.source = StageSource.manual,
+    required this.expectedRevision,
+  }) : placementUnknown = true,
+       start = null,
+       end = null;
+
+  final EventId eventId;
+  final InterruptionKind kind;
+  final bool placementUnknown;
+  final Instant? start;
+  final Instant? end;
+  final int? durationMinutes;
+  final StageSource source;
+  final RevisionId expectedRevision;
+}
+
+/// Starts an interruption now. It stays open until [ResumeSleep] closes it or
+/// [EndAtWake] closes both the night and the interruption at the wake instant.
+final class StartInterruption extends DiaryOperation {
+  StartInterruption({
+    required super.operationId,
+    required super.personId,
+    required super.requestedAt,
+    required this.eventId,
+    required this.start,
+    required this.expectedRevision,
+  });
+
+  final EventId eventId;
+  final Instant start;
+  final RevisionId expectedRevision;
+}
+
+/// Resumes sleep and closes the selected open interruption.
+final class ResumeSleep extends DiaryOperation {
+  ResumeSleep({
+    required super.operationId,
+    required super.personId,
+    required super.requestedAt,
+    required this.eventId,
+    required this.interruptionId,
+    required this.end,
+    required this.expectedRevision,
+  });
+
+  final EventId eventId;
+  final InterruptionId interruptionId;
+  final Instant end;
   final RevisionId expectedRevision;
 }
 

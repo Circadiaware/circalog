@@ -103,6 +103,13 @@ void main() {
       ).first['count'],
       1,
     );
+    expect(
+      verified.select(
+        "SELECT COUNT(*) AS count FROM sqlite_master "
+        "WHERE name = 'event_interruptions'",
+      ).first['count'],
+      1,
+    );
     verified.close();
     await removeDatabaseFiles(path);
   });
@@ -316,6 +323,13 @@ void main() {
       verified.select(
         "SELECT COUNT(*) AS count FROM sqlite_master "
         "WHERE name = 'event_stages'",
+      ).first['count'],
+      1,
+    );
+    expect(
+      verified.select(
+        "SELECT COUNT(*) AS count FROM sqlite_master "
+        "WHERE name = 'event_interruptions'",
       ).first['count'],
       1,
     );
