@@ -1,0 +1,27 @@
+name: circalog
+description: "A local-first diary for effortless event logging."
+publish_to: 'none'
+
+# The part after "+" is a build number. tool/semver.dart increments it once per
+# version commit and never derives it from SemVer.
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.14.3
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  path: 1.9.1
+  path_provider: 2.1.6
+  sqlite3: 3.9.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  test: 1.32.0
+
+flutter:
+  uses-material-design: true
