@@ -82,6 +82,11 @@ abstract final class CircalogStrings {
   static const String draftFormat = 'Use YYYY-MM-DD HH:MM.';
   static const String startBeforeEnd =
       'The start must be before the end.';
+  static const String sleepStages = 'Sleep stages';
+  static const String sleepStagesHelp =
+      'Optional. Each stage is recorded only when you enter it; bedtime never '
+      'creates a sleep start.';
+  static const String stageFormat = 'Use YYYY-MM-DD HH:MM.';
   static const String changedElsewhere =
       'This entry changed. Reopen it and try again.';
   static const String changeNotSaved = 'The change was not saved. Try again.';

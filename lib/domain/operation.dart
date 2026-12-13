@@ -2,6 +2,7 @@ import 'event.dart';
 import 'ids.dart';
 import 'instant.dart';
 import 'question.dart';
+import 'stage.dart';
 
 /// One idempotent write, bound to a person, the original instant and a unique
 /// operation ID. Replaying the same operation must never duplicate a record.
@@ -61,10 +62,55 @@ final class CorrectStart extends DiaryOperation {
     required this.eventId,
     required this.start,
     required this.expectedRevision,
+    this.anchorDatedGaps = false,
   });
 
   final EventId eventId;
   final Instant start;
+  final RevisionId expectedRevision;
+
+  /// When dated interruptions exist, the caller must explicitly state that
+  /// their recorded instants are anchored (kept) rather than moved with the
+  /// start. Without it the correction is refused instead of guessing.
+  final bool anchorDatedGaps;
+}
+
+/// Records or replaces one explicit stage. The event revision is advanced, but
+/// the event's own start and end columns are not written.
+final class SetStage extends DiaryOperation {
+  SetStage({
+    required super.operationId,
+    required super.personId,
+    required super.requestedAt,
+    required this.eventId,
+    required this.kind,
+    required this.at,
+    this.source = StageSource.manual,
+    required this.expectedRevision,
+  });
+
+  final EventId eventId;
+  final StageKind kind;
+  final Instant at;
+  final StageSource source;
+  final RevisionId expectedRevision;
+}
+
+/// Ends an interval at an explicitly supplied wake instant. It is used when a
+/// person chooses "end at wake" instead of resuming sleep, so an open
+/// interruption is closed at the same instant rather than left fictional.
+final class EndAtWake extends DiaryOperation {
+  EndAtWake({
+    required super.operationId,
+    required super.personId,
+    required super.requestedAt,
+    required this.eventId,
+    required this.wake,
+    required this.expectedRevision,
+  });
+
+  final EventId eventId;
+  final Instant wake;
   final RevisionId expectedRevision;
 }
 
@@ -198,9 +244,14 @@ sealed class CommitResult {
 }
 
 final class Committed extends CommitResult {
-  const Committed(this.event);
+  const Committed(this.event, {this.issues = const <DiaryIssue>[]});
 
   final EventRecord event;
+
+  /// Non-blocking findings about the committed change, such as a dated
+  /// interruption that now falls outside the corrected interval. They are
+  /// reported, never repaired by guessing.
+  final List<DiaryIssue> issues;
 }
 
 final class AlreadyApplied extends CommitResult {

@@ -10,6 +10,7 @@ import '../domain/instant.dart';
 import '../domain/operation.dart';
 import '../domain/person.dart';
 import '../domain/question.dart';
+import '../domain/stage.dart';
 import 'local_store.dart';
 import 'mapping.dart';
 import 'schema.dart';
@@ -202,6 +203,11 @@ final class SqliteStore implements LocalStore {
   @override
   Future<EventRecord?> eventById(EventId eventId) async {
     return _eventById(eventId.value);
+  }
+
+  @override
+  Future<List<EventStage>> stagesFor(EventId eventId) async {
+    return _stagesFor(eventId.value);
   }
 
   @override
@@ -617,6 +623,8 @@ final class SqliteStore implements LocalStore {
       StartEvent() => _applyStart(operation),
       EndEvent() => _applyEnd(operation),
       CorrectStart() => _applyCorrectStart(operation),
+      SetStage() => _applySetStage(operation),
+      EndAtWake() => _applyEndAtWake(operation),
       SetEventNote() => _applySetNote(operation),
       SetEventTags() => _applySetTags(operation),
       SetEventLinks() => _applySetLinks(operation),
@@ -753,8 +761,130 @@ final class SqliteStore implements LocalStore {
     return Committed(updated);
   }
 
-  CommitResult _applySetNote(SetEventNote operation) {
-    final event = _eventById(operation.eventId.value);
+  /// Stores one explicit stage without touching the event endpoints. The stage
+  /// order is validated against the rows already present; an invalid insertion
+  /// is rejected and never reordered.
+  CommitResult _applySetStage(SetStage operation) {
+    final check = _validateEventWrite(
+      operation.eventId,
+      operation.personId,
+      operation.expectedRevision,
+    );
+    if (check.failure != null) {
+      return check.failure!;
+    }
+    final event = check.event!;
+    final existing = _stagesFor(event.id.value);
+    final proposed = <EventStage>[
+      for (final stage in existing)
+        if (stage.kind != operation.kind) stage,
+      EventStage(
+        id: StageId('draft-${operation.kind.name}'),
+        eventId: event.id,
+        kind: operation.kind,
+        at: operation.at,
+        source: operation.source,
+      ),
+    ];
+    final issue = validateStageOrder(proposed, event: event);
+    if (issue != null) {
+      return Rejected(issue);
+    }
+    final matches = existing
+        .where((stage) => stage.kind == operation.kind)
+        .toList();
+    final prior = matches.isEmpty ? null : matches.first;
+    if (prior == null) {
+      _database.execute(
+        'INSERT INTO event_stages '
+        '(id, event_id, stage_kind, at_utc, at_offset_minutes, at_zone, '
+        'source, created_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        <Object?>[
+          newId(),
+          event.id.value,
+          operation.kind.name,
+          operation.at.utc.toIso8601String(),
+          operation.at.offsetMinutes,
+          operation.at.zoneName,
+          operation.source.name,
+          _nowUtc().toIso8601String(),
+        ],
+      );
+    } else {
+      _database.execute(
+        'UPDATE event_stages SET at_utc = ?, at_offset_minutes = ?, '
+        'at_zone = ?, source = ? WHERE id = ?',
+        <Object?>[
+          operation.at.utc.toIso8601String(),
+          operation.at.offsetMinutes,
+          operation.at.zoneName,
+          operation.source.name,
+          prior.id.value,
+        ],
+      );
+    }
+    final updated = event.withChildChange(
+      modifiedAtUtc: operation.requestedAt,
+      revisionId: RevisionId(newId()),
+      parentRevisionId: event.revisionId,
+    );
+    _updateEventColumns(updated, <String>[
+      'modified_at_utc',
+      'revision_id',
+      'parent_revision_id',
+    ]);
+    _insertRevision(updated, 'stage');
+    _insertOperation(operation, event.id, 'stage');
+    return Committed(updated);
+  }
+
+  /// Ends an interval at an explicit wake instant. No resume is invented; the
+  /// person chose the wake time. Open interruptions are closed by Task 3.2.
+  CommitResult _applyEndAtWake(EndAtWake operation) {
+    final check = _validateEventWrite(
+      operation.eventId,
+      operation.personId,
+      operation.expectedRevision,
+    );
+    if (check.failure != null) {
+      return check.failure!;
+    }
+    final event = check.event!;
+    if (event.end != null) {
+      return const Rejected(
+        DiaryIssue('end', 'This entry already has an end.'),
+      );
+    }
+    final type = _eventTypeById(event.typeId.value);
+    if (type == null || type.kind != EventTypeKind.interval) {
+      return const Rejected(
+        DiaryIssue('type', 'Only an interval can end at wake.'),
+      );
+    }
+    final updated = event.withEnd(
+      operation.wake,
+      modifiedAtUtc: operation.requestedAt,
+      revisionId: RevisionId(newId()),
+      parentRevisionId: event.revisionId,
+    );
+    final issue = updated.validate(type);
+    if (issue != null) {
+      return Rejected(issue);
+    }
+    _updateEventColumns(updated, <String>[
+      'end_utc',
+      'end_offset_minutes',
+      'end_zone',
+      'modified_at_utc',
+      'revision_id',
+      'parent_revision_id',
+    ]);
+    _insertRevision(updated, 'end-at-wake');
+    _insertOperation(operation, event.id, 'end-at-wake');
+    return Committed(updated);
+  }
+
+  CommitResult _applySetNote(SetEventNote operation) {    final event = _eventById(operation.eventId.value);
     if (event == null) {
       return const Rejected(
         DiaryIssue('event', 'The entry is not present on this device.'),
@@ -1096,6 +1226,35 @@ final class SqliteStore implements LocalStore {
       <Object?>[eventId],
     );
     return rows.isEmpty ? null : eventFromRow(rows.first);
+  }
+
+  List<EventStage> _stagesFor(String eventId) {
+    final rows = _database.select(
+      'SELECT * FROM event_stages WHERE event_id = ?',
+      <Object?>[eventId],
+    );
+    final stages = <EventStage>[
+      for (final row in rows)
+        EventStage(
+          id: StageId(row['id']! as String),
+          eventId: EventId(row['event_id']! as String),
+          kind: StageKind.values.firstWhere(
+            (kind) => kind.name == row['stage_kind'],
+            orElse: () => StageKind.inBed,
+          ),
+          at: Instant(
+            utc: DateTime.parse(row['at_utc']! as String).toUtc(),
+            offsetMinutes: row['at_offset_minutes']! as int,
+            zoneName: row['at_zone'] as String?,
+          ),
+          source: StageSource.values.firstWhere(
+            (source) => source.name == row['source'],
+            orElse: () => StageSource.manual,
+          ),
+        ),
+    ];
+    stages.sort((a, b) => a.kind.index.compareTo(b.kind.index));
+    return stages;
   }
 
   Person? _personById(String personId) {

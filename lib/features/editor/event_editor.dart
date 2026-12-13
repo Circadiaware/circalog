@@ -6,6 +6,7 @@ import '../../app/format.dart';
 import '../../app/strings.dart';
 import '../../app/theme.dart';
 import '../../domain/question.dart';
+import '../../domain/stage.dart';
 import 'editor_controller.dart';
 
 /// The shared editor. The start is editable with a fixed end; tags, note,
@@ -119,6 +120,10 @@ class _EventEditorState extends State<EventEditor> {
                   ),
                 ),
               ],
+              if (widget.controller.type.isInterval) ...<Widget>[
+                const SizedBox(height: 24),
+                _stagesSection(context, controller),
+              ],
               if (controller.detailsLoading) ...<Widget>[
                 const SizedBox(height: 16),
                 const LinearProgressIndicator(),
@@ -198,6 +203,28 @@ class _EventEditorState extends State<EventEditor> {
           ),
         );
       },
+    );
+  }
+
+  Widget _stagesSection(BuildContext context, EditorController controller) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          CircalogStrings.sleepStages,
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        const SizedBox(height: 4),
+        Text(
+          CircalogStrings.sleepStagesHelp,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        for (final kind in StageKind.values)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: _StageField(controller: controller, kind: kind),
+          ),
+      ],
     );
   }
 
@@ -400,26 +427,101 @@ class _EventEditorState extends State<EventEditor> {
   /// Parses YYYY-MM-DD HH:MM as a local wall-clock reading and rejects values
   /// that would be normalized silently, such as month 13.
   DateTime? _parseWallClock(String text) {
-    final match = RegExp(
-      r'^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$',
-    ).firstMatch(text.trim());
-    if (match == null) {
-      return null;
+    return parseWallClock(text);
+  }
+}
+
+/// Shared parser for the start field and the four optional stage fields.
+DateTime? parseWallClock(String text) {
+  final match = RegExp(
+    r'^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$',
+  ).firstMatch(text.trim());
+  if (match == null) {
+    return null;
+  }
+  final year = int.parse(match.group(1)!);
+  final month = int.parse(match.group(2)!);
+  final day = int.parse(match.group(3)!);
+  final hour = int.parse(match.group(4)!);
+  final minute = int.parse(match.group(5)!);
+  final parsed = DateTime.utc(year, month, day, hour, minute);
+  if (parsed.year != year ||
+      parsed.month != month ||
+      parsed.day != day ||
+      parsed.hour != hour ||
+      parsed.minute != minute) {
+    return null;
+  }
+  return parsed;
+}
+
+/// One optional stage field. A blank field keeps the recorded stage; the value
+/// is parsed only when the person types a complete YYYY-MM-DD HH:MM reading.
+class _StageField extends StatefulWidget {
+  const _StageField({required this.controller, required this.kind});
+
+  final EditorController controller;
+  final StageKind kind;
+
+  @override
+  State<_StageField> createState() => _StageFieldState();
+}
+
+class _StageFieldState extends State<_StageField> {
+  late final TextEditingController _field;
+  bool _edited = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _field = TextEditingController(text: _label());
+  }
+
+  @override
+  void didUpdateWidget(covariant _StageField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_edited) {
+      final next = _label();
+      if (_field.text != next) {
+        _field.text = next;
+      }
     }
-    final year = int.parse(match.group(1)!);
-    final month = int.parse(match.group(2)!);
-    final day = int.parse(match.group(3)!);
-    final hour = int.parse(match.group(4)!);
-    final minute = int.parse(match.group(5)!);
-    final parsed = DateTime.utc(year, month, day, hour, minute);
-    if (parsed.year != year ||
-        parsed.month != month ||
-        parsed.day != day ||
-        parsed.hour != hour ||
-        parsed.minute != minute) {
-      return null;
-    }
-    return parsed;
+  }
+
+  @override
+  void dispose() {
+    _field.dispose();
+    super.dispose();
+  }
+
+  String _label() {
+    final instant = widget.controller.stageFor(widget.kind);
+    return instant == null ? '' : dateTimeLabel(instant);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return TextField(
+      key: Key('stage-${widget.kind.name}'),
+      controller: _field,
+      decoration: InputDecoration(
+        labelText: stageKindName(widget.kind),
+        border: const OutlineInputBorder(),
+        helperText: CircalogStrings.stageFormat,
+      ),
+      onChanged: (value) {
+        _edited = true;
+        if (value.trim().isEmpty) {
+          return;
+        }
+        final parsed = parseWallClock(value);
+        if (parsed == null) {
+          widget.controller.setStageParseIssue(widget.kind);
+        } else {
+          widget.controller.setStageWallClock(widget.kind, parsed);
+        }
+      },
+    );
   }
 }
 

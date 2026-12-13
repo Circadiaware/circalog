@@ -7,6 +7,7 @@ import 'package:circalog/domain/instant.dart';
 import 'package:circalog/domain/operation.dart';
 import 'package:circalog/domain/person.dart';
 import 'package:circalog/domain/question.dart';
+import 'package:circalog/domain/stage.dart';
 
 /// A test double that forwards every store call to a real delegate. Subclasses
 /// override only the behavior they are testing, so the store port can grow
@@ -53,6 +54,10 @@ class DelegatingLocalStore implements LocalStore {
 
   @override
   Future<EventRecord?> eventById(EventId eventId) => delegate.eventById(eventId);
+
+  @override
+  Future<List<EventStage>> stagesFor(EventId eventId) =>
+      delegate.stagesFor(eventId);
 
   @override
   Future<EventType?> eventTypeById(EventTypeId typeId) =>

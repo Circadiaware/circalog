@@ -191,6 +191,30 @@ final class EventRecord {
     );
   }
 
+  /// Creates a new revision for a change to a child record, such as a stage or
+  /// an interruption. The event's own start and end are copied unchanged, so a
+  /// child edit can never move an endpoint.
+  EventRecord withChildChange({
+    required DateTime modifiedAtUtc,
+    required RevisionId revisionId,
+    required RevisionId parentRevisionId,
+  }) {
+    return EventRecord(
+      id: id,
+      personId: personId,
+      typeId: typeId,
+      start: start,
+      end: end,
+      createdAtUtc: createdAtUtc,
+      modifiedAtUtc: modifiedAtUtc,
+      revisionId: revisionId,
+      parentRevisionId: parentRevisionId,
+      note: note,
+      deletedAtUtc: deletedAtUtc,
+      deletionKind: deletionKind,
+    );
+  }
+
   Map<String, Object?> toJson() {
     return <String, Object?>{
       'id': id.value,

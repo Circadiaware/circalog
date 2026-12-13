@@ -11,6 +11,7 @@ import '../../domain/instant.dart';
 import '../../domain/operation.dart';
 import '../../domain/person.dart';
 import '../../domain/question.dart';
+import '../../domain/stage.dart';
 
 /// The shared editor draft. It owns an independent start and a fixed end, and
 /// its save issues CorrectStart only for the start: no end field is ever
@@ -50,6 +51,13 @@ class EditorController extends ChangeNotifier {
   bool detailsLoading = false;
   String? detailsError;
 
+  /// Explicit stages loaded from the store and the person's unsaved drafts.
+  /// There is deliberately no inferred sleepStart: an empty stage list means
+  /// the night was recorded as a start and an end only.
+  List<EventStage> stages = const <EventStage>[];
+  final Map<StageKind, Instant> stageDrafts = <StageKind, Instant>{};
+  Map<StageKind, Instant> _initialStageInstants = <StageKind, Instant>{};
+
   late Instant _initialStart;
   late String _initialNote;
   Set<TagId> _initialTagIds = <TagId>{};
@@ -61,6 +69,7 @@ class EditorController extends ChangeNotifier {
   bool get changed =>
       start != _initialStart ||
       note != _initialNote ||
+      _stagesChanged() ||
       !_sameTagIds(selectedTagIds, _initialTagIds) ||
       !_sameLinks(links, _initialLinks) ||
       !_sameAnswers(answers, _initialAnswers);
@@ -104,6 +113,11 @@ class EditorController extends ChangeNotifier {
       questions = await store.questions();
       answers = <QuestionId, String>{...details.answers};
       _initialAnswers = <QuestionId, String>{...answers};
+      stages = await store.stagesFor(current.id);
+      _initialStageInstants = <StageKind, Instant>{
+        for (final stage in stages) stage.kind: stage.at,
+      };
+      stageDrafts.clear();
     } catch (_) {
       detailsError = CircalogStrings.detailsUnavailable;
     }
@@ -131,6 +145,42 @@ class EditorController extends ChangeNotifier {
 
   void setParseIssue(String message) {
     issue = DiaryIssue('start', message);
+    notifyListeners();
+  }
+
+  /// The stage currently shown for [kind]: the unsaved draft first, then the
+  /// committed observation. Null means no stage of that kind was recorded.
+  Instant? stageFor(StageKind kind) {
+    return stageDrafts[kind] ?? _initialStageInstants[kind];
+  }
+
+  /// Records a stage draft at the stated local reading. The offset and zone of
+  /// the already stored stage are kept; a new stage uses the event start's
+  /// metadata, so the instant is never guessed from the host time zone.
+  void setStageWallClock(StageKind kind, DateTime wallClock) {
+    final reference =
+        _initialStageInstants[kind] ?? stageDrafts[kind] ?? event.start;
+    final localAsUtc = DateTime.utc(
+      wallClock.year,
+      wallClock.month,
+      wallClock.day,
+      wallClock.hour,
+      wallClock.minute,
+    );
+    stageDrafts[kind] = Instant(
+      utc: localAsUtc.subtract(Duration(minutes: reference.offsetMinutes)),
+      offsetMinutes: reference.offsetMinutes,
+      zoneName: reference.zoneName,
+    );
+    _validate();
+    notifyListeners();
+  }
+
+  void setStageParseIssue(StageKind kind) {
+    issue = DiaryIssue(
+      'stage',
+      '${stageKindName(kind)}: ${CircalogStrings.stageFormat}',
+    );
     notifyListeners();
   }
 
@@ -238,6 +288,27 @@ class EditorController extends ChangeNotifier {
         }
         currentEvent = updated;
       }
+      for (final kind in StageKind.values) {
+        if (!_stageChanged(kind)) {
+          continue;
+        }
+        final result = await store.apply(
+          SetStage(
+            operationId: OperationId(newId()),
+            personId: person.id,
+            requestedAt: clock.now().utc,
+            eventId: currentEvent.id,
+            kind: kind,
+            at: stageDrafts[kind]!,
+            expectedRevision: currentEvent.revisionId,
+          ),
+        );
+        final updated = _committedEvent(result);
+        if (updated == null) {
+          return _stopAfterFailure(result);
+        }
+        currentEvent = updated;
+      }
       if (!_sameTagIds(selectedTagIds, _initialTagIds)) {
         final names = <String>[
           for (final tag in selectedTags) tag.name,
@@ -297,6 +368,12 @@ class EditorController extends ChangeNotifier {
       updatedEvent = currentEvent;
       _initialStart = start;
       _initialNote = note;
+      _initialStageInstants = <StageKind, Instant>{
+        ..._initialStageInstants,
+        for (final entry in stageDrafts.entries) entry.key: entry.value,
+      };
+      stageDrafts.clear();
+      stages = await store.stagesFor(currentEvent.id);
       _initialTagIds = <TagId>{...selectedTagIds};
       _initialLinks = <EventLinkDraft>[...links];
       _initialAnswers = <QuestionId, String>{...answers};
@@ -379,12 +456,46 @@ class EditorController extends ChangeNotifier {
     return (a?.trim() ?? '') == (b?.trim() ?? '');
   }
 
+  bool _stagesChanged() {
+    for (final kind in StageKind.values) {
+      if (_stageChanged(kind)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _stageChanged(StageKind kind) {
+    final draft = stageDrafts[kind];
+    // A blank field keeps the recorded stage; M3 has no delete-stage action.
+    if (draft == null) {
+      return false;
+    }
+    return _initialStageInstants[kind] != draft;
+  }
+
   void _validate() {
     final fixedEnd = end;
     if (fixedEnd != null && !fixedEnd.utc.isAfter(start.utc)) {
       issue = const DiaryIssue('start', CircalogStrings.startBeforeEnd);
       return;
     }
-    issue = null;
+    final proposed = <EventStage>[];
+    for (final kind in StageKind.values) {
+      final instant = stageFor(kind);
+      if (instant == null) {
+        continue;
+      }
+      proposed.add(
+        EventStage(
+          id: StageId('draft-${kind.name}'),
+          eventId: current.id,
+          kind: kind,
+          at: instant,
+          source: StageSource.manual,
+        ),
+      );
+    }
+    issue = validateStageOrder(proposed, event: current);
   }
 }

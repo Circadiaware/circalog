@@ -5,6 +5,7 @@ import '../domain/instant.dart';
 import '../domain/operation.dart';
 import '../domain/person.dart';
 import '../domain/question.dart';
+import '../domain/stage.dart';
 import 'settings_store.dart';
 
 /// The store port used by controllers and tests. The shipped implementation is
@@ -42,6 +43,11 @@ abstract interface class LocalStore {
   Future<CommitResult> apply(DiaryOperation operation);
 
   Future<EventRecord?> eventById(EventId eventId);
+
+  /// The explicit stages stored for one event, in stage order. An empty list
+  /// means the night was recorded as a start and an end only; it never means an
+  /// onset was inferred.
+  Future<List<EventStage>> stagesFor(EventId eventId);
 
   Future<List<EventRecord>> history(
     PersonId personId, {

@@ -3,10 +3,12 @@ import 'package:sqlite3/sqlite3.dart';
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
 
-/// Schema version 4 adds deletion tombstones so Undo Start and Delete keep a
-/// recoverable row. Every migration is additive: existing persons, definitions,
-/// events, revisions and settings are preserved exactly.
-const int currentSchemaVersion = 4;
+/// Schema version 5 adds the unique stage slot: one explicit observation per
+/// kind on an event. It is additive; stage rows themselves already existed and
+/// are preserved. M2 code never wrote a stage row, and an event with two rows
+/// of the same kind is not a valid state, so the index can fail loudly rather
+/// than duplicate an observation.
+const int currentSchemaVersion = 5;
 
 /// Seed definitions. Markers live in schema_meta so a one-time seed is never
 /// repeated and deleted or renamed definitions are not resurrected.
@@ -62,6 +64,9 @@ void migrateToLatest(Database database, {int? targetVersion}) {
           break;
         case 4:
           _migrateTo4(database);
+          break;
+        case 5:
+          _migrateTo5(database);
           break;
         default:
           throw StateError('No migration is defined to version $next.');
@@ -263,6 +268,13 @@ void _migrateTo4(Database database) {
   database.execute('ALTER TABLE events ADD COLUMN deletion_kind TEXT');
   database.execute(
     'CREATE INDEX events_person_deleted ON events(person_id, deleted_at_utc)',
+  );
+}
+
+void _migrateTo5(Database database) {
+  database.execute(
+    'CREATE UNIQUE INDEX event_stages_event_kind '
+    'ON event_stages(event_id, stage_kind)',
   );
 }
 

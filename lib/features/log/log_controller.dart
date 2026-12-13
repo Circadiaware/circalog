@@ -580,6 +580,10 @@ class LogController extends ChangeNotifier {
         eventId = operation.eventId;
       case CorrectStart():
         eventId = operation.eventId;
+      case SetStage():
+        eventId = operation.eventId;
+      case EndAtWake():
+        eventId = operation.eventId;
       case SetEventNote():
         eventId = operation.eventId;
       case SetEventTags():
@@ -638,6 +642,8 @@ class LogController extends ChangeNotifier {
       StartEvent() => operation.start,
       EndEvent() => operation.end,
       CorrectStart() => operation.start,
+      SetStage() => operation.at,
+      EndAtWake() => operation.wake,
       SetEventNote() => null,
       SetEventTags() => null,
       SetEventLinks() => null,
