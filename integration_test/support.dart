@@ -6,10 +6,13 @@ import 'package:path/path.dart' as p;
 /// A dedicated integration-test database shared by the two test processes.
 /// Production path resolution is unchanged; this path is never the
 /// application-support diary file, so a test cannot delete real diary data.
-String integrationTestDatabasePath() {
+String integrationTestDatabasePath({String name = 'circalog'}) {
+  final folder = name == 'circalog'
+      ? 'circalog-integration'
+      : 'circalog-integration-$name';
   return p.join(
     Directory.systemTemp.path,
-    'circalog-integration',
+    folder,
     'circalog.sqlite',
   );
 }

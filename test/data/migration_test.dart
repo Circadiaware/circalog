@@ -77,10 +77,14 @@ void main() {
     expect(events.single.id.value, 'e-m1-night');
     expect(events.single.start.zoneName, 'Europe/Paris');
     expect(events.single.end!.utc, DateTime.utc(2026, 12, 12, 6, 10));
+    expect(events.single.note, '');
+    expect(events.single.isDeleted, isFalse);
     final type = await store.eventTypeById(const EventTypeId('t-sleep'));
     expect(type!.isDayMilestone, isFalse);
     expect(type.stageLabels, isEmpty);
     expect(store.settings.selectedPerson, const PersonId('p-me'));
+    expect(await store.tags(), isEmpty);
+    expect(await store.questions(), isEmpty);
     await store.close();
 
     final verified = sqlite.sqlite3.open(path);
