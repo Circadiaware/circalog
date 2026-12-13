@@ -17,7 +17,7 @@
 |---|---|
 | `5f77bf1` | feat(a11y): add equivalent touch, keyboard and screen-reader actions |
 | `c4437de` | feat(a11y): add Night mode and enlarged-text reflow |
-| the third feature commit on this branch | feat(layout): add responsive panes with state preservation; this record is part of it |
+| `601683c` | feat(layout): add responsive panes with state preservation; this record is part of it |
 
 The three features from main `172a102` (version 0.14.2+6) compute 0.17.0. The following `chore(release)` commit carries build 7; the build number is incremented once by that version commit and is not derived from SemVer.
 
@@ -26,7 +26,7 @@ The three features from main `172a102` (version 0.14.2+6) compute 0.17.0. The fo
 | Command | Result |
 |---|---|
 | `flutter analyze` | No issues found, run before each commit and again over the final candidate. |
-| `flutter test` | 117 tests passed on the final candidate. |
+| `flutter test` | 118 tests passed on the final candidate. |
 | `flutter test test/features/accessibility/focus_test.dart test/features/accessibility/semantics_test.dart` | 7 tests passed: 48 by 48 targets, exact spoken label, Tab and arrow traversal, Enter and Space activation, Escape and Back draft guard, live-region receipt. |
 | `flutter test test/features/accessibility/night_test.dart test/features/accessibility/text_scale_test.dart` | 7 tests passed: Night text and speech hidden, person/action/status retained, reveal restores, Night setting persists in `app_settings`, scale 2.0 reflows at 400 by 800 and 1200 by 800. |
 | `flutter test test/features/responsive/resize_test.dart` | 5 tests passed: wide Log recent pane, wide History detail pane, selection, focus, person and changed draft preserved on resize, rail and bar exactly at 840. |
