@@ -70,6 +70,15 @@ void main() {
       expect(plan.changed, isFalse);
     });
 
+    test('a tooling-scoped feat or fix does not count', () {
+      final plan = semver.computePlan(base(), <semver.CommitEntry>[
+        entry('feat(tooling): add a script'),
+        entry('fix(tooling): repair the script'),
+      ]);
+      expect(plan.version.toString(), '0.1.0+1');
+      expect(plan.increments, isEmpty);
+    });
+
     test('perf counts as one patch', () {
       final plan = semver.computePlan(
         base(),

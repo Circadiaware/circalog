@@ -223,13 +223,19 @@ ChangeKind classifyCommit(String subject, [String body = '']) {
   final bodyBreaking = upperBody.contains('BREAKING CHANGE:') ||
       upperBody.contains('BREAKING-CHANGE:');
   final conventional = RegExp(
-    r'^([A-Za-z]+)(?:\([^)]*\))?(!)?:\s',
+    r'^([A-Za-z]+)(?:\(([^)]*)\))?(!)?:\s',
   ).firstMatch(trimmedSubject);
   if (conventional == null) {
     return bodyBreaking ? ChangeKind.breaking : ChangeKind.none;
   }
-  if (conventional.group(2) == '!' || bodyBreaking) {
+  if (conventional.group(3) == '!' || bodyBreaking) {
     return ChangeKind.breaking;
+  }
+  // The plan excludes tooling work from version arithmetic. The scope is what
+  // distinguishes a tooling change from an app feature even when the type is
+  // feat or fix, so exclude it before the type switch.
+  if (conventional.group(2)?.toLowerCase() == 'tooling') {
+    return ChangeKind.none;
   }
   switch (conventional.group(1)!.toLowerCase()) {
     case 'feat':
@@ -705,6 +711,17 @@ void _assertArithmetic(Directory fixture) {
   _expect(
     buildBumped.toString() == '0.1.3+2',
     'the build number must increment independently, got $buildBumped',
+  );
+  final toolingOnly = computePlan(
+    SemVersion.parse('0.1.0+1'),
+    const <CommitEntry>[
+      CommitEntry(subject: 'feat(tooling): add a script'),
+      CommitEntry(subject: 'fix(tooling): repair the script'),
+    ],
+  );
+  _expect(
+    toolingOnly.version.toString() == '0.1.0+1',
+    'tooling-scoped commits must not count, got ${toolingOnly.version}',
   );
   _expect(
     classifyCommit('perf(speed): faster') == ChangeKind.patch,
