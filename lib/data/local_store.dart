@@ -23,6 +23,20 @@ abstract interface class LocalStore {
 
   Future<List<EventType>> ensureDefaultTypes();
 
+  /// Inserts a shared type definition unless its ID exists, then returns it.
+  Future<EventType> createEventType(EventType type);
+
+  /// Updates a definition only. Events and stored stage rows are never
+  /// rewritten by a definition edit.
+  Future<EventType> updateEventType(EventType type);
+
+  /// Per-type counts for events starting at or after [fromUtc]. The caller
+  /// chooses the usage window.
+  Future<Map<EventTypeId, int>> usageCounts(
+    PersonId personId,
+    DateTime fromUtc,
+  );
+
   Future<CommitResult> apply(DiaryOperation operation);
 
   Future<EventRecord?> eventById(EventId eventId);

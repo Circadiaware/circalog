@@ -3,9 +3,10 @@ import 'package:sqlite3/sqlite3.dart';
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
 
-/// Schema version 1. Migrations are applied in order; the adapter owns them
-/// because the plan uses direct SQL rather than a generator.
-const int currentSchemaVersion = 1;
+/// Schema version 2 adds type customization fields and event stage rows. Every
+/// migration is additive: existing persons, definitions, events, revisions and
+/// settings are preserved exactly.
+const int currentSchemaVersion = 2;
 
 /// Seed definitions. Markers live in schema_meta so a one-time seed is never
 /// repeated and deleted or renamed definitions are not resurrected.
@@ -30,25 +31,42 @@ const List<EventType> defaultEventTypes = <EventType>[
   ),
 ];
 
-void migrateToLatest(Database database) {
-  final version = _readUserVersion(database);
-  if (version == 0) {
+/// Applies every migration up to [targetVersion], which defaults to the
+/// latest. Tests use a lower target to build a real older database and then
+/// prove the same production migration path preserves its data.
+void migrateToLatest(Database database, {int? targetVersion}) {
+  final target = targetVersion ?? currentSchemaVersion;
+  if (target < 1 || target > currentSchemaVersion) {
+    throw ArgumentError.value(target, 'targetVersion', 'Unsupported schema');
+  }
+  var version = _readUserVersion(database);
+  if (version > currentSchemaVersion) {
+    throw StateError(
+      'Unsupported database schema version $version; '
+      'this build understands version $currentSchemaVersion.',
+    );
+  }
+  while (version < target) {
+    final next = version + 1;
     database.execute('BEGIN IMMEDIATE');
     try {
-      _createVersion1(database);
-      database.execute('PRAGMA user_version = $currentSchemaVersion');
+      switch (next) {
+        case 1:
+          _createVersion1(database);
+          break;
+        case 2:
+          _migrateTo2(database);
+          break;
+        default:
+          throw StateError('No migration is defined to version $next.');
+      }
+      database.execute('PRAGMA user_version = $next');
       database.execute('COMMIT');
     } catch (_) {
       database.execute('ROLLBACK');
       rethrow;
     }
-    return;
-  }
-  if (version != currentSchemaVersion) {
-    throw StateError(
-      'Unsupported database schema version $version; '
-      'this build understands version $currentSchemaVersion.',
-    );
+    version = next;
   }
 }
 
@@ -143,4 +161,31 @@ void _createVersion1(Database database) {
     'CREATE INDEX event_revisions_event ON event_revisions(event_id)',
   );
   database.execute('CREATE INDEX change_log_event ON change_log(event_id)');
+}
+
+void _migrateTo2(Database database) {
+  database.execute(
+    'ALTER TABLE event_types ADD COLUMN '
+    'is_day_milestone INTEGER NOT NULL DEFAULT 0',
+  );
+  database.execute(
+    "ALTER TABLE event_types ADD COLUMN "
+    "stage_labels TEXT NOT NULL DEFAULT '[]'",
+  );
+  database.execute('''
+    CREATE TABLE event_stages (
+      id TEXT PRIMARY KEY,
+      event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+      stage_kind TEXT NOT NULL
+        CHECK (stage_kind IN ('inBed', 'sleepStart', 'wake', 'outOfBed')),
+      at_utc TEXT NOT NULL,
+      at_offset_minutes INTEGER NOT NULL,
+      at_zone TEXT,
+      source TEXT NOT NULL,
+      created_at_utc TEXT NOT NULL
+    ) STRICT
+  ''');
+  database.execute(
+    'CREATE INDEX event_stages_event ON event_stages(event_id)',
+  );
 }

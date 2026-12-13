@@ -1,6 +1,7 @@
 import 'package:sqlite3/sqlite3.dart';
 
 import '../domain/ids.dart';
+import '../domain/type_order.dart';
 
 /// Device-local settings. The selected person is stored on this device only
 /// and is never part of the diary records that an exchange would carry.
@@ -8,6 +9,8 @@ final class SettingsStore {
   SettingsStore(this._database);
 
   static const String selectedPersonKey = 'selected_person';
+  static const String usageWindowKey = 'usage_window_days';
+  static const String undoWindowKey = 'undo_window_minutes';
 
   final Database _database;
 
@@ -43,6 +46,16 @@ final class SettingsStore {
       <Object?>[key],
     );
     return rows.isEmpty ? null : rows.first['value']! as String;
+  }
+
+  int get usageWindowDays {
+    final raw = read(usageWindowKey);
+    final parsed = int.tryParse(raw ?? '');
+    return normalizeUsageWindowDays(parsed ?? defaultUsageWindowDays);
+  }
+
+  set usageWindowDays(int days) {
+    write(usageWindowKey, normalizeUsageWindowDays(days).toString());
   }
 
   void write(String key, String value) {

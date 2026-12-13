@@ -9,6 +9,7 @@ import '../../domain/event_type.dart';
 import '../../domain/ids.dart';
 import '../../domain/operation.dart';
 import '../../domain/person.dart';
+import '../../domain/type_order.dart';
 
 sealed class LogReceipt {
   const LogReceipt();
@@ -89,6 +90,13 @@ class LogController extends ChangeNotifier {
       loadError = CircalogStrings.localStoreUnavailable;
     }
     isLoading = false;
+    _notify();
+  }
+
+  /// Re-ranks tiles after a type or usage-window change, always from committed
+  /// state.
+  Future<void> reloadTypes() async {
+    await _refreshTypes();
     _notify();
   }
 
@@ -283,6 +291,21 @@ class LogController extends ChangeNotifier {
     }
     activeEvents = active;
     lastClosed = closed ?? lastClosed;
+    await _refreshTypes();
+  }
+
+  Future<void> _refreshTypes() async {
+    final currentPerson = person;
+    if (currentPerson == null) {
+      return;
+    }
+    final window = normalizeUsageWindowDays(store.settings.usageWindowDays);
+    final fromUtc = clock
+        .now()
+        .utc
+        .subtract(Duration(days: window));
+    final counts = await store.usageCounts(currentPerson.id, fromUtc);
+    types = rankTypes(await store.types(), counts);
   }
 
   EventType? _typeFor(DiaryOperation operation) {

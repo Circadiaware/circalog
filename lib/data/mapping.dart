@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import '../domain/event.dart';
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
@@ -30,7 +32,25 @@ EventType eventTypeFromRow(Map<String, Object?> row) {
         : EventTypeKind.interval,
     pinned: (row['pinned']! as int) == 1,
     pinnedPosition: row['pinned_position']! as int,
+    isDayMilestone: (row['is_day_milestone']! as int) == 1,
+    stageLabels: <String>[
+      for (final label
+          in jsonDecode(row['stage_labels']! as String) as List<Object?>)
+        label! as String,
+    ],
   );
+}
+
+Map<String, Object?> eventTypeToRow(EventType type) {
+  return <String, Object?>{
+    'id': type.id.value,
+    'name': type.name,
+    'kind': eventTypeKindToRow(type.kind),
+    'pinned': type.pinned ? 1 : 0,
+    'pinned_position': type.pinnedPosition,
+    'is_day_milestone': type.isDayMilestone ? 1 : 0,
+    'stage_labels': jsonEncode(type.stageLabels),
+  };
 }
 
 EventRecord eventFromRow(Map<String, Object?> row) {

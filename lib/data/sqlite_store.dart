@@ -280,9 +280,93 @@ final class SqliteStore implements LocalStore {
   Future<List<EventType>> types() async {
     final rows = _database.select(
       'SELECT * FROM event_types '
-      'ORDER BY pinned DESC, pinned_position ASC, name ASC, id ASC',
+      'ORDER BY name COLLATE NOCASE ASC, id ASC',
     );
     return <EventType>[for (final row in rows) eventTypeFromRow(row)];
+  }
+
+  @override
+  Future<EventType> createEventType(EventType type) async {
+    final issue = type.validate();
+    if (issue != null) {
+      throw StateError(issue.message);
+    }
+    _database.execute('BEGIN IMMEDIATE');
+    try {
+      final existing = _eventTypeById(type.id.value);
+      if (existing != null) {
+        _database.execute('COMMIT');
+        return existing;
+      }
+      _insertEventType(type);
+      _database.execute('COMMIT');
+      return type;
+    } catch (_) {
+      _database.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  @override
+  Future<EventType> updateEventType(EventType type) async {
+    final issue = type.validate();
+    if (issue != null) {
+      throw StateError(issue.message);
+    }
+    _database.execute('BEGIN IMMEDIATE');
+    try {
+      if (_eventTypeById(type.id.value) == null) {
+        throw StateError('The event type is not present on this device.');
+      }
+      final row = eventTypeToRow(type);
+      _database.execute(
+        'UPDATE event_types SET name = ?, kind = ?, pinned = ?, '
+        'pinned_position = ?, is_day_milestone = ?, stage_labels = ? '
+        'WHERE id = ?',
+        <Object?>[
+          row['name'],
+          row['kind'],
+          row['pinned'],
+          row['pinned_position'],
+          row['is_day_milestone'],
+          row['stage_labels'],
+          type.id.value,
+        ],
+      );
+      _database.execute('COMMIT');
+      return type;
+    } catch (_) {
+      _database.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  @override
+  Future<Map<EventTypeId, int>> usageCounts(
+    PersonId personId,
+    DateTime fromUtc,
+  ) async {
+    final rows = _database.select(
+      'SELECT type_id, COUNT(*) AS count FROM events '
+      'WHERE person_id = ? AND start_utc >= ? GROUP BY type_id',
+      <Object?>[personId.value, fromUtc.toUtc().toIso8601String()],
+    );
+    return <EventTypeId, int>{
+      for (final row in rows)
+        EventTypeId(row['type_id']! as String): row['count']! as int,
+    };
+  }
+
+  /// Counts stored stage rows for one event. Stage definitions are M3 work;
+  /// M2 only proves a type edit cannot rewrite rows already stored.
+  Future<int> countStageRows(EventId eventId) async {
+    final row = _database
+        .select(
+          'SELECT COUNT(*) AS count FROM event_stages WHERE event_id = ?',
+          <Object?>[eventId.value],
+        )
+        .first;
+    return row['count']! as int;
   }
 
   CommitResult _applyUnchecked(DiaryOperation operation) {
@@ -487,14 +571,17 @@ final class SqliteStore implements LocalStore {
   void _insertEventType(EventType type) {
     _database.execute(
       'INSERT INTO event_types '
-      '(id, name, kind, pinned, pinned_position, created_at_utc) '
-      'VALUES (?, ?, ?, ?, ?, ?)',
+      '(id, name, kind, pinned, pinned_position, is_day_milestone, '
+      'stage_labels, created_at_utc) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       <Object?>[
         type.id.value,
         type.name,
         eventTypeKindToRow(type.kind),
         type.pinned ? 1 : 0,
         type.pinnedPosition,
+        type.isDayMilestone ? 1 : 0,
+        jsonEncode(type.stageLabels),
         _nowUtc().toIso8601String(),
       ],
     );

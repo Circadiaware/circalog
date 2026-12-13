@@ -25,13 +25,44 @@ abstract final class CircalogStrings {
   static const String personName = 'Name';
   static const String create = 'Create';
   static const String selected = 'Selected on this device';
-  static const String nameRequired = 'Enter a name.';
   static const String personNotSaved =
       'The person was not saved. Try again.';
   static const String profilesExplanation =
       'Each person keeps their own entries. Switching is not a security lock: '
       'anyone using this device can open another diary. Definitions such as '
       'event types are shared; entries are never copied by switching.';
+
+  static const String typesTitle = 'Event types';
+  static const String typesSubtitle =
+      'Pins, order, usage window, day milestones and stage labels.';
+  static const String addType = 'Add type';
+  static const String editType = 'Edit type';
+  static const String typeNotSaved = 'The type was not saved. Try again.';
+  static const String usageWindow = 'Usage window';
+  static const String usageWindowDays = 'Days';
+  static const String usageWindowHelp =
+      'Recent entries rank unpinned types; pinned types never move.';
+  static const String interval = 'Interval';
+  static const String instant = 'Instant';
+  static const String dayMilestone = 'Day milestone';
+  static const String pin = 'Pinned';
+  static const String unpin = 'Unpin';
+  static const String moveUp = 'Move up';
+  static const String moveDown = 'Move down';
+  static const String name = 'Name';
+  static const String kind = 'Kind';
+  static const String stageLabels = 'Stage labels';
+  static const String stageLabelsHelp =
+      'Comma-separated labels such as In bed, Sleep start, Woke up, Out of bed.';
+  static const String nameRequired = 'Enter a name.';
+
+  static String typeExplanation(int days) {
+    return 'Pinned types keep their configured order. Unpinned types use '
+        'entries from the last $days days, then their name. Stage labels '
+        'describe optional stages; changing a definition never rewrites '
+        'stored stage rows.';
+  }
+
 
   static const String saving = 'Saving…';
   static const String retrying = 'Retrying…';

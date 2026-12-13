@@ -59,6 +59,20 @@ final class FlakyStore implements LocalStore {
   Future<List<EventType>> ensureDefaultTypes() => delegate.ensureDefaultTypes();
 
   @override
+  Future<EventType> createEventType(EventType type) =>
+      delegate.createEventType(type);
+
+  @override
+  Future<EventType> updateEventType(EventType type) =>
+      delegate.updateEventType(type);
+
+  @override
+  Future<Map<EventTypeId, int>> usageCounts(
+    PersonId personId,
+    DateTime fromUtc,
+  ) => delegate.usageCounts(personId, fromUtc);
+
+  @override
   String get engineVersion => delegate.engineVersion;
 
   @override
