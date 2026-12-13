@@ -1,0 +1,41 @@
+import '../domain/event.dart';
+import '../domain/event_type.dart';
+import '../domain/ids.dart';
+import '../domain/operation.dart';
+import '../domain/person.dart';
+
+/// The store port used by controllers and tests. The shipped implementation is
+/// a real durable SQLite file; an in-memory store is a test double only.
+abstract interface class LocalStore {
+  Future<void> close();
+
+  Future<Person> ensureDefaultPerson();
+
+  Future<List<EventType>> ensureDefaultTypes();
+
+  Future<CommitResult> apply(DiaryOperation operation);
+
+  Future<EventRecord?> eventById(EventId eventId);
+
+  Future<List<EventRecord>> history(PersonId personId);
+
+  /// Events overlapping [fromUtc, toUtc). An interval that crosses an edge is
+  /// included once; it is never split into two records.
+  Future<List<EventRecord>> eventsInRange(
+    PersonId personId,
+    DateTime fromUtc,
+    DateTime toUtc,
+  );
+
+  Future<int> countEvents(PersonId personId);
+
+  Future<Person?> personById(PersonId personId);
+
+  Future<EventType?> eventTypeById(EventTypeId typeId);
+
+  Future<List<EventType>> types();
+
+  /// The real SQLite library version, so a silent fallback to a system library
+  /// is visible instead of assumed.
+  String get engineVersion;
+}

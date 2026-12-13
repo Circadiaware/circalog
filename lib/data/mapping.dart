@@ -1,0 +1,73 @@
+import '../domain/event.dart';
+import '../domain/event_type.dart';
+import '../domain/ids.dart';
+import '../domain/instant.dart';
+import '../domain/person.dart';
+
+/// Row to domain and domain to row mapping. Every stored event keeps its UTC
+/// instant, original offset and optional zone at each endpoint.
+Instant instantFromRow(Map<String, Object?> row, String prefix) {
+  return Instant(
+    utc: DateTime.parse(row['${prefix}_utc']! as String).toUtc(),
+    offsetMinutes: row['${prefix}_offset_minutes']! as int,
+    zoneName: row['${prefix}_zone'] as String?,
+  );
+}
+
+Person personFromRow(Map<String, Object?> row) {
+  return Person(
+    id: PersonId(row['id']! as String),
+    displayName: row['display_name']! as String,
+  );
+}
+
+EventType eventTypeFromRow(Map<String, Object?> row) {
+  return EventType(
+    id: EventTypeId(row['id']! as String),
+    name: row['name']! as String,
+    kind: (row['kind']! as String) == 'instant'
+        ? EventTypeKind.instant
+        : EventTypeKind.interval,
+    pinned: (row['pinned']! as int) == 1,
+    pinnedPosition: row['pinned_position']! as int,
+  );
+}
+
+EventRecord eventFromRow(Map<String, Object?> row) {
+  final endUtc = row['end_utc'] as String?;
+  return EventRecord(
+    id: EventId(row['id']! as String),
+    personId: PersonId(row['person_id']! as String),
+    typeId: EventTypeId(row['type_id']! as String),
+    start: instantFromRow(row, 'start'),
+    end: endUtc == null ? null : instantFromRow(row, 'end'),
+    createdAtUtc: DateTime.parse(row['created_at_utc']! as String).toUtc(),
+    modifiedAtUtc: DateTime.parse(row['modified_at_utc']! as String).toUtc(),
+    revisionId: RevisionId(row['revision_id']! as String),
+    parentRevisionId: row['parent_revision_id'] == null
+        ? null
+        : RevisionId(row['parent_revision_id']! as String),
+  );
+}
+
+Map<String, Object?> eventToRow(EventRecord event) {
+  return <String, Object?>{
+    'id': event.id.value,
+    'person_id': event.personId.value,
+    'type_id': event.typeId.value,
+    'start_utc': event.start.utc.toIso8601String(),
+    'start_offset_minutes': event.start.offsetMinutes,
+    'start_zone': event.start.zoneName,
+    'end_utc': event.end?.utc.toIso8601String(),
+    'end_offset_minutes': event.end?.offsetMinutes,
+    'end_zone': event.end?.zoneName,
+    'created_at_utc': event.createdAtUtc.toUtc().toIso8601String(),
+    'modified_at_utc': event.modifiedAtUtc.toUtc().toIso8601String(),
+    'revision_id': event.revisionId.value,
+    'parent_revision_id': event.parentRevisionId?.value,
+  };
+}
+
+String eventTypeKindToRow(EventTypeKind kind) {
+  return kind == EventTypeKind.instant ? 'instant' : 'interval';
+}

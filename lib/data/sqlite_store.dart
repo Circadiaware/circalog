@@ -1,0 +1,460 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:sqlite3/sqlite3.dart';
+
+import '../domain/event.dart';
+import '../domain/event_type.dart';
+import '../domain/ids.dart';
+import '../domain/operation.dart';
+import '../domain/person.dart';
+import 'local_store.dart';
+import 'mapping.dart';
+import 'schema.dart';
+
+/// Durable SQLite implementation of [LocalStore]. Every write runs in a
+/// `BEGIN IMMEDIATE` transaction; the operation receipt is checked before the
+/// expected revision so a retried tap is applied exactly once.
+final class SqliteStore implements LocalStore {
+  SqliteStore._(this._database);
+
+  final Database _database;
+
+  static Future<SqliteStore> open(String path) async {
+    final file = File(path);
+    await file.parent.create(recursive: true);
+    final database = sqlite3.open(path);
+    database.execute('PRAGMA foreign_keys = ON');
+    database.execute('PRAGMA journal_mode = WAL');
+    database.execute('PRAGMA synchronous = FULL');
+    database.execute('PRAGMA busy_timeout = 5000');
+    migrateToLatest(database);
+    return SqliteStore._(database);
+  }
+
+  @override
+  String get engineVersion {
+    return _database
+        .select('SELECT sqlite_version() AS version')
+        .first['version']! as String;
+  }
+
+  @override
+  Future<void> close() async {
+    _database.close();
+  }
+
+  @override
+  Future<Person> ensureDefaultPerson() async {
+    final existing = _database.select(
+      'SELECT * FROM persons ORDER BY created_at_utc ASC, id ASC LIMIT 1',
+    );
+    if (existing.isNotEmpty) {
+      return personFromRow(existing.first);
+    }
+    final person = Person(id: PersonId(newId()), displayName: 'Me');
+    _database.execute(
+      'INSERT INTO persons (id, display_name, created_at_utc) VALUES (?, ?, ?)',
+      <Object?>[
+        person.id.value,
+        person.displayName,
+        _nowUtc().toIso8601String(),
+      ],
+    );
+    return person;
+  }
+
+  @override
+  Future<List<EventType>> ensureDefaultTypes() async {
+    _database.execute('BEGIN IMMEDIATE');
+    try {
+      for (final type in _defaultTypes) {
+        if (_eventTypeById(type.id.value) == null) {
+          _insertEventType(type);
+        }
+      }
+      _database.execute('COMMIT');
+    } catch (_) {
+      _database.execute('ROLLBACK');
+      rethrow;
+    }
+    return types();
+  }
+
+  @override
+  Future<CommitResult> apply(DiaryOperation operation) async {
+    _database.execute('BEGIN IMMEDIATE');
+    try {
+      final receipt = _receiptFor(operation.operationId);
+      if (receipt != null) {
+        final event = _eventById(receipt['event_id']! as String);
+        _database.execute('COMMIT');
+        if (event == null) {
+          return const Rejected(
+            DiaryIssue('event', 'The saved entry is no longer present.'),
+          );
+        }
+        return AlreadyApplied(event);
+      }
+      final result = _applyUnchecked(operation);
+      if (result is Committed) {
+        _database.execute('COMMIT');
+      } else {
+        _database.execute('ROLLBACK');
+      }
+      return result;
+    } catch (error) {
+      try {
+        _database.execute('ROLLBACK');
+      } catch (_) {
+        // The transaction may already be gone; the original error matters.
+      }
+      return Rejected(
+        DiaryIssue('store', 'The entry was not saved: $error'),
+      );
+    }
+  }
+
+  @override
+  Future<EventRecord?> eventById(EventId eventId) async {
+    return _eventById(eventId.value);
+  }
+
+  @override
+  Future<List<EventRecord>> history(PersonId personId) async {
+    final rows = _database.select(
+      'SELECT * FROM events WHERE person_id = ? '
+      'ORDER BY start_utc DESC, id DESC',
+      <Object?>[personId.value],
+    );
+    return <EventRecord>[for (final row in rows) eventFromRow(row)];
+  }
+
+  @override
+  Future<List<EventRecord>> eventsInRange(
+    PersonId personId,
+    DateTime fromUtc,
+    DateTime toUtc,
+  ) async {
+    final rows = _database.select(
+      '''
+      SELECT e.* FROM events e
+      JOIN event_types t ON t.id = e.type_id
+      WHERE e.person_id = ?
+        AND e.start_utc < ?
+        AND (
+          (t.kind = 'interval' AND (e.end_utc IS NULL OR e.end_utc > ?))
+          OR (t.kind = 'instant' AND e.start_utc >= ?)
+        )
+      ORDER BY e.start_utc ASC, e.id ASC
+      ''',
+      <Object?>[
+        personId.value,
+        toUtc.toUtc().toIso8601String(),
+        fromUtc.toUtc().toIso8601String(),
+        fromUtc.toUtc().toIso8601String(),
+      ],
+    );
+    return <EventRecord>[for (final row in rows) eventFromRow(row)];
+  }
+
+  @override
+  Future<int> countEvents(PersonId personId) async {
+    final row = _database
+        .select(
+          'SELECT COUNT(*) AS count FROM events WHERE person_id = ?',
+          <Object?>[personId.value],
+        )
+        .first;
+    return row['count']! as int;
+  }
+
+  @override
+  Future<Person?> personById(PersonId personId) async {
+    final rows = _database.select(
+      'SELECT * FROM persons WHERE id = ?',
+      <Object?>[personId.value],
+    );
+    return rows.isEmpty ? null : personFromRow(rows.first);
+  }
+
+  @override
+  Future<EventType?> eventTypeById(EventTypeId typeId) async {
+    return _eventTypeById(typeId.value);
+  }
+
+  @override
+  Future<List<EventType>> types() async {
+    final rows = _database.select(
+      'SELECT * FROM event_types '
+      'ORDER BY pinned DESC, pinned_position ASC, name ASC, id ASC',
+    );
+    return <EventType>[for (final row in rows) eventTypeFromRow(row)];
+  }
+
+  CommitResult _applyUnchecked(DiaryOperation operation) {
+    return switch (operation) {
+      StartEvent() => _applyStart(operation),
+      EndEvent() => _applyEnd(operation),
+      CorrectStart() => _applyCorrectStart(operation),
+    };
+  }
+
+  CommitResult _applyStart(StartEvent operation) {
+    if (_personById(operation.personId.value) == null) {
+      return const Rejected(
+        DiaryIssue('person', 'The person is not present on this device.'),
+      );
+    }
+    final type = _eventTypeById(operation.typeId.value);
+    if (type == null) {
+      return const Rejected(
+        DiaryIssue('type', 'The event type is not present on this device.'),
+      );
+    }
+    final event = EventRecord(
+      id: EventId(newId()),
+      personId: operation.personId,
+      typeId: operation.typeId,
+      start: operation.start,
+      createdAtUtc: operation.requestedAt,
+      modifiedAtUtc: operation.requestedAt,
+      revisionId: RevisionId(newId()),
+    );
+    final issue = event.validate(type);
+    if (issue != null) {
+      return Rejected(issue);
+    }
+    _insertEvent(event);
+    _insertRevision(event, 'start');
+    _insertOperation(operation, event.id, 'start');
+    return Committed(event);
+  }
+
+  CommitResult _applyEnd(EndEvent operation) {
+    final event = _eventById(operation.eventId.value);
+    if (event == null) {
+      return const Rejected(
+        DiaryIssue('event', 'The entry is not present on this device.'),
+      );
+    }
+    if (event.personId != operation.personId) {
+      return const Rejected(
+        DiaryIssue('event', 'The entry belongs to another person.'),
+      );
+    }
+    if (event.revisionId != operation.expectedRevision) {
+      return RevisionConflict(event);
+    }
+    if (event.end != null) {
+      return const Rejected(
+        DiaryIssue('end', 'This entry already has an end.'),
+      );
+    }
+    final type = _eventTypeById(event.typeId.value);
+    if (type == null) {
+      return const Rejected(
+        DiaryIssue('type', 'The event type is not present on this device.'),
+      );
+    }
+    final updated = event.withEnd(
+      operation.end,
+      modifiedAtUtc: operation.requestedAt,
+      revisionId: RevisionId(newId()),
+      parentRevisionId: event.revisionId,
+    );
+    final issue = updated.validate(type);
+    if (issue != null) {
+      return Rejected(issue);
+    }
+    _updateEventColumns(updated, <String>[
+      'end_utc',
+      'end_offset_minutes',
+      'end_zone',
+      'modified_at_utc',
+      'revision_id',
+      'parent_revision_id',
+    ]);
+    _insertRevision(updated, 'end');
+    _insertOperation(operation, event.id, 'end');
+    return Committed(updated);
+  }
+
+  CommitResult _applyCorrectStart(CorrectStart operation) {
+    final event = _eventById(operation.eventId.value);
+    if (event == null) {
+      return const Rejected(
+        DiaryIssue('event', 'The entry is not present on this device.'),
+      );
+    }
+    if (event.personId != operation.personId) {
+      return const Rejected(
+        DiaryIssue('event', 'The entry belongs to another person.'),
+      );
+    }
+    if (event.revisionId != operation.expectedRevision) {
+      return RevisionConflict(event);
+    }
+    final type = _eventTypeById(event.typeId.value);
+    if (type == null) {
+      return const Rejected(
+        DiaryIssue('type', 'The event type is not present on this device.'),
+      );
+    }
+    final updated = event.withStart(
+      operation.start,
+      modifiedAtUtc: operation.requestedAt,
+      revisionId: RevisionId(newId()),
+      parentRevisionId: event.revisionId,
+    );
+    final issue = updated.validate(type);
+    if (issue != null) {
+      return Rejected(issue);
+    }
+    // Only start columns are written; the end fields are untouched.
+    _updateEventColumns(updated, <String>[
+      'start_utc',
+      'start_offset_minutes',
+      'start_zone',
+      'modified_at_utc',
+      'revision_id',
+      'parent_revision_id',
+    ]);
+    _insertRevision(updated, 'correct-start');
+    _insertOperation(operation, event.id, 'correct-start');
+    return Committed(updated);
+  }
+
+  Row? _receiptFor(OperationId operationId) {
+    final rows = _database.select(
+      'SELECT * FROM operations WHERE operation_id = ?',
+      <Object?>[operationId.value],
+    );
+    return rows.isEmpty ? null : rows.first;
+  }
+
+  EventRecord? _eventById(String eventId) {
+    final rows = _database.select(
+      'SELECT * FROM events WHERE id = ?',
+      <Object?>[eventId],
+    );
+    return rows.isEmpty ? null : eventFromRow(rows.first);
+  }
+
+  Person? _personById(String personId) {
+    final rows = _database.select(
+      'SELECT * FROM persons WHERE id = ?',
+      <Object?>[personId],
+    );
+    return rows.isEmpty ? null : personFromRow(rows.first);
+  }
+
+  EventType? _eventTypeById(String typeId) {
+    final rows = _database.select(
+      'SELECT * FROM event_types WHERE id = ?',
+      <Object?>[typeId],
+    );
+    return rows.isEmpty ? null : eventTypeFromRow(rows.first);
+  }
+
+  void _insertEventType(EventType type) {
+    _database.execute(
+      'INSERT INTO event_types '
+      '(id, name, kind, pinned, pinned_position, created_at_utc) '
+      'VALUES (?, ?, ?, ?, ?, ?)',
+      <Object?>[
+        type.id.value,
+        type.name,
+        eventTypeKindToRow(type.kind),
+        type.pinned ? 1 : 0,
+        type.pinnedPosition,
+        _nowUtc().toIso8601String(),
+      ],
+    );
+  }
+
+  void _insertEvent(EventRecord event) {
+    final row = eventToRow(event);
+    final columns = row.keys.join(', ');
+    final placeholders = List<String>.filled(row.length, '?').join(', ');
+    _database.execute(
+      'INSERT INTO events ($columns) VALUES ($placeholders)',
+      row.values.toList(),
+    );
+  }
+
+  void _updateEventColumns(EventRecord event, List<String> columns) {
+    final row = eventToRow(event);
+    final assignments = columns.map((column) => '$column = ?').join(', ');
+    _database.execute(
+      'UPDATE events SET $assignments WHERE id = ?',
+      <Object?>[
+        for (final column in columns) row[column],
+        event.id.value,
+      ],
+    );
+  }
+
+  void _insertRevision(EventRecord event, String kind) {
+    _database.execute(
+      'INSERT INTO event_revisions '
+      '(revision_id, event_id, parent_revision_id, snapshot_json, '
+      'created_at_utc) VALUES (?, ?, ?, ?, ?)',
+      <Object?>[
+        event.revisionId.value,
+        event.id.value,
+        event.parentRevisionId?.value,
+        jsonEncode(event.toJson()),
+        event.modifiedAtUtc.toIso8601String(),
+      ],
+    );
+    _database.execute(
+      'INSERT INTO change_log '
+      '(event_id, revision_id, changed_at_utc, kind) VALUES (?, ?, ?, ?)',
+      <Object?>[
+        event.id.value,
+        event.revisionId.value,
+        event.modifiedAtUtc.toIso8601String(),
+        kind,
+      ],
+    );
+  }
+
+  void _insertOperation(
+    DiaryOperation operation,
+    EventId eventId,
+    String kind,
+  ) {
+    _database.execute(
+      'INSERT INTO operations '
+      '(operation_id, kind, event_id, requested_at_utc, applied_at_utc) '
+      'VALUES (?, ?, ?, ?, ?)',
+      <Object?>[
+        operation.operationId.value,
+        kind,
+        eventId.value,
+        operation.requestedAt.toIso8601String(),
+        _nowUtc().toIso8601String(),
+      ],
+    );
+  }
+
+  DateTime _nowUtc() => DateTime.now().toUtc();
+}
+
+const List<EventType> _defaultTypes = <EventType>[
+  EventType(
+    id: EventTypeId('t-sleep'),
+    name: 'Sleep',
+    kind: EventTypeKind.interval,
+    pinned: true,
+    pinnedPosition: 0,
+  ),
+  EventType(
+    id: EventTypeId('t-coffee'),
+    name: 'Coffee',
+    kind: EventTypeKind.instant,
+    pinned: true,
+    pinnedPosition: 1,
+  ),
+];
