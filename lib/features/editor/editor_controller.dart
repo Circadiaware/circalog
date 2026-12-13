@@ -4,10 +4,12 @@ import '../../app/format.dart';
 import '../../app/strings.dart';
 import '../../data/local_store.dart';
 import '../../domain/clock.dart';
+import '../../domain/correction.dart';
 import '../../domain/event.dart';
 import '../../domain/event_type.dart';
 import '../../domain/ids.dart';
 import '../../domain/instant.dart';
+import '../../domain/interruption.dart';
 import '../../domain/operation.dart';
 import '../../domain/person.dart';
 import '../../domain/question.dart';
@@ -57,6 +59,14 @@ class EditorController extends ChangeNotifier {
   List<EventStage> stages = const <EventStage>[];
   final Map<StageKind, Instant> stageDrafts = <StageKind, Instant>{};
   Map<StageKind, Instant> _initialStageInstants = <StageKind, Instant>{};
+
+  /// Gaps and the latest correction preview. Flags are shown, never repaired.
+  List<Interruption> interruptions = const <Interruption>[];
+  CorrectionPreview? correctionPreview;
+  List<DiaryIssue> lastCorrectionIssues = const <DiaryIssue>[];
+
+  List<DiaryIssue> get correctionFlags =>
+      correctionPreview?.flags ?? const <DiaryIssue>[];
 
   late Instant _initialStart;
   late String _initialNote;
@@ -118,6 +128,8 @@ class EditorController extends ChangeNotifier {
         for (final stage in stages) stage.kind: stage.at,
       };
       stageDrafts.clear();
+      interruptions = await store.interruptionsFor(current.id);
+      _validate();
     } catch (_) {
       detailsError = CircalogStrings.detailsUnavailable;
     }
@@ -251,6 +263,7 @@ class EditorController extends ChangeNotifier {
     }
     saving = true;
     issue = null;
+    lastCorrectionIssues = const <DiaryIssue>[];
     notifyListeners();
     var currentEvent = current;
     try {
@@ -263,8 +276,16 @@ class EditorController extends ChangeNotifier {
             eventId: currentEvent.id,
             start: start,
             expectedRevision: currentEvent.revisionId,
+            // Dated gaps are anchored to their own instants. The flag tells the
+            // store this was an explicit decision, not an omission.
+            anchorDatedGaps: interruptions.any(
+              (gap) => gap.hasKnownPlacement,
+            ),
           ),
         );
+        if (result is Committed) {
+          lastCorrectionIssues = result.issues;
+        }
         final updated = _committedEvent(result);
         if (updated == null) {
           return _stopAfterFailure(result);
@@ -478,6 +499,7 @@ class EditorController extends ChangeNotifier {
     final fixedEnd = end;
     if (fixedEnd != null && !fixedEnd.utc.isAfter(start.utc)) {
       issue = const DiaryIssue('start', CircalogStrings.startBeforeEnd);
+      correctionPreview = null;
       return;
     }
     final proposed = <EventStage>[];
@@ -497,5 +519,10 @@ class EditorController extends ChangeNotifier {
       );
     }
     issue = validateStageOrder(proposed, event: current);
+    correctionPreview = planStartCorrection(
+      event: current,
+      newStart: start,
+      interruptions: interruptions,
+    );
   }
 }

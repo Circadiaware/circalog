@@ -120,6 +120,30 @@ class _EventEditorState extends State<EventEditor> {
                   ),
                 ),
               ],
+              if (controller.correctionFlags.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 12),
+                Card(
+                  key: const Key('editor-correction-flags'),
+                  elevation: 0,
+                  color: Theme.of(
+                    context,
+                  ).colorScheme.secondaryContainer,
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        const Text(CircalogStrings.gapFlagsTitle),
+                        for (final flag in controller.correctionFlags)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text(flag.message),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
               if (widget.controller.type.isInterval) ...<Widget>[
                 const SizedBox(height: 24),
                 _stagesSection(context, controller),

@@ -2,6 +2,7 @@ import '../domain/event.dart';
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
 import '../domain/instant.dart';
+import '../domain/correction.dart';
 import '../domain/interruption.dart';
 import '../domain/operation.dart';
 import '../domain/person.dart';
@@ -53,6 +54,10 @@ abstract interface class LocalStore {
   /// Interruptions stored for one event: dated gaps ordered by start, then
   /// unknown placements as labelled durations.
   Future<List<Interruption>> interruptionsFor(EventId eventId);
+
+  /// Session links touching [eventId]. A link records the relationship; the gap
+  /// between the two sessions is never filled with an event.
+  Future<List<EventSessionLink>> sessionLinksFor(EventId eventId);
 
   Future<List<EventRecord>> history(
     PersonId personId, {

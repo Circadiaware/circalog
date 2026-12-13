@@ -102,6 +102,7 @@ abstract final class CircalogStrings {
   static const String interruptionInvalidOrder =
       'The interruption must end after it starts.';
   static const String uncertainGap = 'Uncertain gap';
+  static const String gapFlagsTitle = 'Gap flags';
 
   static String interruptionStarted(String time) =>
       'Interruption started $time';

@@ -7,6 +7,7 @@ import '../domain/event.dart';
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
 import '../domain/instant.dart';
+import '../domain/correction.dart';
 import '../domain/interruption.dart';
 import '../domain/operation.dart';
 import '../domain/person.dart';
@@ -214,6 +215,24 @@ final class SqliteStore implements LocalStore {
   @override
   Future<List<Interruption>> interruptionsFor(EventId eventId) async {
     return _interruptionsFor(eventId.value);
+  }
+
+  @override
+  Future<List<EventSessionLink>> sessionLinksFor(EventId eventId) async {
+    final rows = _database.select(
+      'SELECT * FROM event_session_links '
+      'WHERE earlier_event_id = ? OR later_event_id = ? '
+      'ORDER BY created_at_utc ASC, id ASC',
+      <Object?>[eventId.value, eventId.value],
+    );
+    return <EventSessionLink>[
+      for (final row in rows)
+        EventSessionLink(
+          id: SessionLinkId(row['id']! as String),
+          earlierId: EventId(row['earlier_event_id']! as String),
+          laterId: EventId(row['later_event_id']! as String),
+        ),
+    ];
   }
 
   @override
@@ -634,6 +653,7 @@ final class SqliteStore implements LocalStore {
       AddInterruption() => _applyAddInterruption(operation),
       StartInterruption() => _applyStartInterruption(operation),
       ResumeSleep() => _applyResumeSleep(operation),
+      LinkSessions() => _applyLinkSessions(operation),
       SetEventNote() => _applySetNote(operation),
       SetEventTags() => _applySetTags(operation),
       SetEventLinks() => _applySetLinks(operation),
@@ -746,6 +766,23 @@ final class SqliteStore implements LocalStore {
         DiaryIssue('type', 'The event type is not present on this device.'),
       );
     }
+    final gaps = _interruptionsFor(event.id.value);
+    final preview = planStartCorrection(
+      event: event,
+      newStart: operation.start,
+      interruptions: gaps,
+    );
+    // A dated gap must be explicitly anchored. Without the flag the correction
+    // is refused rather than silently deciding whether the gap moves.
+    if (!operation.anchorDatedGaps &&
+        gaps.any((gap) => gap.hasKnownPlacement)) {
+      return const Rejected(
+        DiaryIssue(
+          'interruption',
+          'Dated gaps must be anchored explicitly before the start moves.',
+        ),
+      );
+    }
     final updated = event.withStart(
       operation.start,
       modifiedAtUtc: operation.requestedAt,
@@ -767,7 +804,7 @@ final class SqliteStore implements LocalStore {
     ]);
     _insertRevision(updated, 'correct-start');
     _insertOperation(operation, event.id, 'correct-start');
-    return Committed(updated);
+    return Committed(updated, issues: preview.flags);
   }
 
   /// Stores one explicit stage without touching the event endpoints. The stage
@@ -1049,6 +1086,68 @@ final class SqliteStore implements LocalStore {
     _insertRevision(updated, 'interruption-resume');
     _insertOperation(operation, event.id, 'interruption-resume');
     return Committed(updated);
+  }
+
+  /// Links two closed sleep sessions. The link row keeps the relationship; no
+  /// event is created in the gap and neither session's revision is rewritten.
+  CommitResult _applyLinkSessions(LinkSessions operation) {
+    final earlier = _eventById(operation.earlierId.value);
+    final later = _eventById(operation.laterId.value);
+    if (earlier == null || later == null) {
+      return const Rejected(
+        DiaryIssue('event', 'Both linked entries must be present.'),
+      );
+    }
+    if (earlier.personId != operation.personId ||
+        later.personId != operation.personId) {
+      return const Rejected(
+        DiaryIssue('event', 'Both linked entries must belong to the person.'),
+      );
+    }
+    if (earlier.revisionId != operation.expectedEarlierRevision) {
+      return RevisionConflict(earlier);
+    }
+    if (later.revisionId != operation.expectedLaterRevision) {
+      return RevisionConflict(later);
+    }
+    if (!earlier.start.utc.isBefore(later.start.utc)) {
+      return const Rejected(
+        DiaryIssue('link', 'The earlier session must start first.'),
+      );
+    }
+    final earlierEnd = earlier.end;
+    if (earlierEnd == null) {
+      return const Rejected(
+        DiaryIssue('link', 'The earlier session must have an end.'),
+      );
+    }
+    if (later.start.utc.isBefore(earlierEnd.utc)) {
+      return const Rejected(
+        DiaryIssue('link', 'The later session cannot start before the gap.'),
+      );
+    }
+    final existing = _database.select(
+      'SELECT 1 FROM event_session_links '
+      'WHERE earlier_event_id = ? AND later_event_id = ?',
+      <Object?>[earlier.id.value, later.id.value],
+    );
+    if (existing.isNotEmpty) {
+      _insertOperation(operation, earlier.id, 'session-link');
+      return AlreadyApplied(earlier);
+    }
+    _database.execute(
+      'INSERT INTO event_session_links '
+      '(id, earlier_event_id, later_event_id, created_at_utc) '
+      'VALUES (?, ?, ?, ?)',
+      <Object?>[
+        newId(),
+        earlier.id.value,
+        later.id.value,
+        operation.requestedAt.toIso8601String(),
+      ],
+    );
+    _insertOperation(operation, earlier.id, 'session-link');
+    return Committed(earlier);
   }
 
   EventRecord _touchEvent(EventRecord event, DiaryOperation operation) {

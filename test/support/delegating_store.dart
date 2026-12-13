@@ -1,5 +1,6 @@
 import 'package:circalog/data/local_store.dart';
 import 'package:circalog/data/settings_store.dart';
+import 'package:circalog/domain/correction.dart';
 import 'package:circalog/domain/event.dart';
 import 'package:circalog/domain/event_type.dart';
 import 'package:circalog/domain/ids.dart';
@@ -63,6 +64,10 @@ class DelegatingLocalStore implements LocalStore {
   @override
   Future<List<Interruption>> interruptionsFor(EventId eventId) =>
       delegate.interruptionsFor(eventId);
+
+  @override
+  Future<List<EventSessionLink>> sessionLinksFor(EventId eventId) =>
+      delegate.sessionLinksFor(eventId);
 
   @override
   Future<EventType?> eventTypeById(EventTypeId typeId) =>

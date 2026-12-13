@@ -900,6 +900,8 @@ class LogController extends ChangeNotifier {
         eventId = operation.eventId;
       case ResumeSleep():
         eventId = operation.eventId;
+      case LinkSessions():
+        eventId = operation.earlierId;
       case SetEventNote():
         eventId = operation.eventId;
       case SetEventTags():
@@ -963,6 +965,7 @@ class LogController extends ChangeNotifier {
       AddInterruption() => operation.start,
       StartInterruption() => operation.start,
       ResumeSleep() => operation.end,
+      LinkSessions() => null,
       SetEventNote() => null,
       SetEventTags() => null,
       SetEventLinks() => null,

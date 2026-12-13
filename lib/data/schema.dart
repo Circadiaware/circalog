@@ -3,10 +3,11 @@ import 'package:sqlite3/sqlite3.dart';
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
 
-/// Schema version 6 adds interruptions. A dated interruption has its own
-/// instants; an unknown placement has only a labelled duration, never a
-/// fictional notch.
-const int currentSchemaVersion = 6;
+/// Schema version 7 adds linked sessions. The existing event_links table stores
+/// user-entered labelled URLs from M2, so session relationships live in their
+/// own table and the M2 rows are untouched. The link records the gap; it never
+/// fills it with a new event.
+const int currentSchemaVersion = 7;
 
 /// Seed definitions. Markers live in schema_meta so a one-time seed is never
 /// repeated and deleted or renamed definitions are not resurrected.
@@ -68,6 +69,9 @@ void migrateToLatest(Database database, {int? targetVersion}) {
           break;
         case 6:
           _migrateTo6(database);
+          break;
+        case 7:
+          _migrateTo7(database);
           break;
         default:
           throw StateError('No migration is defined to version $next.');
@@ -317,6 +321,23 @@ void _migrateTo6(Database database) {
   database.execute(
     'CREATE INDEX event_interruptions_event '
     'ON event_interruptions(event_id, start_utc)',
+  );
+}
+
+void _migrateTo7(Database database) {
+  database.execute('''
+    CREATE TABLE event_session_links (
+      id TEXT PRIMARY KEY,
+      earlier_event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+      later_event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+      created_at_utc TEXT NOT NULL,
+      UNIQUE (earlier_event_id, later_event_id),
+      CHECK (earlier_event_id <> later_event_id)
+    ) STRICT
+  ''');
+  database.execute(
+    'CREATE INDEX event_session_links_later '
+    'ON event_session_links(later_event_id)',
   );
 }
 

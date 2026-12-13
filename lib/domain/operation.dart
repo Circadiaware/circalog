@@ -190,6 +190,26 @@ final class ResumeSleep extends DiaryOperation {
   final RevisionId expectedRevision;
 }
 
+/// Links two sleep sessions without filling the time between them. Both
+/// expected revisions are checked so a stale link never attaches a rewritten
+/// session.
+final class LinkSessions extends DiaryOperation {
+  LinkSessions({
+    required super.operationId,
+    required super.personId,
+    required super.requestedAt,
+    required this.earlierId,
+    required this.laterId,
+    required this.expectedEarlierRevision,
+    required this.expectedLaterRevision,
+  });
+
+  final EventId earlierId;
+  final EventId laterId;
+  final RevisionId expectedEarlierRevision;
+  final RevisionId expectedLaterRevision;
+}
+
 /// Stores note text on one event and creates a new revision.
 final class SetEventNote extends DiaryOperation {
   SetEventNote({

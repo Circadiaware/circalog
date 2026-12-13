@@ -64,3 +64,7 @@ extension type const InterruptionId(String value) {
   static InterruptionId fromJson(Object? json) =>
       InterruptionId(json! as String);
 }
+
+extension type const SessionLinkId(String value) {
+  static SessionLinkId fromJson(Object? json) => SessionLinkId(json! as String);
+}
