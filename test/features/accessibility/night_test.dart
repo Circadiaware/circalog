@@ -157,4 +157,103 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
   });
+
+  testWidgets('two independent opens stay dark and each End is labelled', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(400, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final path = await tempDatabasePath();
+    final store = await SqliteStore.open(path);
+    addTearDown(() async {
+      await store.close();
+      await removeDatabaseFiles(path);
+    });
+    final person = await store.ensureDefaultPerson();
+    await store.ensureDefaultTypes();
+    final first = (await store.apply(
+      StartEvent(
+        operationId: OperationId('op-night-two-opens-first'),
+        personId: person.id,
+        requestedAt: DateTime.utc(2026, 12, 11, 22, 10),
+        typeId: const EventTypeId('t-sleep'),
+        start: atUtc(2026, 12, 11, 23, 10, 60),
+      ),
+    ) as Committed).event;
+    final second = (await store.apply(
+      StartEvent(
+        operationId: OperationId('op-night-two-opens-second'),
+        personId: person.id,
+        requestedAt: DateTime.utc(2026, 12, 11, 23, 10),
+        typeId: const EventTypeId('t-sleep'),
+        start: atUtc(2026, 12, 12, 0, 10, 60),
+      ),
+    ) as Committed).event;
+    final controller = LogController(
+      store: store,
+      clock: fakeClockAt(atUtc(2026, 12, 12, 0, 30, 60)),
+    );
+    addTearDown(controller.dispose);
+    await controller.load();
+    expect(controller.activeEvents, hasLength(2));
+    final additional = controller.activeEvents.firstWhere(
+      (event) => event.id == first.id,
+    );
+    expect(controller.activeEvents.any((event) => event.id == second.id), isTrue);
+
+    final night = NightMode(enabled: true);
+    addTearDown(night.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: circalogTheme(night: true),
+        home: Scaffold(
+          body: LogScreen(
+            controller: controller,
+            nightMode: night,
+            onEditEvent: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Neither the primary tile nor the additional tile leaks a clock or an
+    // elapsed duration in text or in speech.
+    expect(find.textContaining('23:10'), findsNothing);
+    expect(find.textContaining('00:10'), findsNothing);
+    expect(find.textContaining('since '), findsNothing);
+    expect(find.bySemanticsLabel(RegExp('23:10|00:10|since')), findsNothing);
+    expect(find.text('End sleep'), findsWidgets);
+
+    final endButton = find.byKey(Key('end-active-${additional.id.value}'));
+    expect(endButton, findsOneWidget);
+    expect(
+      tester.getSemantics(endButton).label,
+      'Me, Sleep, End sleep.',
+    );
+
+    // Reveal restores the day text and keeps the complete End sentence.
+    await tester.tap(find.byKey(const Key('night-reveal')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('23:10'), findsWidgets);
+    expect(find.textContaining('00:10'), findsWidgets);
+    expect(
+      tester.getSemantics(endButton).label,
+      'Me, Sleep, End sleep.',
+    );
+
+    // Ending the additional start closes only that event; the other stays open.
+    await tester.ensureVisible(endButton);
+    await tester.tap(endButton);
+    await tester.pumpAndSettle();
+    final closed = await store.eventById(additional.id);
+    final stillOpen = await store.eventById(second.id);
+    expect(closed!.end, isNotNull);
+    expect(stillOpen!.end, isNull);
+    expect(controller.activeEvents, hasLength(1));
+    expect(controller.activeEvents.single.id, second.id);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
 }

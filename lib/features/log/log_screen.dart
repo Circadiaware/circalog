@@ -719,7 +719,13 @@ class _TypeTile extends StatelessWidget {
             ),
           ],
           for (final event in additional)
-            _AdditionalActiveTile(controller: controller, event: event),
+            _AdditionalActiveTile(
+              controller: controller,
+              event: event,
+              hideTime: hideTime,
+              personName: person,
+              typeName: type.name,
+            ),
         ],
       ),
     );
@@ -770,17 +776,26 @@ class _TypeTile extends StatelessWidget {
 
 /// One compact tile for every additional independent open start. Ending it
 /// targets only its own event ID; the first tile and the other starts remain.
+/// Night applies the same rule as the primary tile: no clock, no elapsed time
+/// and no time in speech, while the person, type and End action stay.
 class _AdditionalActiveTile extends StatelessWidget {
   const _AdditionalActiveTile({
     required this.controller,
     required this.event,
+    required this.hideTime,
+    required this.personName,
+    required this.typeName,
   });
 
   final LogController controller;
   final EventRecord event;
+  final bool hideTime;
+  final String personName;
+  final String typeName;
 
   @override
   Widget build(BuildContext context) {
+    final endLabel = CircalogStrings.endType(typeName);
     return Card(
       key: Key('active-${event.id.value}'),
       elevation: 0,
@@ -788,16 +803,25 @@ class _AdditionalActiveTile extends StatelessWidget {
       child: ListTile(
         dense: true,
         title: Text(
-          CircalogStrings.elapsedSince(
-            durationLabel(controller.elapsedFor(event)),
-            clockLabel(event.start),
-          ),
+          hideTime
+              ? endLabel
+              : CircalogStrings.elapsedSince(
+                  durationLabel(controller.elapsedFor(event)),
+                  clockLabel(event.start),
+                ),
         ),
         subtitle: const Text(CircalogStrings.independentStart),
         trailing: TextButton(
           key: Key('end-active-${event.id.value}'),
           onPressed: () => controller.endActive(event.id),
-          child: const Text(CircalogStrings.end),
+          child: Text(
+            CircalogStrings.end,
+            semanticsLabel: formatSemanticsLabel(<String>[
+              personName,
+              typeName,
+              endLabel,
+            ]),
+          ),
         ),
       ),
     );
