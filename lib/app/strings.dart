@@ -19,6 +19,9 @@ abstract final class CircalogStrings {
 
   static const String peopleTitle = 'People';
   static const String switchPerson = 'Switch person';
+
+  /// Lower-case spoken phrase; it follows the person name inside a sentence.
+  static const String switchPersonSpoken = 'switch person';
   static const String managePeople = 'Manage people…';
   static const String addPerson = 'Add person';
   static const String renamePerson = 'Rename person';
@@ -72,6 +75,12 @@ abstract final class CircalogStrings {
   static const String oneTap = 'One tap';
 
   static const String editEntry = 'Edit entry';
+  static const String entry = 'Entry';
+  static const String discardDraftTitle = 'Discard changes?';
+  static const String discardDraftBody =
+      'The changes to this entry have not been saved.';
+  static const String keepEditing = 'Keep editing';
+  static const String discard = 'Discard';
   static String personLabel(String name) => 'Person: $name';
   static const String save = 'Save';
   static const String cancel = 'Cancel';

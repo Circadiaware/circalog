@@ -1,8 +1,10 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/format.dart';
+import '../../app/semantics.dart';
 import '../../app/strings.dart';
 import '../../app/theme.dart';
 import '../../domain/event.dart';
@@ -75,33 +77,45 @@ class _LogScreenState extends State<LogScreen> {
             }
           });
         }
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            _PersonHeader(
-              controller: controller,
-              onManagePeople: widget.onManagePeople,
-            ),
-            if (controller.receipt != null)
-              _Receipt(
+        return CallbackShortcuts(
+          bindings: <ShortcutActivator, VoidCallback>{
+            // Escape cancels the pending Undo confirmation before it can write.
+            // Dialogs keep their own Escape handling through the route above.
+            const SingleActivator(LogicalKeyboardKey.escape): () {
+              if (controller.pendingUndoDifference != null) {
+                controller.cancelUndo();
+              }
+            },
+          },
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              _PersonHeader(
                 controller: controller,
-                onEditEvent: widget.onEditEvent,
-                onUndoEvent: widget.onUndoEvent,
+                onManagePeople: widget.onManagePeople,
               ),
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                child: Wrap(
-                  spacing: 12,
-                  runSpacing: 12,
-                  children: <Widget>[
-                    for (final type in controller.types)
-                      _TypeTile(controller: controller, type: type),
-                  ],
+              if (controller.receipt != null)
+                _Receipt(
+                  controller: controller,
+                  onEditEvent: widget.onEditEvent,
+                  onUndoEvent: widget.onUndoEvent,
+                ),
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                  child: RovingFocusGroup(
+                    id: 'tiles',
+                    count: controller.types.length,
+                    itemBuilder: (context, index, node) => _TypeTile(
+                      controller: controller,
+                      type: controller.types[index],
+                      focusNode: node,
+                    ),
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         );
       },
     );
@@ -148,52 +162,73 @@ class _PersonHeader extends StatelessWidget {
             color: Theme.of(context).colorScheme.primary,
           ),
           const SizedBox(width: 8),
-          PopupMenuButton<Object>(
-            key: const Key('person-switcher'),
-            tooltip: CircalogStrings.switchPerson,
-            onSelected: (value) {
-              if (value == _managePeople) {
-                onManagePeople?.call();
-              } else {
-                controller.switchPerson(value as PersonId);
-              }
-            },
-            itemBuilder: (context) => <PopupMenuEntry<Object>>[
-              for (final candidate in controller.people)
-                PopupMenuItem<Object>(
-                  key: Key('switch-${candidate.id.value}'),
-                  value: candidate.id,
-                  child: Row(
-                    children: <Widget>[
-                      if (candidate.id == person.id) ...<Widget>[
-                        const Icon(Icons.check, size: 18),
-                        const SizedBox(width: 8),
+          VisibleFocusScope(
+            ringKey: const Key('focus-ring-person'),
+            child: PopupMenuButton<Object>(
+              key: const Key('person-switcher'),
+              tooltip: CircalogStrings.switchPerson,
+              onSelected: (value) {
+                if (value == _managePeople) {
+                  onManagePeople?.call();
+                } else {
+                  controller.switchPerson(value as PersonId);
+                }
+              },
+              itemBuilder: (context) => <PopupMenuEntry<Object>>[
+                for (final candidate in controller.people)
+                  PopupMenuItem<Object>(
+                    key: Key('switch-${candidate.id.value}'),
+                    value: candidate.id,
+                    child: Row(
+                      children: <Widget>[
+                        if (candidate.id == person.id) ...<Widget>[
+                          const Icon(Icons.check, size: 18),
+                          const SizedBox(width: 8),
+                        ],
+                        Text(candidate.displayName),
                       ],
-                      Text(candidate.displayName),
-                    ],
+                    ),
                   ),
-                ),
-              const PopupMenuDivider(),
-              if (onManagePeople != null)
-                const PopupMenuItem<Object>(
-                  key: Key('manage-people'),
-                  value: _managePeople,
-                  child: Text(CircalogStrings.managePeople),
-                ),
-            ],
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text(
-                  person.displayName,
-                  key: const Key('log-person'),
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    color: CircalogColors.ink,
-                    fontWeight: FontWeight.w600,
+                const PopupMenuDivider(),
+                if (onManagePeople != null)
+                  const PopupMenuItem<Object>(
+                    key: Key('manage-people'),
+                    value: _managePeople,
+                    child: Text(CircalogStrings.managePeople),
                   ),
-                ),
-                const Icon(Icons.arrow_drop_down),
               ],
+              // The visible name and arrow are replaced by one complete spoken
+              // label, so a screen reader says whose diary is open and what the
+              // control does instead of reading an unexplained name.
+              child: Semantics(
+                label: formatSemanticsLabel(<String>[
+                  person.displayName,
+                  CircalogStrings.switchPersonSpoken,
+                ]),
+                child: ExcludeSemantics(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 12,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Text(
+                          person.displayName,
+                          key: const Key('log-person'),
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(
+                                color: CircalogColors.ink,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                        const Icon(Icons.arrow_drop_down),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
         ],
@@ -226,6 +261,8 @@ class _Receipt extends StatelessWidget {
     };
     final busy = receipt is Saving || receipt is RetryPending;
     final undoDifference = controller.pendingUndoDifference;
+    final person = controller.person?.displayName ?? '';
+    final actions = _actions(context, receipt, person);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
       child: Card(
@@ -254,9 +291,19 @@ class _Receipt extends StatelessWidget {
                     const SizedBox(width: 8),
                   ],
                   Expanded(
-                    child: Text(
-                      text,
-                      style: Theme.of(context).textTheme.bodyLarge,
+                    // One live region carries the committed status; it never
+                    // contains the action buttons, so their labels stay whole.
+                    child: Semantics(
+                      key: const Key('log-receipt-status'),
+                      container: true,
+                      liveRegion: true,
+                      label: text,
+                      child: ExcludeSemantics(
+                        child: Text(
+                          text,
+                          style: Theme.of(context).textTheme.bodyLarge,
+                        ),
+                      ),
                     ),
                   ),
                 ],
@@ -268,49 +315,27 @@ class _Receipt extends StatelessWidget {
                   key: const Key('undo-difference'),
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: <Widget>[
-                    TextButton(
-                      key: const Key('undo-cancel'),
-                      onPressed: controller.cancelUndo,
-                      child: const Text(CircalogStrings.cancel),
-                    ),
-                    FilledButton(
-                      key: const Key('undo-confirm'),
-                      onPressed: controller.confirmUndo,
-                      child: const Text(CircalogStrings.undoAnyway),
-                    ),
-                  ],
-                ),
               ],
-              if (receipt is Saved)
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: <Widget>[
-                    if (onEditEvent != null)
-                      TextButton(
-                        onPressed: () => onEditEvent!(receipt.event),
-                        child: const Text(CircalogStrings.edit),
-                      ),
-                    TextButton(
-                      onPressed: () {
-                        if (onUndoEvent != null) {
-                          onUndoEvent!(receipt.event);
-                        } else {
-                          controller.undoLastStep();
-                        }
-                      },
-                      child: const Text(CircalogStrings.undo),
-                    ),
-                  ],
-                ),
-              if (receipt is Failed)
+              if (actions.isNotEmpty)
                 Align(
                   alignment: AlignmentDirectional.centerEnd,
-                  child: TextButton(
-                    onPressed: controller.retry,
-                    child: const Text(CircalogStrings.retry),
+                  child: RovingFocusGroup(
+                    id: 'receipt-actions',
+                    count: actions.length,
+                    spacing: 4,
+                    alignment: WrapAlignment.end,
+                    itemBuilder: (context, index, node) {
+                      final action = actions[index];
+                      return TextButton(
+                        key: action.key,
+                        focusNode: node,
+                        onPressed: action.onPressed,
+                        child: Text(
+                          action.label,
+                          semanticsLabel: action.spoken,
+                        ),
+                      );
+                    },
                   ),
                 ),
             ],
@@ -319,13 +344,131 @@ class _Receipt extends StatelessWidget {
       ),
     );
   }
+
+  /// Builds only the actions that can actually act. A null callback removes the
+  /// action instead of showing a dead button.
+  List<_SpokenAction> _actions(
+    BuildContext context,
+    LogReceipt receipt,
+    String person,
+  ) {
+    final actions = <_SpokenAction>[];
+    final difference = controller.pendingUndoDifference;
+    if (difference != null) {
+      actions
+        ..add(
+          _SpokenAction(
+            key: const Key('undo-cancel'),
+            label: CircalogStrings.cancel,
+            spoken: formatSemanticsLabel(<String>[
+              person,
+              CircalogStrings.undoChangedTitle,
+              CircalogStrings.cancel,
+            ]),
+            onPressed: controller.cancelUndo,
+          ),
+        )
+        ..add(
+          _SpokenAction(
+            key: const Key('undo-confirm'),
+            label: CircalogStrings.undoAnyway,
+            spoken: formatSemanticsLabel(<String>[
+              person,
+              CircalogStrings.undoChangedTitle,
+              CircalogStrings.undoAnyway,
+            ]),
+            onPressed: controller.confirmUndo,
+          ),
+        );
+      return actions;
+    }
+    if (receipt is Saved) {
+      final typeName = _typeNameFor(receipt.event.typeId);
+      if (onEditEvent != null) {
+        actions.add(
+          _SpokenAction(
+            key: const Key('receipt-edit'),
+            label: CircalogStrings.edit,
+            spoken: formatSemanticsLabel(<String>[
+              person,
+              typeName,
+              CircalogStrings.edit,
+            ]),
+            onPressed: () => onEditEvent!(receipt.event),
+          ),
+        );
+      }
+      actions.add(
+        _SpokenAction(
+          key: const Key('receipt-undo'),
+          label: CircalogStrings.undo,
+          spoken: formatSemanticsLabel(<String>[
+            person,
+            typeName,
+            CircalogStrings.undo,
+          ]),
+          onPressed: () {
+            if (onUndoEvent != null) {
+              onUndoEvent!(receipt.event);
+            } else {
+              controller.undoLastStep();
+            }
+          },
+        ),
+      );
+      return actions;
+    }
+    if (receipt is Failed) {
+      actions.add(
+        _SpokenAction(
+          key: const Key('receipt-retry'),
+          label: CircalogStrings.retry,
+          spoken: formatSemanticsLabel(<String>[
+            person,
+            CircalogStrings.retry,
+          ]),
+          onPressed: controller.retry,
+        ),
+      );
+    }
+    return actions;
+  }
+
+  String _typeNameFor(EventTypeId typeId) {
+    for (final type in controller.types) {
+      if (type.id == typeId) {
+        return type.name;
+      }
+    }
+    return CircalogStrings.entry;
+  }
+}
+
+/// One visible receipt action plus its complete spoken sentence.
+class _SpokenAction {
+  const _SpokenAction({
+    required this.key,
+    required this.label,
+    required this.spoken,
+    required this.onPressed,
+  });
+
+  final Key key;
+  final String label;
+  final String spoken;
+  final VoidCallback? onPressed;
 }
 
 class _TypeTile extends StatelessWidget {
-  const _TypeTile({required this.controller, required this.type});
+  const _TypeTile({
+    required this.controller,
+    required this.type,
+    required this.focusNode,
+  });
 
   final LogController controller;
   final EventType type;
+  final FocusNode focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -360,6 +503,64 @@ class _TypeTile extends StatelessWidget {
       subtitle = CircalogStrings.oneTap;
     }
     final openGap = active == null ? null : _openInterruption(active);
+    final person = controller.person?.displayName ?? '';
+    final lastClosed = controller.lastClosed;
+    final spoken = tileSemanticsLabel(
+      person: person,
+      type: type.name,
+      startedAt: active == null ? null : spokenClockLabel(active.start),
+      lastAt: active == null &&
+              lastClosed?.typeId == type.id &&
+              lastClosed?.end != null
+          ? spokenClockLabel(lastClosed!.end!)
+          : null,
+      action: label,
+    );
+    final actions = <_SpokenAction>[
+      if (isInterval && active != null) ...<_SpokenAction>[
+        _SpokenAction(
+          key: Key('interruption-${type.id.value}'),
+          label: CircalogStrings.startInterruption,
+          spoken: formatSemanticsLabel(<String>[
+            person,
+            type.name,
+            CircalogStrings.startInterruption,
+          ]),
+          onPressed: () => controller.startInterruption(active.id),
+        ),
+        if (openGap != null)
+          _SpokenAction(
+            key: Key('resume-${type.id.value}'),
+            label: CircalogStrings.resumeSleep,
+            spoken: formatSemanticsLabel(<String>[
+              person,
+              type.name,
+              CircalogStrings.resumeSleep,
+            ]),
+            onPressed: () => controller.resumeSleep(active.id, openGap.id),
+          ),
+        _SpokenAction(
+          key: Key('add-interruption-${type.id.value}'),
+          label: CircalogStrings.addInterruption,
+          spoken: formatSemanticsLabel(<String>[
+            person,
+            type.name,
+            CircalogStrings.addInterruption,
+          ]),
+          onPressed: () => _addInterruption(context, active),
+        ),
+        _SpokenAction(
+          key: Key('end-at-wake-${type.id.value}'),
+          label: CircalogStrings.endAtWake,
+          spoken: formatSemanticsLabel(<String>[
+            person,
+            type.name,
+            CircalogStrings.endAtWake,
+          ]),
+          onPressed: () => controller.endAtWake(active.id),
+        ),
+      ],
+    ];
     return SizedBox(
       width: 220,
       key: active == null ? null : Key('active-${active.id.value}'),
@@ -370,6 +571,7 @@ class _TypeTile extends StatelessWidget {
             height: 112,
             child: FilledButton.tonal(
               key: Key('tile-${type.id.value}'),
+              focusNode: focusNode,
               onPressed: () => controller.onTapType(type.id),
               style: FilledButton.styleFrom(
                 minimumSize: const Size(220, 112),
@@ -379,54 +581,47 @@ class _TypeTile extends StatelessWidget {
                   borderRadius: BorderRadius.circular(16),
                 ),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: <Widget>[
-                  Text(
-                    label,
-                    style: Theme.of(context).textTheme.titleMedium,
+              // One complete spoken sentence replaces the visible split of
+              // title and subtitle; the button keeps its own tap action.
+              child: Semantics(
+                label: spoken,
+                child: ExcludeSemantics(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: <Widget>[
+                      Text(
+                        label,
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      if (subtitle != null) ...<Widget>[
+                        const SizedBox(height: 4),
+                        Text(
+                          subtitle,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ],
                   ),
-                  if (subtitle != null) ...<Widget>[
-                    const SizedBox(height: 4),
-                    Text(
-                      subtitle,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
-                ],
+                ),
               ),
             ),
           ),
           if (isInterval && active != null) ...<Widget>[
             _GapLine(controller: controller, event: active),
-            Wrap(
+            RovingFocusGroup(
+              id: 'sleep-actions',
+              count: actions.length,
               spacing: 4,
-              runSpacing: 4,
-              children: <Widget>[
-                TextButton(
-                  key: Key('interruption-${type.id.value}'),
-                  onPressed: () => controller.startInterruption(active.id),
-                  child: const Text(CircalogStrings.startInterruption),
-                ),
-                if (openGap != null)
-                  TextButton(
-                    key: Key('resume-${type.id.value}'),
-                    onPressed: () =>
-                        controller.resumeSleep(active.id, openGap.id),
-                    child: const Text(CircalogStrings.resumeSleep),
-                  ),
-                TextButton(
-                  key: Key('add-interruption-${type.id.value}'),
-                  onPressed: () => _addInterruption(context, active),
-                  child: const Text(CircalogStrings.addInterruption),
-                ),
-                TextButton(
-                  key: Key('end-at-wake-${type.id.value}'),
-                  onPressed: () => controller.endAtWake(active.id),
-                  child: const Text(CircalogStrings.endAtWake),
-                ),
-              ],
+              itemBuilder: (context, index, node) {
+                final action = actions[index];
+                return TextButton(
+                  key: action.key,
+                  focusNode: node,
+                  onPressed: action.onPressed,
+                  child: Text(action.label, semanticsLabel: action.spoken),
+                );
+              },
             ),
           ],
           for (final event in additional)

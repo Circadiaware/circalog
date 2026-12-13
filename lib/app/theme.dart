@@ -20,6 +20,20 @@ ThemeData circalogTheme() {
   return ThemeData(
     colorScheme: colorScheme,
     scaffoldBackgroundColor: CircalogColors.paper,
+    // Every action stays at least 48 by 48 logical pixels with a gap, as the
+    // approved design requires. Toolbar icons and text buttons included.
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
+    ),
+    iconButtonTheme: IconButtonThemeData(
+      style: IconButton.styleFrom(minimumSize: const Size(48, 48)),
+    ),
     appBarTheme: const AppBarTheme(
       backgroundColor: CircalogColors.paper,
       foregroundColor: CircalogColors.ink,
