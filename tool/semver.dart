@@ -60,9 +60,9 @@ Future<int> _dispatch(List<String> arguments) async {
     );
     final plan = computePlan(baseVersion, entries);
     if (options.check) {
-      return _checkPlan(root, base, plan);
+      return await _checkPlan(root, base, plan);
     }
-    return _applyPlan(root, base, plan);
+    return await _applyPlan(root, base, plan);
   } on BreakingChangeRequiresAuthorization catch (error) {
     stderr.writeln(
       'BREAKING: "${error.subject}" requires explicit user authorization. '

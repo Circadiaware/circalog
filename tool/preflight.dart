@@ -301,16 +301,16 @@ Future<int> _verifyRecord(_Options options) async {
     return 2;
   }
   final recordedFlutter = RegExp(
-    r'^- Flutter version: ([0-9][^ ]*)',
+    r'^- Flutter version: ([0-9][0-9.]*)',
     multiLine: true,
   ).firstMatch(record)?.group(1);
   final recordedDart = RegExp(
-    r'^- Dart version: ([0-9][^ ]*)',
+    r'^- Dart version: ([0-9][0-9.]*)',
     multiLine: true,
   ).firstMatch(record)?.group(1);
-  final currentFlutter = RegExp(r'Flutter ([0-9][^ ]*)')
+  final currentFlutter = RegExp(r'Flutter ([0-9][0-9.]*)')
       .firstMatch(flutterProbe.stdoutText)?.group(1);
-  final currentDart = RegExp(r'Dart SDK version: ([0-9][^ ]*)')
+  final currentDart = RegExp(r'Dart SDK version: ([0-9][0-9.]*)')
       .firstMatch(dartProbe.stdoutText)?.group(1);
   if (recordedFlutter != currentFlutter || recordedDart != currentDart) {
     stderr.writeln(
