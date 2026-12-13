@@ -8,6 +8,7 @@ import '../../app/theme.dart';
 import '../../domain/event.dart';
 import '../../domain/event_type.dart';
 import '../../domain/ids.dart';
+import '../../domain/question.dart';
 import '../log/log_controller.dart';
 
 /// The Log destination. A tap becomes an operation, the receipt appears only
@@ -37,6 +38,8 @@ class LogScreen extends StatefulWidget {
 }
 
 class _LogScreenState extends State<LogScreen> {
+  QuestionPrompt? _shownPrompt;
+
   @override
   void initState() {
     super.initState();
@@ -60,6 +63,15 @@ class _LogScreenState extends State<LogScreen> {
             return _LoadFailure(controller: controller);
           }
           return const Center(child: CircularProgressIndicator());
+        }
+        final prompt = controller.pendingPrompt;
+        if (prompt != null && !identical(prompt, _shownPrompt)) {
+          _shownPrompt = prompt;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              unawaited(_openPrompt(prompt));
+            }
+          });
         }
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -92,8 +104,25 @@ class _LogScreenState extends State<LogScreen> {
       },
     );
   }
-}
 
+  Future<void> _openPrompt(QuestionPrompt prompt) async {
+    final answers = await showDialog<Map<QuestionId, String?>>(
+      context: context,
+      barrierDismissible: true,
+      builder: (context) => _QuestionPromptDialog(prompt: prompt),
+    );
+    if (!mounted) {
+      return;
+    }
+    final controller = widget.controller;
+    if (answers != null) {
+      await controller.submitPrompt(answers);
+    } else {
+      controller.skipPrompt();
+    }
+    _shownPrompt = null;
+  }
+}
 class _PersonHeader extends StatelessWidget {
   const _PersonHeader({required this.controller, this.onManagePeople});
 
@@ -354,5 +383,106 @@ class _LoadFailure extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+class _QuestionPromptDialog extends StatefulWidget {
+  const _QuestionPromptDialog({required this.prompt});
+
+  final QuestionPrompt prompt;
+
+  @override
+  State<_QuestionPromptDialog> createState() => _QuestionPromptDialogState();
+}
+
+class _QuestionPromptDialogState extends State<_QuestionPromptDialog> {
+  final Map<QuestionId, String?> _answers = <QuestionId, String?>{};
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      key: const Key('question-prompt'),
+      title: Text(widget.prompt.title),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(widget.prompt.subtitle),
+            for (final question in widget.prompt.questions) ...<Widget>[
+              const SizedBox(height: 16),
+              Text(
+                question.required
+                    ? '${question.prompt} · ${CircalogStrings.required}'
+                    : question.prompt,
+              ),
+              const SizedBox(height: 8),
+              _answerField(question),
+            ],
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          key: const Key('prompt-skip'),
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text(CircalogStrings.skip),
+        ),
+        FilledButton(
+          key: const Key('prompt-save'),
+          onPressed: () {
+            Navigator.of(
+              context,
+            ).pop(<QuestionId, String?>{..._answers});
+          },
+          child: const Text(CircalogStrings.save),
+        ),
+      ],
+    );
+  }
+
+  Widget _answerField(Question question) {
+    final answer = _answers[question.id];
+    return switch (question.kind) {
+      QuestionKind.rating => Wrap(
+        spacing: 8,
+        children: <Widget>[
+          for (var rating = 1; rating <= 5; rating++)
+            ChoiceChip(
+              key: Key('prompt-${question.id.value}-$rating'),
+              label: Text('$rating'),
+              selected: answer == '$rating',
+              onSelected: (selected) {
+                setState(() {
+                  _answers[question.id] = selected ? '$rating' : null;
+                });
+              },
+            ),
+        ],
+      ),
+      QuestionKind.yesNo => SegmentedButton<String>(
+        key: Key('prompt-${question.id.value}'),
+        segments: const <ButtonSegment<String>>[
+          ButtonSegment<String>(value: 'yes', label: Text('Yes')),
+          ButtonSegment<String>(value: 'no', label: Text('No')),
+        ],
+        selected: <String>{?answer},
+        emptySelectionAllowed: true,
+        onSelectionChanged: (selection) {
+          setState(() {
+            _answers[question.id] = selection.isEmpty
+                ? null
+                : selection.first;
+          });
+        },
+      ),
+      QuestionKind.text => TextField(
+        key: Key('prompt-${question.id.value}'),
+        decoration: const InputDecoration(border: OutlineInputBorder()),
+        onChanged: (value) {
+          _answers[question.id] = value;
+        },
+      ),
+    };
   }
 }

@@ -1,8 +1,10 @@
 import '../domain/event.dart';
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
+import '../domain/instant.dart';
 import '../domain/operation.dart';
 import '../domain/person.dart';
+import '../domain/question.dart';
 import 'settings_store.dart';
 
 /// The store port used by controllers and tests. The shipped implementation is
@@ -63,6 +65,43 @@ abstract interface class LocalStore {
   Future<EventType?> eventTypeById(EventTypeId typeId);
 
   Future<List<EventType>> types();
+
+  /// Shared tag definitions in alphabetical order.
+  Future<List<Tag>> tags();
+
+  Future<Tag> ensureTag(String name);
+
+  Future<List<Tag>> ensureTags(Iterable<String> names);
+
+  Future<EventDetails> detailsFor(EventRecord event);
+
+  Future<List<EventLink>> linksFor(EventId eventId);
+
+  Future<List<QuestionAnswer>> answersFor(EventId eventId);
+
+  Future<List<Question>> questions();
+
+  Future<Question> saveQuestion(Question question);
+
+  Future<void> deleteQuestion(QuestionId questionId);
+
+  /// Events with at least one due required question that has no answer.
+  Future<Set<EventId>> incompleteEventIds(PersonId personId);
+
+  /// Questions that should be prompted for [event] now. A next-start question
+  /// is due only once a later event of the same person and type exists.
+  Future<List<Question>> dueQuestionsFor(
+    PersonId personId,
+    EventRecord event, {
+    bool forEdit = false,
+  });
+
+  /// The latest event of [personId] and [typeId] that starts before [before].
+  Future<EventRecord?> previousEventFor(
+    PersonId personId,
+    EventTypeId typeId,
+    Instant before,
+  );
 
   /// The real SQLite library version, so a silent fallback to a system library
   /// is visible instead of assumed.

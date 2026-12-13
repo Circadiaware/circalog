@@ -85,6 +85,51 @@ abstract final class CircalogStrings {
       'This entry changed. Reopen it and try again.';
   static const String changeNotSaved = 'The change was not saved. Try again.';
   static const String loading = 'Loading…';
+  static const String detailsUnavailable = 'Details could not be loaded.';
+  static const String tagNotSaved = 'The tag was not saved.';
+  static const String tags = 'Tags';
+  static const String searchTags = 'Search tags';
+  static const String addTag = 'Add tag';
+  static const String note = 'Note';
+  static const String links = 'Links';
+  static const String addLink = 'Add link';
+  static const String linkLabel = 'Label';
+  static const String linkUrl = 'URL';
+  static const String removeLink = 'Remove link';
+  static const String questions = 'Questions';
+  static const String required = 'Required';
+  static const String incompleteWarning =
+      'The entry is saved first. Missing required answers keep it Incomplete.';
+  static const String incomplete = 'Incomplete';
+  static const String answerQuestions = 'Answer questions';
+  static const String skip = 'Skip';
+  static const String questionsTitle = 'Questions';
+  static const String questionsSubtitle =
+      'Ordered rating, Yes or No, or text prompts, asked when you choose.';
+  static const String addQuestion = 'Add question';
+  static const String editQuestion = 'Edit question';
+  static const String prompt = 'Prompt';
+  static const String questionKind = 'Answer kind';
+  static const String askTiming = 'Ask';
+  static const String rating = 'Rating';
+  static const String yesNo = 'Yes or No';
+  static const String text = 'Text';
+  static const String onEdit = 'On edit';
+  static const String afterStart = 'After start';
+  static const String afterEnd = 'After end';
+  static const String nextStart = 'At the next start';
+  static const String delete = 'Delete';
+  static const String questionNotSaved =
+      'The question was not saved. Try again.';
+  static const String questionDeleteConfirm =
+      'Delete this question? Answers already stored remain with their entries.';
+
+  static String previousEntryQuestions(String typeName) =>
+      'About the previous $typeName entry';
+  static String promptEntryLine(String typeName, String date, String time) =>
+      '$typeName · $date $time';
+
+  static String tagsLine(String tags) => 'Tags: $tags';
 
   static const String localStoreUnavailable =
       'The local diary could not be opened.';

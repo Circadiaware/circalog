@@ -18,6 +18,7 @@ final class EventRecord {
     required this.modifiedAtUtc,
     required this.revisionId,
     this.parentRevisionId,
+    this.note = '',
   });
 
   final EventId id;
@@ -29,6 +30,7 @@ final class EventRecord {
   final DateTime modifiedAtUtc;
   final RevisionId revisionId;
   final RevisionId? parentRevisionId;
+  final String note;
 
   bool get hasEnd => end != null;
 
@@ -69,6 +71,7 @@ final class EventRecord {
       modifiedAtUtc: modifiedAtUtc,
       revisionId: revisionId,
       parentRevisionId: parentRevisionId,
+      note: note,
     );
   }
 
@@ -88,6 +91,27 @@ final class EventRecord {
       modifiedAtUtc: modifiedAtUtc,
       revisionId: revisionId,
       parentRevisionId: parentRevisionId,
+      note: note,
+    );
+  }
+
+  EventRecord withNote(
+    String newNote, {
+    required DateTime modifiedAtUtc,
+    required RevisionId revisionId,
+    required RevisionId parentRevisionId,
+  }) {
+    return EventRecord(
+      id: id,
+      personId: personId,
+      typeId: typeId,
+      start: start,
+      end: end,
+      createdAtUtc: createdAtUtc,
+      modifiedAtUtc: modifiedAtUtc,
+      revisionId: revisionId,
+      parentRevisionId: parentRevisionId,
+      note: newNote,
     );
   }
 
@@ -103,6 +127,7 @@ final class EventRecord {
       'revisionId': revisionId.value,
       if (parentRevisionId != null)
         'parentRevisionId': parentRevisionId!.value,
+      if (note.isNotEmpty) 'note': note,
     };
   }
 
@@ -128,6 +153,7 @@ final class EventRecord {
       parentRevisionId: json['parentRevisionId'] is String
           ? RevisionId(json['parentRevisionId']! as String)
           : null,
+      note: json['note'] as String? ?? '',
     );
   }
 }

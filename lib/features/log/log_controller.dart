@@ -9,6 +9,7 @@ import '../../domain/event_type.dart';
 import '../../domain/ids.dart';
 import '../../domain/operation.dart';
 import '../../domain/person.dart';
+import '../../domain/question.dart';
 import '../../domain/type_order.dart';
 
 sealed class LogReceipt {
@@ -56,8 +57,12 @@ class LogController extends ChangeNotifier {
   LogReceipt? receipt;
   DiaryOperation? pendingOperation;
   EventRecord? lastClosed;
+  final List<QuestionPrompt> _promptQueue = <QuestionPrompt>[];
   bool isLoading = false;
   String? loadError;
+
+  QuestionPrompt? get pendingPrompt =>
+      _promptQueue.isEmpty ? null : _promptQueue.first;
 
   bool _disposed = false;
 
@@ -130,6 +135,7 @@ class LogController extends ChangeNotifier {
     receipt = null;
     pendingOperation = null;
     lastClosed = null;
+    _promptQueue.clear();
     activeEvents = const <EventRecord>[];
     await _refreshFromStore();
     _notify();
@@ -244,6 +250,7 @@ class LogController extends ChangeNotifier {
           }
           receipt = Saved(event: event, text: _savedText(event, type, isEnd));
           pendingOperation = null;
+          await _queuePrompts(operation, event, type);
         case AlreadyApplied(:final event):
           await _refreshFromStore();
           if (isEnd) {
@@ -251,6 +258,7 @@ class LogController extends ChangeNotifier {
           }
           receipt = Saved(event: event, text: _savedText(event, type, isEnd));
           pendingOperation = null;
+          await _queuePrompts(operation, event, type);
         case RevisionConflict():
           await _refreshFromStore();
           receipt = const Failed('This entry changed. Review history.');
@@ -294,6 +302,101 @@ class LogController extends ChangeNotifier {
     await _refreshTypes();
   }
 
+  Future<void> _queuePrompts(
+    DiaryOperation operation,
+    EventRecord event,
+    EventType type,
+  ) async {
+    final currentPerson = person;
+    if (currentPerson == null) {
+      return;
+    }
+    final prompts = <QuestionPrompt>[];
+    if (operation is StartEvent) {
+      final previous = await store.previousEventFor(
+        currentPerson.id,
+        event.typeId,
+        event.start,
+      );
+      if (previous != null) {
+        final due = await store.dueQuestionsFor(currentPerson.id, previous);
+        final nextStart = due
+            .where((question) => question.askTiming == AskTiming.nextStart)
+            .toList();
+        if (nextStart.isNotEmpty) {
+          prompts.add(
+            QuestionPrompt(
+              event: previous,
+              questions: nextStart,
+              title: CircalogStrings.previousEntryQuestions(type.name),
+              subtitle: CircalogStrings.promptEntryLine(
+                type.name,
+                dateLabel(previous.start),
+                clockLabel(previous.start),
+              ),
+            ),
+          );
+        }
+      }
+    }
+    final dueCurrent = (await store.dueQuestionsFor(
+      currentPerson.id,
+      event,
+    )).where((question) => question.askTiming != AskTiming.nextStart).toList();
+    if (dueCurrent.isNotEmpty) {
+      prompts.add(
+        QuestionPrompt(
+          event: event,
+          questions: dueCurrent,
+          title: CircalogStrings.answerQuestions,
+          subtitle: CircalogStrings.promptEntryLine(
+            type.name,
+            dateLabel(event.start),
+            clockLabel(event.start),
+          ),
+        ),
+      );
+    }
+    _promptQueue.addAll(prompts);
+    _notify();
+  }
+
+  /// Saves every answer from the open prompt, then advances to the next prompt.
+  /// A blank answer clears that answer. The entry was saved before this call.
+  Future<void> submitPrompt(Map<QuestionId, String?> answers) async {
+    final prompt = pendingPrompt;
+    final currentPerson = person;
+    if (prompt == null || currentPerson == null) {
+      return;
+    }
+    for (final question in prompt.questions) {
+      if (!answers.containsKey(question.id)) {
+        continue;
+      }
+      await store.apply(
+        AnswerQuestion(
+          operationId: OperationId(newId()),
+          personId: currentPerson.id,
+          requestedAt: clock.now().utc,
+          eventId: prompt.event.id,
+          questionId: question.id,
+          value: answers[question.id],
+        ),
+      );
+    }
+    _promptQueue.removeAt(0);
+    _notify();
+  }
+
+  void skipPrompt() {
+    if (_promptQueue.isEmpty) {
+      return;
+    }
+    _promptQueue.removeAt(0);
+    _notify();
+  }
+
+
   Future<void> _refreshTypes() async {
     final currentPerson = person;
     if (currentPerson == null) {
@@ -317,6 +420,14 @@ class LogController extends ChangeNotifier {
       case EndEvent():
         eventId = operation.eventId;
       case CorrectStart():
+        eventId = operation.eventId;
+      case SetEventNote():
+        eventId = operation.eventId;
+      case SetEventTags():
+        eventId = operation.eventId;
+      case SetEventLinks():
+        eventId = operation.eventId;
+      case AnswerQuestion():
         eventId = operation.eventId;
     }
     if (typeId != null) {
@@ -360,8 +471,12 @@ class LogController extends ChangeNotifier {
       StartEvent() => operation.start,
       EndEvent() => operation.end,
       CorrectStart() => operation.start,
+      SetEventNote() => null,
+      SetEventTags() => null,
+      SetEventLinks() => null,
+      AnswerQuestion() => null,
     };
-    return clockLabel(instant);
+    return instant == null ? '' : clockLabel(instant);
   }
 
   void _notify() {

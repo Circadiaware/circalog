@@ -3,10 +3,10 @@ import 'package:sqlite3/sqlite3.dart';
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
 
-/// Schema version 2 adds type customization fields and event stage rows. Every
-/// migration is additive: existing persons, definitions, events, revisions and
-/// settings are preserved exactly.
-const int currentSchemaVersion = 2;
+/// Schema version 3 adds notes, shared tags, event links and ordered questions
+/// with per-event answers. Every migration is additive: existing persons,
+/// definitions, events, revisions and settings are preserved exactly.
+const int currentSchemaVersion = 3;
 
 /// Seed definitions. Markers live in schema_meta so a one-time seed is never
 /// repeated and deleted or renamed definitions are not resurrected.
@@ -56,6 +56,9 @@ void migrateToLatest(Database database, {int? targetVersion}) {
           break;
         case 2:
           _migrateTo2(database);
+          break;
+        case 3:
+          _migrateTo3(database);
           break;
         default:
           throw StateError('No migration is defined to version $next.');
@@ -189,3 +192,66 @@ void _migrateTo2(Database database) {
     'CREATE INDEX event_stages_event ON event_stages(event_id)',
   );
 }
+
+void _migrateTo3(Database database) {
+  database.execute(
+    "ALTER TABLE events ADD COLUMN note TEXT NOT NULL DEFAULT ''",
+  );
+  database.execute('''
+    CREATE TABLE tags (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      name_key TEXT NOT NULL UNIQUE,
+      created_at_utc TEXT NOT NULL
+    ) STRICT
+  ''');
+  database.execute('''
+    CREATE TABLE event_tag_links (
+      event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+      tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE RESTRICT,
+      created_at_utc TEXT NOT NULL,
+      PRIMARY KEY (event_id, tag_id)
+    ) STRICT
+  ''');
+  database.execute('''
+    CREATE TABLE event_links (
+      id TEXT PRIMARY KEY,
+      event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+      label TEXT NOT NULL,
+      url TEXT NOT NULL,
+      position INTEGER NOT NULL,
+      created_at_utc TEXT NOT NULL
+    ) STRICT
+  ''');
+  database.execute('''
+    CREATE TABLE questions (
+      id TEXT PRIMARY KEY,
+      prompt TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('rating', 'yesNo', 'text')),
+      ask_timing TEXT NOT NULL
+        CHECK (ask_timing IN ('onEdit', 'afterStart', 'afterEnd', 'nextStart')),
+      required INTEGER NOT NULL CHECK (required IN (0, 1)),
+      position INTEGER NOT NULL,
+      created_at_utc TEXT NOT NULL
+    ) STRICT
+  ''');
+  database.execute('''
+    CREATE TABLE question_answers (
+      id TEXT PRIMARY KEY,
+      question_id TEXT NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+      event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+      value TEXT NOT NULL,
+      created_at_utc TEXT NOT NULL,
+      modified_at_utc TEXT NOT NULL,
+      UNIQUE (question_id, event_id)
+    ) STRICT
+  ''');
+  database.execute(
+    'CREATE INDEX event_tag_links_tag ON event_tag_links(tag_id)',
+  );
+  database.execute('CREATE INDEX event_links_event ON event_links(event_id)');
+  database.execute(
+    'CREATE INDEX question_answers_event ON question_answers(event_id)',
+  );
+}
+

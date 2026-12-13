@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/strings.dart';
 import '../log/log_controller.dart';
 import 'profiles_screen.dart';
+import 'questions_screen.dart';
 import 'types_screen.dart';
 
 /// More groups local customization and device settings. M2 adds people here;
@@ -42,6 +43,22 @@ class MoreScreen extends StatelessWidget {
             Navigator.of(context).push(
               MaterialPageRoute<void>(
                 builder: (context) => TypesScreen(controller: controller),
+              ),
+            );
+          },
+        ),
+        const Divider(),
+        ListTile(
+          key: const Key('more-questions'),
+          leading: const Icon(Icons.help_outline),
+          title: const Text(CircalogStrings.questionsTitle),
+          subtitle: const Text(CircalogStrings.questionsSubtitle),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () {
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (context) =>
+                    QuestionsScreen(store: controller.store),
               ),
             );
           },

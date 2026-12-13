@@ -6,8 +6,10 @@ import 'package:sqlite3/sqlite3.dart';
 import '../domain/event.dart';
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
+import '../domain/instant.dart';
 import '../domain/operation.dart';
 import '../domain/person.dart';
+import '../domain/question.dart';
 import 'local_store.dart';
 import 'mapping.dart';
 import 'schema.dart';
@@ -369,11 +371,248 @@ final class SqliteStore implements LocalStore {
     return row['count']! as int;
   }
 
+  @override
+  Future<List<Tag>> tags() async {
+    final rows = _database.select(
+      'SELECT * FROM tags ORDER BY name COLLATE NOCASE ASC, id ASC',
+    );
+    return <Tag>[for (final row in rows) _tagFromRow(row)];
+  }
+
+  @override
+  Future<Tag> ensureTag(String name) async {
+    _database.execute('BEGIN IMMEDIATE');
+    try {
+      final tag = _ensureTagRow(name);
+      _database.execute('COMMIT');
+      return tag;
+    } catch (_) {
+      _database.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  @override
+  Future<List<Tag>> ensureTags(Iterable<String> names) async {
+    _database.execute('BEGIN IMMEDIATE');
+    try {
+      final tags = <Tag>[];
+      final seen = <TagId>{};
+      for (final name in names) {
+        final tag = _ensureTagRow(name);
+        if (seen.add(tag.id)) {
+          tags.add(tag);
+        }
+      }
+      _database.execute('COMMIT');
+      tags.sort((a, b) {
+        final byName = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        return byName != 0 ? byName : a.id.value.compareTo(b.id.value);
+      });
+      return tags;
+    } catch (_) {
+      _database.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  @override
+  Future<EventDetails> detailsFor(EventRecord event) async {
+    final tagRows = _database.select(
+      'SELECT t.* FROM tags t JOIN event_tag_links l ON l.tag_id = t.id '
+      'WHERE l.event_id = ? ORDER BY t.name COLLATE NOCASE ASC, t.id ASC',
+      <Object?>[event.id.value],
+    );
+    final links = await linksFor(event.id);
+    final answers = await answersFor(event.id);
+    return EventDetails(
+      tags: <Tag>[for (final row in tagRows) _tagFromRow(row)],
+      links: links,
+      answers: <QuestionId, String>{
+        for (final answer in answers) answer.questionId: answer.value,
+      },
+    );
+  }
+
+  @override
+  Future<List<EventLink>> linksFor(EventId eventId) async {
+    final rows = _database.select(
+      'SELECT * FROM event_links WHERE event_id = ? '
+      'ORDER BY position ASC, id ASC',
+      <Object?>[eventId.value],
+    );
+    return <EventLink>[
+      for (final row in rows)
+        EventLink(
+          id: EventLinkId(row['id']! as String),
+          label: row['label']! as String,
+          url: row['url']! as String,
+          position: row['position']! as int,
+        ),
+    ];
+  }
+
+  @override
+  Future<List<QuestionAnswer>> answersFor(EventId eventId) async {
+    final rows = _database.select(
+      'SELECT * FROM question_answers WHERE event_id = ?',
+      <Object?>[eventId.value],
+    );
+    return <QuestionAnswer>[
+      for (final row in rows)
+        QuestionAnswer(
+          questionId: QuestionId(row['question_id']! as String),
+          eventId: EventId(row['event_id']! as String),
+          value: row['value']! as String,
+        ),
+    ];
+  }
+
+  @override
+  Future<List<Question>> questions() async {
+    final rows = _database.select(
+      'SELECT * FROM questions ORDER BY position ASC, id ASC',
+    );
+    return <Question>[for (final row in rows) _questionFromRow(row)];
+  }
+
+  @override
+  Future<Question> saveQuestion(Question question) async {
+    final issue = question.validate();
+    if (issue != null) {
+      throw StateError(issue.message);
+    }
+    _database.execute('BEGIN IMMEDIATE');
+    try {
+      _database.execute(
+        'INSERT INTO questions '
+        '(id, prompt, kind, ask_timing, required, position, created_at_utc) '
+        'VALUES (?, ?, ?, ?, ?, ?, ?) '
+        'ON CONFLICT(id) DO UPDATE SET prompt = excluded.prompt, '
+        'kind = excluded.kind, ask_timing = excluded.ask_timing, '
+        'required = excluded.required, position = excluded.position',
+        <Object?>[
+          question.id.value,
+          question.prompt.trim(),
+          question.kind.name,
+          question.askTiming.name,
+          question.required ? 1 : 0,
+          question.position,
+          _nowUtc().toIso8601String(),
+        ],
+      );
+      _database.execute('COMMIT');
+      return question;
+    } catch (_) {
+      _database.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> deleteQuestion(QuestionId questionId) async {
+    _database.execute(
+      'DELETE FROM questions WHERE id = ?',
+      <Object?>[questionId.value],
+    );
+  }
+
+  @override
+  Future<Set<EventId>> incompleteEventIds(PersonId personId) async {
+    final events = await history(personId);
+    if (events.isEmpty) {
+      return <EventId>{};
+    }
+    final required = (await questions())
+        .where((question) => question.required)
+        .toList();
+    if (required.isEmpty) {
+      return <EventId>{};
+    }
+    final typeById = <String, EventType>{
+      for (final type in await types()) type.id.value: type,
+    };
+    final laterByType = _hasLaterByEvent(events);
+    final answerRows = _database.select(
+      'SELECT a.question_id, a.event_id FROM question_answers a '
+      'JOIN events e ON e.id = a.event_id WHERE e.person_id = ?',
+      <Object?>[personId.value],
+    );
+    final answered = <String>{
+      for (final row in answerRows)
+        '${row['event_id']}|${row['question_id']}',
+    };
+    final incomplete = <EventId>{};
+    for (final event in events) {
+      final type = typeById[event.typeId.value];
+      for (final question in required) {
+        if (!_questionDue(
+          question,
+          event,
+          type,
+          hasLater: laterByType.contains(event.id),
+          forEdit: false,
+        )) {
+          continue;
+        }
+        if (!answered.contains('${event.id.value}|${question.id.value}')) {
+          incomplete.add(event.id);
+          break;
+        }
+      }
+    }
+    return incomplete;
+  }
+
+  @override
+  Future<List<Question>> dueQuestionsFor(
+    PersonId personId,
+    EventRecord event, {
+    bool forEdit = false,
+  }) async {
+    final type = _eventTypeById(event.typeId.value);
+    final hasLater = _hasLaterEvent(personId, event);
+    final all = await questions();
+    return <Question>[
+      for (final question in all)
+        if (_questionDue(
+          question,
+          event,
+          type,
+          hasLater: hasLater,
+          forEdit: forEdit,
+        ))
+          question,
+    ];
+  }
+
+  @override
+  Future<EventRecord?> previousEventFor(
+    PersonId personId,
+    EventTypeId typeId,
+    Instant before,
+  ) async {
+    final rows = _database.select(
+      'SELECT * FROM events WHERE person_id = ? AND type_id = ? '
+      'AND start_utc < ? ORDER BY start_utc DESC, id DESC LIMIT 1',
+      <Object?>[
+        personId.value,
+        typeId.value,
+        before.utc.toIso8601String(),
+      ],
+    );
+    return rows.isEmpty ? null : eventFromRow(rows.first);
+  }
+
   CommitResult _applyUnchecked(DiaryOperation operation) {
     return switch (operation) {
       StartEvent() => _applyStart(operation),
       EndEvent() => _applyEnd(operation),
       CorrectStart() => _applyCorrectStart(operation),
+      SetEventNote() => _applySetNote(operation),
+      SetEventTags() => _applySetTags(operation),
+      SetEventLinks() => _applySetLinks(operation),
+      AnswerQuestion() => _applyAnswerQuestion(operation),
     };
   }
 
@@ -500,6 +739,198 @@ final class SqliteStore implements LocalStore {
     _insertRevision(updated, 'correct-start');
     _insertOperation(operation, event.id, 'correct-start');
     return Committed(updated);
+  }
+
+  CommitResult _applySetNote(SetEventNote operation) {
+    final event = _eventById(operation.eventId.value);
+    if (event == null) {
+      return const Rejected(
+        DiaryIssue('event', 'The entry is not present on this device.'),
+      );
+    }
+    if (event.personId != operation.personId) {
+      return const Rejected(
+        DiaryIssue('event', 'The entry belongs to another person.'),
+      );
+    }
+    if (event.revisionId != operation.expectedRevision) {
+      return RevisionConflict(event);
+    }
+    final updated = event.withNote(
+      operation.note,
+      modifiedAtUtc: operation.requestedAt,
+      revisionId: RevisionId(newId()),
+      parentRevisionId: event.revisionId,
+    );
+    _updateEventColumns(updated, <String>[
+      'note',
+      'modified_at_utc',
+      'revision_id',
+      'parent_revision_id',
+    ]);
+    _insertRevision(updated, 'note');
+    _insertOperation(operation, event.id, 'note');
+    return Committed(updated);
+  }
+
+  CommitResult _applySetTags(SetEventTags operation) {
+    final event = _eventById(operation.eventId.value);
+    if (event == null) {
+      return const Rejected(
+        DiaryIssue('event', 'The entry is not present on this device.'),
+      );
+    }
+    if (event.personId != operation.personId) {
+      return const Rejected(
+        DiaryIssue('event', 'The entry belongs to another person.'),
+      );
+    }
+    if (event.revisionId != operation.expectedRevision) {
+      return RevisionConflict(event);
+    }
+    final tags = <Tag>[
+      for (final name in operation.tagNames) _ensureTagRow(name),
+    ];
+    _database.execute(
+      'DELETE FROM event_tag_links WHERE event_id = ?',
+      <Object?>[event.id.value],
+    );
+    final now = _nowUtc().toIso8601String();
+    for (final tag in tags) {
+      _database.execute(
+        'INSERT INTO event_tag_links (event_id, tag_id, created_at_utc) '
+        'VALUES (?, ?, ?)',
+        <Object?>[event.id.value, tag.id.value, now],
+      );
+    }
+    final updated = event.withNote(
+      event.note,
+      modifiedAtUtc: operation.requestedAt,
+      revisionId: RevisionId(newId()),
+      parentRevisionId: event.revisionId,
+    );
+    _updateEventColumns(updated, <String>[
+      'modified_at_utc',
+      'revision_id',
+      'parent_revision_id',
+    ]);
+    _insertRevision(updated, 'tags');
+    _insertOperation(operation, event.id, 'tags');
+    return Committed(updated);
+  }
+
+  CommitResult _applySetLinks(SetEventLinks operation) {
+    final event = _eventById(operation.eventId.value);
+    if (event == null) {
+      return const Rejected(
+        DiaryIssue('event', 'The entry is not present on this device.'),
+      );
+    }
+    if (event.personId != operation.personId) {
+      return const Rejected(
+        DiaryIssue('event', 'The entry belongs to another person.'),
+      );
+    }
+    if (event.revisionId != operation.expectedRevision) {
+      return RevisionConflict(event);
+    }
+    final drafts = <EventLinkDraft>[];
+    for (final draft in operation.links) {
+      final issue = EventLink(
+        id: EventLinkId(newId()),
+        label: draft.label,
+        url: draft.url,
+        position: 0,
+      ).validate();
+      if (issue != null) {
+        return Rejected(issue);
+      }
+      drafts.add(draft);
+    }
+    _database.execute(
+      'DELETE FROM event_links WHERE event_id = ?',
+      <Object?>[event.id.value],
+    );
+    final now = _nowUtc().toIso8601String();
+    for (var index = 0; index < drafts.length; index++) {
+      final draft = drafts[index];
+      _database.execute(
+        'INSERT INTO event_links '
+        '(id, event_id, label, url, position, created_at_utc) '
+        'VALUES (?, ?, ?, ?, ?, ?)',
+        <Object?>[
+          newId(),
+          event.id.value,
+          draft.label.trim(),
+          draft.url.trim(),
+          index,
+          now,
+        ],
+      );
+    }
+    final updated = event.withNote(
+      event.note,
+      modifiedAtUtc: operation.requestedAt,
+      revisionId: RevisionId(newId()),
+      parentRevisionId: event.revisionId,
+    );
+    _updateEventColumns(updated, <String>[
+      'modified_at_utc',
+      'revision_id',
+      'parent_revision_id',
+    ]);
+    _insertRevision(updated, 'links');
+    _insertOperation(operation, event.id, 'links');
+    return Committed(updated);
+  }
+
+  CommitResult _applyAnswerQuestion(AnswerQuestion operation) {
+    final event = _eventById(operation.eventId.value);
+    if (event == null) {
+      return const Rejected(
+        DiaryIssue('event', 'The entry is not present on this device.'),
+      );
+    }
+    if (event.personId != operation.personId) {
+      return const Rejected(
+        DiaryIssue('event', 'The entry belongs to another person.'),
+      );
+    }
+    final questionRows = _database.select(
+      'SELECT * FROM questions WHERE id = ?',
+      <Object?>[operation.questionId.value],
+    );
+    if (questionRows.isEmpty) {
+      return const Rejected(
+        DiaryIssue('question', 'The question is not present on this device.'),
+      );
+    }
+    final value = operation.value?.trim() ?? '';
+    if (value.isEmpty) {
+      _database.execute(
+        'DELETE FROM question_answers WHERE question_id = ? AND event_id = ?',
+        <Object?>[operation.questionId.value, event.id.value],
+      );
+    } else {
+      final now = _nowUtc().toIso8601String();
+      _database.execute(
+        'INSERT INTO question_answers '
+        '(id, question_id, event_id, value, created_at_utc, modified_at_utc) '
+        'VALUES (?, ?, ?, ?, ?, ?) '
+        'ON CONFLICT(question_id, event_id) DO UPDATE SET '
+        'value = excluded.value, modified_at_utc = excluded.modified_at_utc',
+        <Object?>[
+          newId(),
+          operation.questionId.value,
+          event.id.value,
+          value,
+          now,
+          now,
+        ],
+      );
+    }
+    _insertOperation(operation, event.id, 'answer');
+    return Committed(event);
   }
 
   Row? _receiptFor(OperationId operationId) {
@@ -654,4 +1085,105 @@ final class SqliteStore implements LocalStore {
   }
 
   DateTime _nowUtc() => DateTime.now().toUtc();
+
+  Tag _tagFromRow(Map<String, Object?> row) {
+    return Tag(
+      id: TagId(row['id']! as String),
+      name: row['name']! as String,
+    );
+  }
+
+  Tag _ensureTagRow(String name) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      throw StateError('A tag needs a name.');
+    }
+    final key = trimmed.toLowerCase();
+    final rows = _database.select(
+      'SELECT * FROM tags WHERE name_key = ?',
+      <Object?>[key],
+    );
+    if (rows.isNotEmpty) {
+      return _tagFromRow(rows.first);
+    }
+    final tag = Tag(id: TagId(newId()), name: trimmed);
+    _database.execute(
+      'INSERT INTO tags (id, name, name_key, created_at_utc) '
+      'VALUES (?, ?, ?, ?)',
+      <Object?>[
+        tag.id.value,
+        tag.name,
+        key,
+        _nowUtc().toIso8601String(),
+      ],
+    );
+    return tag;
+  }
+
+  Question _questionFromRow(Map<String, Object?> row) {
+    return Question(
+      id: QuestionId(row['id']! as String),
+      prompt: row['prompt']! as String,
+      kind: QuestionKind.values.firstWhere(
+        (kind) => kind.name == row['kind'],
+        orElse: () => QuestionKind.text,
+      ),
+      askTiming: AskTiming.values.firstWhere(
+        (timing) => timing.name == row['ask_timing'],
+        orElse: () => AskTiming.afterEnd,
+      ),
+      required: (row['required']! as int) == 1,
+      position: row['position']! as int,
+    );
+  }
+
+  bool _questionDue(
+    Question question,
+    EventRecord event,
+    EventType? type, {
+    required bool hasLater,
+    required bool forEdit,
+  }) {
+    return switch (question.askTiming) {
+      AskTiming.onEdit => forEdit,
+      AskTiming.afterStart => true,
+      AskTiming.afterEnd =>
+        event.end != null || type?.kind == EventTypeKind.instant,
+      AskTiming.nextStart => hasLater,
+    };
+  }
+
+  Set<EventId> _hasLaterByEvent(List<EventRecord> events) {
+    final groups = <String, List<EventRecord>>{};
+    for (final event in events) {
+      final key = '${event.personId.value}|${event.typeId.value}';
+      groups.putIfAbsent(key, () => <EventRecord>[]).add(event);
+    }
+    final result = <EventId>{};
+    for (final group in groups.values) {
+      group.sort((a, b) => a.start.utc.compareTo(b.start.utc));
+      for (var index = 0; index < group.length - 1; index++) {
+        for (var later = index + 1; later < group.length; later++) {
+          if (group[later].start.utc.isAfter(group[index].start.utc)) {
+            result.add(group[index].id);
+            break;
+          }
+        }
+      }
+    }
+    return result;
+  }
+
+  bool _hasLaterEvent(PersonId personId, EventRecord event) {
+    final rows = _database.select(
+      'SELECT 1 AS present FROM events WHERE person_id = ? AND type_id = ? '
+      'AND start_utc > ? LIMIT 1',
+      <Object?>[
+        personId.value,
+        event.typeId.value,
+        event.start.utc.toIso8601String(),
+      ],
+    );
+    return rows.isNotEmpty;
+  }
 }
