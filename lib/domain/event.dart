@@ -18,6 +18,9 @@ final class EventRecord {
     required this.modifiedAtUtc,
     required this.revisionId,
     this.parentRevisionId,
+    this.note = '',
+    this.deletedAtUtc,
+    this.deletionKind,
   });
 
   final EventId id;
@@ -29,6 +32,13 @@ final class EventRecord {
   final DateTime modifiedAtUtc;
   final RevisionId revisionId;
   final RevisionId? parentRevisionId;
+  final String note;
+
+  /// Set for a recoverable tombstone. The row and its revision chain remain.
+  final DateTime? deletedAtUtc;
+  final String? deletionKind;
+
+  bool get isDeleted => deletedAtUtc != null;
 
   bool get hasEnd => end != null;
 
@@ -69,6 +79,9 @@ final class EventRecord {
       modifiedAtUtc: modifiedAtUtc,
       revisionId: revisionId,
       parentRevisionId: parentRevisionId,
+      note: note,
+      deletedAtUtc: deletedAtUtc,
+      deletionKind: deletionKind,
     );
   }
 
@@ -88,6 +101,93 @@ final class EventRecord {
       modifiedAtUtc: modifiedAtUtc,
       revisionId: revisionId,
       parentRevisionId: parentRevisionId,
+      note: note,
+      deletedAtUtc: deletedAtUtc,
+      deletionKind: deletionKind,
+    );
+  }
+
+  EventRecord withoutEnd({
+    required DateTime modifiedAtUtc,
+    required RevisionId revisionId,
+    required RevisionId parentRevisionId,
+  }) {
+    return EventRecord(
+      id: id,
+      personId: personId,
+      typeId: typeId,
+      start: start,
+      createdAtUtc: createdAtUtc,
+      modifiedAtUtc: modifiedAtUtc,
+      revisionId: revisionId,
+      parentRevisionId: parentRevisionId,
+      note: note,
+      deletedAtUtc: deletedAtUtc,
+      deletionKind: deletionKind,
+    );
+  }
+
+  EventRecord withDeletion(
+    DateTime deletedAtUtc, {
+    required String deletionKind,
+    required DateTime modifiedAtUtc,
+    required RevisionId revisionId,
+    required RevisionId parentRevisionId,
+  }) {
+    return EventRecord(
+      id: id,
+      personId: personId,
+      typeId: typeId,
+      start: start,
+      end: end,
+      createdAtUtc: createdAtUtc,
+      modifiedAtUtc: modifiedAtUtc,
+      revisionId: revisionId,
+      parentRevisionId: parentRevisionId,
+      note: note,
+      deletedAtUtc: deletedAtUtc,
+      deletionKind: deletionKind,
+    );
+  }
+
+  EventRecord withRestored({
+    required DateTime modifiedAtUtc,
+    required RevisionId revisionId,
+    required RevisionId parentRevisionId,
+  }) {
+    return EventRecord(
+      id: id,
+      personId: personId,
+      typeId: typeId,
+      start: start,
+      end: end,
+      createdAtUtc: createdAtUtc,
+      modifiedAtUtc: modifiedAtUtc,
+      revisionId: revisionId,
+      parentRevisionId: parentRevisionId,
+      note: note,
+    );
+  }
+
+  EventRecord withNote(
+    String newNote, {
+    required DateTime modifiedAtUtc,
+    required RevisionId revisionId,
+    required RevisionId parentRevisionId,
+  }) {
+    return EventRecord(
+      id: id,
+      personId: personId,
+      typeId: typeId,
+      start: start,
+      end: end,
+      createdAtUtc: createdAtUtc,
+      modifiedAtUtc: modifiedAtUtc,
+      revisionId: revisionId,
+      parentRevisionId: parentRevisionId,
+      note: newNote,
+      deletedAtUtc: deletedAtUtc,
+      deletionKind: deletionKind,
     );
   }
 
@@ -103,6 +203,10 @@ final class EventRecord {
       'revisionId': revisionId.value,
       if (parentRevisionId != null)
         'parentRevisionId': parentRevisionId!.value,
+      if (note.isNotEmpty) 'note': note,
+      if (deletedAtUtc != null)
+        'deletedAtUtc': deletedAtUtc!.toUtc().toIso8601String(),
+      if (deletionKind != null) 'deletionKind': deletionKind,
     };
   }
 
@@ -128,6 +232,11 @@ final class EventRecord {
       parentRevisionId: json['parentRevisionId'] is String
           ? RevisionId(json['parentRevisionId']! as String)
           : null,
+      note: json['note'] as String? ?? '',
+      deletedAtUtc: json['deletedAtUtc'] is String
+          ? DateTime.parse(json['deletedAtUtc']! as String).toUtc()
+          : null,
+      deletionKind: json['deletionKind'] as String?,
     );
   }
 }

@@ -12,6 +12,8 @@ import '../features/editor/event_editor.dart';
 import '../features/history/history_screen.dart';
 import '../features/log/log_controller.dart';
 import '../features/log/log_screen.dart';
+import '../features/more/more_screen.dart';
+import '../features/more/profiles_screen.dart';
 import 'navigation_shell.dart';
 import 'strings.dart';
 import 'theme.dart';
@@ -126,23 +128,45 @@ class _CircalogAppState extends State<CircalogApp> {
         ),
       );
     }
-    final person = controller.person;
-    return NavigationShell(
-      pages: <Widget?>[
-        LogScreen(controller: controller, onEditEvent: _editEvent),
-        if (person != null)
-          HistoryScreen(
-            store: controller.store,
-            person: person,
-            types: controller.types,
-            clock: controller.clock,
-            onChanged: () => unawaited(controller.load()),
-          )
-        else
-          null,
-        null,
-        null,
-      ],
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final currentPerson = controller.person;
+        return NavigationShell(
+          pages: <Widget?>[
+            LogScreen(
+              controller: controller,
+              onEditEvent: _editEvent,
+              onManagePeople: _openProfiles,
+            ),
+            if (currentPerson != null)
+              HistoryScreen(
+                store: controller.store,
+                person: currentPerson,
+                types: controller.types,
+                clock: controller.clock,
+                onChanged: () => unawaited(controller.load()),
+              )
+            else
+              null,
+            null,
+            MoreScreen(controller: controller),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _openProfiles() async {
+    final controller = _controller;
+    final navigator = _navigatorKey.currentState;
+    if (controller == null || navigator == null) {
+      return;
+    }
+    await navigator.push<void>(
+      MaterialPageRoute<void>(
+        builder: (context) => ProfilesScreen(controller: controller),
+      ),
     );
   }
 

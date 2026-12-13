@@ -43,3 +43,15 @@ extension type const DeviceId(String value) {
 extension type const ObservationId(String value) {
   static ObservationId fromJson(Object? json) => ObservationId(json! as String);
 }
+
+extension type const TagId(String value) {
+  static TagId fromJson(Object? json) => TagId(json! as String);
+}
+
+extension type const QuestionId(String value) {
+  static QuestionId fromJson(Object? json) => QuestionId(json! as String);
+}
+
+extension type const EventLinkId(String value) {
+  static EventLinkId fromJson(Object? json) => EventLinkId(json! as String);
+}

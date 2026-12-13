@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import '../domain/event.dart';
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
@@ -30,7 +32,25 @@ EventType eventTypeFromRow(Map<String, Object?> row) {
         : EventTypeKind.interval,
     pinned: (row['pinned']! as int) == 1,
     pinnedPosition: row['pinned_position']! as int,
+    isDayMilestone: (row['is_day_milestone']! as int) == 1,
+    stageLabels: <String>[
+      for (final label
+          in jsonDecode(row['stage_labels']! as String) as List<Object?>)
+        label! as String,
+    ],
   );
+}
+
+Map<String, Object?> eventTypeToRow(EventType type) {
+  return <String, Object?>{
+    'id': type.id.value,
+    'name': type.name,
+    'kind': eventTypeKindToRow(type.kind),
+    'pinned': type.pinned ? 1 : 0,
+    'pinned_position': type.pinnedPosition,
+    'is_day_milestone': type.isDayMilestone ? 1 : 0,
+    'stage_labels': jsonEncode(type.stageLabels),
+  };
 }
 
 EventRecord eventFromRow(Map<String, Object?> row) {
@@ -47,6 +67,11 @@ EventRecord eventFromRow(Map<String, Object?> row) {
     parentRevisionId: row['parent_revision_id'] == null
         ? null
         : RevisionId(row['parent_revision_id']! as String),
+    note: row['note']! as String,
+    deletedAtUtc: row['deleted_at_utc'] == null
+        ? null
+        : DateTime.parse(row['deleted_at_utc']! as String).toUtc(),
+    deletionKind: row['deletion_kind'] as String?,
   );
 }
 
@@ -65,6 +90,9 @@ Map<String, Object?> eventToRow(EventRecord event) {
     'modified_at_utc': event.modifiedAtUtc.toUtc().toIso8601String(),
     'revision_id': event.revisionId.value,
     'parent_revision_id': event.parentRevisionId?.value,
+    'note': event.note,
+    'deleted_at_utc': event.deletedAtUtc?.toIso8601String(),
+    'deletion_kind': event.deletionKind,
   };
 }
 

@@ -7,6 +7,8 @@ import '../../app/strings.dart';
 import '../../app/theme.dart';
 import '../../domain/event.dart';
 import '../../domain/event_type.dart';
+import '../../domain/ids.dart';
+import '../../domain/question.dart';
 import '../log/log_controller.dart';
 
 /// The Log destination. A tap becomes an operation, the receipt appears only
@@ -17,6 +19,7 @@ class LogScreen extends StatefulWidget {
     required this.controller,
     this.onEditEvent,
     this.onUndoEvent,
+    this.onManagePeople,
   });
 
   final LogController controller;
@@ -26,11 +29,17 @@ class LogScreen extends StatefulWidget {
   final void Function(EventRecord event)? onEditEvent;
   final void Function(EventRecord event)? onUndoEvent;
 
+  /// Opens local people management. The header switcher changes only the
+  /// device-local selection; this action opens the management screen.
+  final VoidCallback? onManagePeople;
+
   @override
   State<LogScreen> createState() => _LogScreenState();
 }
 
 class _LogScreenState extends State<LogScreen> {
+  QuestionPrompt? _shownPrompt;
+
   @override
   void initState() {
     super.initState();
@@ -55,10 +64,22 @@ class _LogScreenState extends State<LogScreen> {
           }
           return const Center(child: CircularProgressIndicator());
         }
+        final prompt = controller.pendingPrompt;
+        if (prompt != null && !identical(prompt, _shownPrompt)) {
+          _shownPrompt = prompt;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              unawaited(_openPrompt(prompt));
+            }
+          });
+        }
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            _PersonHeader(name: person.displayName),
+            _PersonHeader(
+              controller: controller,
+              onManagePeople: widget.onManagePeople,
+            ),
             if (controller.receipt != null)
               _Receipt(
                 controller: controller,
@@ -83,15 +104,39 @@ class _LogScreenState extends State<LogScreen> {
       },
     );
   }
+
+  Future<void> _openPrompt(QuestionPrompt prompt) async {
+    final answers = await showDialog<Map<QuestionId, String?>>(
+      context: context,
+      barrierDismissible: true,
+      builder: (context) => _QuestionPromptDialog(prompt: prompt),
+    );
+    if (!mounted) {
+      return;
+    }
+    final controller = widget.controller;
+    if (answers != null) {
+      await controller.submitPrompt(answers);
+    } else {
+      controller.skipPrompt();
+    }
+    _shownPrompt = null;
+  }
 }
-
 class _PersonHeader extends StatelessWidget {
-  const _PersonHeader({required this.name});
+  const _PersonHeader({required this.controller, this.onManagePeople});
 
-  final String name;
+  static const String _managePeople = 'manage-people';
+
+  final LogController controller;
+  final VoidCallback? onManagePeople;
 
   @override
   Widget build(BuildContext context) {
+    final person = controller.person;
+    if (person == null) {
+      return const SizedBox.shrink();
+    }
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
       child: Row(
@@ -101,12 +146,52 @@ class _PersonHeader extends StatelessWidget {
             color: Theme.of(context).colorScheme.primary,
           ),
           const SizedBox(width: 8),
-          Text(
-            name,
-            key: const Key('log-person'),
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-              color: CircalogColors.ink,
-              fontWeight: FontWeight.w600,
+          PopupMenuButton<Object>(
+            key: const Key('person-switcher'),
+            tooltip: CircalogStrings.switchPerson,
+            onSelected: (value) {
+              if (value == _managePeople) {
+                onManagePeople?.call();
+              } else {
+                controller.switchPerson(value as PersonId);
+              }
+            },
+            itemBuilder: (context) => <PopupMenuEntry<Object>>[
+              for (final candidate in controller.people)
+                PopupMenuItem<Object>(
+                  key: Key('switch-${candidate.id.value}'),
+                  value: candidate.id,
+                  child: Row(
+                    children: <Widget>[
+                      if (candidate.id == person.id) ...<Widget>[
+                        const Icon(Icons.check, size: 18),
+                        const SizedBox(width: 8),
+                      ],
+                      Text(candidate.displayName),
+                    ],
+                  ),
+                ),
+              const PopupMenuDivider(),
+              if (onManagePeople != null)
+                const PopupMenuItem<Object>(
+                  key: Key('manage-people'),
+                  value: _managePeople,
+                  child: Text(CircalogStrings.managePeople),
+                ),
+            ],
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  person.displayName,
+                  key: const Key('log-person'),
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    color: CircalogColors.ink,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const Icon(Icons.arrow_drop_down),
+              ],
             ),
           ),
         ],
@@ -134,8 +219,10 @@ class _Receipt extends StatelessWidget {
       Saved() => receipt.text,
       Failed() => receipt.text,
       RetryPending() => receipt.text,
+      Undone() => receipt.text,
     };
     final busy = receipt is Saving || receipt is RetryPending;
+    final undoDifference = controller.pendingUndoDifference;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
       child: Card(
@@ -171,6 +258,29 @@ class _Receipt extends StatelessWidget {
                   ),
                 ],
               ),
+              if (undoDifference != null) ...<Widget>[
+                const SizedBox(height: 8),
+                Text(
+                  '${CircalogStrings.undoChangedTitle}: $undoDifference',
+                  key: const Key('undo-difference'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: <Widget>[
+                    TextButton(
+                      key: const Key('undo-cancel'),
+                      onPressed: controller.cancelUndo,
+                      child: const Text(CircalogStrings.cancel),
+                    ),
+                    FilledButton(
+                      key: const Key('undo-confirm'),
+                      onPressed: controller.confirmUndo,
+                      child: const Text(CircalogStrings.undoAnyway),
+                    ),
+                  ],
+                ),
+              ],
               if (receipt is Saved)
                 Row(
                   mainAxisAlignment: MainAxisAlignment.end,
@@ -180,11 +290,16 @@ class _Receipt extends StatelessWidget {
                         onPressed: () => onEditEvent!(receipt.event),
                         child: const Text(CircalogStrings.edit),
                       ),
-                    if (onUndoEvent != null)
-                      TextButton(
-                        onPressed: () => onUndoEvent!(receipt.event),
-                        child: const Text(CircalogStrings.undo),
-                      ),
+                    TextButton(
+                      onPressed: () {
+                        if (onUndoEvent != null) {
+                          onUndoEvent!(receipt.event);
+                        } else {
+                          controller.undoLastStep();
+                        }
+                      },
+                      child: const Text(CircalogStrings.undo),
+                    ),
                   ],
                 ),
               if (receipt is Failed)
@@ -298,5 +413,106 @@ class _LoadFailure extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+class _QuestionPromptDialog extends StatefulWidget {
+  const _QuestionPromptDialog({required this.prompt});
+
+  final QuestionPrompt prompt;
+
+  @override
+  State<_QuestionPromptDialog> createState() => _QuestionPromptDialogState();
+}
+
+class _QuestionPromptDialogState extends State<_QuestionPromptDialog> {
+  final Map<QuestionId, String?> _answers = <QuestionId, String?>{};
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      key: const Key('question-prompt'),
+      title: Text(widget.prompt.title),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(widget.prompt.subtitle),
+            for (final question in widget.prompt.questions) ...<Widget>[
+              const SizedBox(height: 16),
+              Text(
+                question.required
+                    ? '${question.prompt} · ${CircalogStrings.required}'
+                    : question.prompt,
+              ),
+              const SizedBox(height: 8),
+              _answerField(question),
+            ],
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          key: const Key('prompt-skip'),
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text(CircalogStrings.skip),
+        ),
+        FilledButton(
+          key: const Key('prompt-save'),
+          onPressed: () {
+            Navigator.of(
+              context,
+            ).pop(<QuestionId, String?>{..._answers});
+          },
+          child: const Text(CircalogStrings.save),
+        ),
+      ],
+    );
+  }
+
+  Widget _answerField(Question question) {
+    final answer = _answers[question.id];
+    return switch (question.kind) {
+      QuestionKind.rating => Wrap(
+        spacing: 8,
+        children: <Widget>[
+          for (var rating = 1; rating <= 5; rating++)
+            ChoiceChip(
+              key: Key('prompt-${question.id.value}-$rating'),
+              label: Text('$rating'),
+              selected: answer == '$rating',
+              onSelected: (selected) {
+                setState(() {
+                  _answers[question.id] = selected ? '$rating' : null;
+                });
+              },
+            ),
+        ],
+      ),
+      QuestionKind.yesNo => SegmentedButton<String>(
+        key: Key('prompt-${question.id.value}'),
+        segments: const <ButtonSegment<String>>[
+          ButtonSegment<String>(value: 'yes', label: Text('Yes')),
+          ButtonSegment<String>(value: 'no', label: Text('No')),
+        ],
+        selected: <String>{?answer},
+        emptySelectionAllowed: true,
+        onSelectionChanged: (selection) {
+          setState(() {
+            _answers[question.id] = selection.isEmpty
+                ? null
+                : selection.first;
+          });
+        },
+      ),
+      QuestionKind.text => TextField(
+        key: Key('prompt-${question.id.value}'),
+        decoration: const InputDecoration(border: OutlineInputBorder()),
+        onChanged: (value) {
+          _answers[question.id] = value;
+        },
+      ),
+    };
   }
 }

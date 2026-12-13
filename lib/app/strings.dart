@@ -17,6 +17,53 @@ abstract final class CircalogStrings {
   static const String emptyGraphs = 'No entries yet.';
   static const String moreLocalOnly = 'Local diary · No account required.';
 
+  static const String peopleTitle = 'People';
+  static const String switchPerson = 'Switch person';
+  static const String managePeople = 'Manage people…';
+  static const String addPerson = 'Add person';
+  static const String renamePerson = 'Rename person';
+  static const String personName = 'Name';
+  static const String create = 'Create';
+  static const String selected = 'Selected on this device';
+  static const String personNotSaved =
+      'The person was not saved. Try again.';
+  static const String profilesExplanation =
+      'Each person keeps their own entries. Switching is not a security lock: '
+      'anyone using this device can open another diary. Definitions such as '
+      'event types are shared; entries are never copied by switching.';
+
+  static const String typesTitle = 'Event types';
+  static const String typesSubtitle =
+      'Pins, order, usage window, day milestones and stage labels.';
+  static const String addType = 'Add type';
+  static const String editType = 'Edit type';
+  static const String typeNotSaved = 'The type was not saved. Try again.';
+  static const String usageWindow = 'Usage window';
+  static const String usageWindowDays = 'Days';
+  static const String usageWindowHelp =
+      'Recent entries rank unpinned types; pinned types never move.';
+  static const String interval = 'Interval';
+  static const String instant = 'Instant';
+  static const String dayMilestone = 'Day milestone';
+  static const String pin = 'Pinned';
+  static const String unpin = 'Unpin';
+  static const String moveUp = 'Move up';
+  static const String moveDown = 'Move down';
+  static const String name = 'Name';
+  static const String kind = 'Kind';
+  static const String stageLabels = 'Stage labels';
+  static const String stageLabelsHelp =
+      'Comma-separated labels such as In bed, Sleep start, Woke up, Out of bed.';
+  static const String nameRequired = 'Enter a name.';
+
+  static String typeExplanation(int days) {
+    return 'Pinned types keep their configured order. Unpinned types use '
+        'entries from the last $days days, then their name. Stage labels '
+        'describe optional stages; changing a definition never rewrites '
+        'stored stage rows.';
+  }
+
+
   static const String saving = 'Saving…';
   static const String retrying = 'Retrying…';
   static const String retry = 'Retry';
@@ -25,6 +72,7 @@ abstract final class CircalogStrings {
   static const String oneTap = 'One tap';
 
   static const String editEntry = 'Edit entry';
+  static String personLabel(String name) => 'Person: $name';
   static const String save = 'Save';
   static const String cancel = 'Cancel';
   static const String start = 'Start';
@@ -38,6 +86,75 @@ abstract final class CircalogStrings {
       'This entry changed. Reopen it and try again.';
   static const String changeNotSaved = 'The change was not saved. Try again.';
   static const String loading = 'Loading…';
+  static const String detailsUnavailable = 'Details could not be loaded.';
+  static const String tagNotSaved = 'The tag was not saved.';
+  static const String tags = 'Tags';
+  static const String searchTags = 'Search tags';
+  static const String addTag = 'Add tag';
+  static const String note = 'Note';
+  static const String links = 'Links';
+  static const String addLink = 'Add link';
+  static const String linkLabel = 'Label';
+  static const String linkUrl = 'URL';
+  static const String removeLink = 'Remove link';
+  static const String questions = 'Questions';
+  static const String required = 'Required';
+  static const String incompleteWarning =
+      'The entry is saved first. Missing required answers keep it Incomplete.';
+  static const String incomplete = 'Incomplete';
+  static const String answerQuestions = 'Answer questions';
+  static const String skip = 'Skip';
+  static const String questionsTitle = 'Questions';
+  static const String questionsSubtitle =
+      'Ordered rating, Yes or No, or text prompts, asked when you choose.';
+  static const String addQuestion = 'Add question';
+  static const String editQuestion = 'Edit question';
+  static const String prompt = 'Prompt';
+  static const String questionKind = 'Answer kind';
+  static const String askTiming = 'Ask';
+  static const String rating = 'Rating';
+  static const String yesNo = 'Yes or No';
+  static const String text = 'Text';
+  static const String onEdit = 'On edit';
+  static const String afterStart = 'After start';
+  static const String afterEnd = 'After end';
+  static const String nextStart = 'At the next start';
+  static const String delete = 'Delete';
+  static const String questionNotSaved =
+      'The question was not saved. Try again.';
+  static const String questionDeleteConfirm =
+      'Delete this question? Answers already stored remain with their entries.';
+
+  static String previousEntryQuestions(String typeName) =>
+      'About the previous $typeName entry';
+  static String promptEntryLine(String typeName, String date, String time) =>
+      '$typeName · $date $time';
+
+  static String tagsLine(String tags) => 'Tags: $tags';
+
+  static const String nothingToUndo = 'Nothing to undo.';
+  static const String undoAnyway = 'Undo anyway';
+  static const String undoChangedTitle = 'This entry changed';
+  static String undoEnded(String typeName) =>
+      'Undo · $typeName end removed; entry is open again';
+  static String undoStarted(String typeName) =>
+      'Undo · $typeName start retracted';
+  static const String showDeleted = 'Show deleted';
+  static const String deleted = 'Deleted';
+  static const String restore = 'Restore';
+  static const String deleteEntry = 'Delete entry';
+  static const String deleteEntryConfirm =
+      'Delete this entry? It is kept as a recoverable row and can be restored '
+      'from Show deleted.';
+  static const String entryDeleted = 'Entry deleted · recoverable';
+  static const String entryRestored = 'Entry restored';
+  static const String undoWindow = 'Undo window';
+  static const String undoWindowHelp =
+      'The grace period for Undo last step on a start or an end.';
+
+  static String undoExpired(int minutes) =>
+      'The $minutes min Undo window has passed.';
+  static String undoWindowValue(int minutes) => '$minutes min';
 
   static const String localStoreUnavailable =
       'The local diary could not be opened.';

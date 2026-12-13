@@ -1,13 +1,16 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/format.dart';
 import '../../app/strings.dart';
 import '../../app/theme.dart';
+import '../../domain/question.dart';
 import 'editor_controller.dart';
 
-/// A shared editor for a corrected start. The end is shown read-only in M1 and
-/// Save never writes it. Save and Cancel stay in the bottom bar above the
-/// keyboard.
+/// The shared editor. The start is editable with a fixed end; tags, note,
+/// links and ordered answers are saved after the entry itself. Save and Cancel
+/// stay in the bottom bar above the keyboard.
 class EventEditor extends StatefulWidget {
   const EventEditor({super.key, required this.controller});
 
@@ -19,6 +22,8 @@ class EventEditor extends StatefulWidget {
 
 class _EventEditorState extends State<EventEditor> {
   late final TextEditingController _startField;
+  late final TextEditingController _tagSearch;
+  String _tagQuery = '';
 
   @override
   void initState() {
@@ -26,11 +31,14 @@ class _EventEditorState extends State<EventEditor> {
     _startField = TextEditingController(
       text: dateTimeLabel(widget.controller.start),
     );
+    _tagSearch = TextEditingController();
+    unawaited(widget.controller.loadDetails());
   }
 
   @override
   void dispose() {
     _startField.dispose();
+    _tagSearch.dispose();
     super.dispose();
   }
 
@@ -46,6 +54,12 @@ class _EventEditorState extends State<EventEditor> {
           body: ListView(
             padding: const EdgeInsets.all(16),
             children: <Widget>[
+              Text(
+                CircalogStrings.personLabel(controller.person.displayName),
+                key: const Key('editor-person'),
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              const SizedBox(height: 12),
               TextField(
                 key: const Key('editor-start'),
                 controller: _startField,
@@ -105,6 +119,57 @@ class _EventEditorState extends State<EventEditor> {
                   ),
                 ),
               ],
+              if (controller.detailsLoading) ...<Widget>[
+                const SizedBox(height: 16),
+                const LinearProgressIndicator(),
+              ] else ...<Widget>[
+                const SizedBox(height: 24),
+                TextFormField(
+                  key: const Key('editor-note'),
+                  initialValue: controller.note,
+                  minLines: 2,
+                  maxLines: 4,
+                  decoration: const InputDecoration(
+                    labelText: CircalogStrings.note,
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: controller.setNote,
+                ),
+                const SizedBox(height: 24),
+                _tagsSection(context, controller),
+                const SizedBox(height: 24),
+                _linksSection(context, controller),
+                if (controller.questions.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 24),
+                  Text(
+                    CircalogStrings.questions,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  for (final question in controller.questions)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: _questionField(context, controller, question),
+                    ),
+                  if (controller.hasMissingRequired) ...<Widget>[
+                    const SizedBox(height: 12),
+                    Card(
+                      key: const Key('editor-incomplete'),
+                      elevation: 0,
+                      color: Theme.of(
+                        context,
+                      ).colorScheme.secondaryContainer,
+                      child: const Padding(
+                        padding: EdgeInsets.all(12),
+                        child: Text(CircalogStrings.incompleteWarning),
+                      ),
+                    ),
+                  ],
+                ],
+                if (controller.detailsError != null) ...<Widget>[
+                  const SizedBox(height: 12),
+                  Text(controller.detailsError!),
+                ],
+              ],
             ],
           ),
           bottomNavigationBar: SafeArea(
@@ -134,6 +199,195 @@ class _EventEditorState extends State<EventEditor> {
         );
       },
     );
+  }
+
+  Widget _tagsSection(BuildContext context, EditorController controller) {
+    final selected = controller.selectedTags;
+    final query = _tagQuery.trim().toLowerCase();
+    final suggestions = <String>[];
+    for (final tag in controller.allTags) {
+      if (controller.selectedTagIds.contains(tag.id)) {
+        continue;
+      }
+      if (query.isNotEmpty && !tag.name.toLowerCase().contains(query)) {
+        continue;
+      }
+      suggestions.add(tag.name);
+      if (suggestions.length >= 8) {
+        break;
+      }
+    }
+    final canAdd = query.isNotEmpty &&
+        !controller.allTags.any((tag) => tag.name.toLowerCase() == query);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          CircalogStrings.tags,
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        const SizedBox(height: 8),
+        if (selected.isNotEmpty)
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final tag in selected)
+                InputChip(
+                  key: Key('editor-tag-${tag.id.value}'),
+                  label: Text(tag.name),
+                  onDeleted: () => controller.toggleTag(tag.id),
+                ),
+            ],
+          ),
+        TextField(
+          key: const Key('editor-tag-search'),
+          controller: _tagSearch,
+          decoration: const InputDecoration(
+            labelText: CircalogStrings.searchTags,
+            prefixIcon: Icon(Icons.search),
+          ),
+          onChanged: (value) {
+            setState(() {
+              _tagQuery = value;
+            });
+          },
+        ),
+        if (suggestions.isNotEmpty || canAdd)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                if (canAdd)
+                  ActionChip(
+                    key: const Key('editor-add-tag'),
+                    avatar: const Icon(Icons.add, size: 16),
+                    label: Text('${CircalogStrings.addTag}: $_tagQuery'),
+                    onPressed: () => controller.addTag(_tagQuery),
+                  ),
+                for (final name in suggestions)
+                  ActionChip(
+                    label: Text(name),
+                    onPressed: () {
+                      final tag = controller.allTags.firstWhere(
+                        (candidate) => candidate.name == name,
+                      );
+                      controller.toggleTag(tag.id);
+                    },
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _linksSection(BuildContext context, EditorController controller) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          CircalogStrings.links,
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        for (var index = 0; index < controller.links.length; index++)
+          ListTile(
+            key: Key('editor-link-$index'),
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.link),
+            title: Text(controller.links[index].label),
+            subtitle: Text(controller.links[index].url),
+            trailing: IconButton(
+              tooltip: CircalogStrings.removeLink,
+              onPressed: () => controller.removeLink(index),
+              icon: const Icon(Icons.close),
+            ),
+          ),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton.icon(
+            key: const Key('editor-add-link'),
+            onPressed: () => _addLink(context, controller),
+            icon: const Icon(Icons.add_link),
+            label: const Text(CircalogStrings.addLink),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _questionField(
+    BuildContext context,
+    EditorController controller,
+    Question question,
+  ) {
+    final answer = controller.answers[question.id];
+    final label = question.required
+        ? '${question.prompt} · ${CircalogStrings.required}'
+        : question.prompt;
+    final field = switch (question.kind) {
+      QuestionKind.rating => Wrap(
+        spacing: 8,
+        children: <Widget>[
+          for (var rating = 1; rating <= 5; rating++)
+            ChoiceChip(
+              key: Key('answer-${question.id.value}-$rating'),
+              label: Text('$rating'),
+              selected: answer == '$rating',
+              onSelected: (selected) {
+                controller.setAnswer(
+                  question.id,
+                  selected ? '$rating' : null,
+                );
+              },
+            ),
+        ],
+      ),
+      QuestionKind.yesNo => SegmentedButton<String>(
+        key: Key('answer-${question.id.value}'),
+        segments: const <ButtonSegment<String>>[
+          ButtonSegment<String>(value: 'yes', label: Text('Yes')),
+          ButtonSegment<String>(value: 'no', label: Text('No')),
+        ],
+        selected: <String>{?answer},
+        emptySelectionAllowed: true,
+        onSelectionChanged: (selection) {
+          controller.setAnswer(
+            question.id,
+            selection.isEmpty ? null : selection.first,
+          );
+        },
+      ),
+      QuestionKind.text => TextFormField(
+        key: Key('answer-${question.id.value}'),
+        initialValue: answer ?? '',
+        decoration: const InputDecoration(border: OutlineInputBorder()),
+        onChanged: (value) => controller.setAnswer(question.id, value),
+      ),
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(label, style: Theme.of(context).textTheme.bodyLarge),
+        const SizedBox(height: 8),
+        field,
+      ],
+    );
+  }
+
+  Future<void> _addLink(
+    BuildContext context,
+    EditorController controller,
+  ) async {
+    final draft = await showDialog<EventLinkDraft>(
+      context: context,
+      builder: (context) => const _LinkDialog(),
+    );
+    if (draft != null) {
+      controller.addLink(draft);
+    }
   }
 
   Future<void> _save() async {
@@ -166,5 +420,72 @@ class _EventEditorState extends State<EventEditor> {
       return null;
     }
     return parsed;
+  }
+}
+
+class _LinkDialog extends StatefulWidget {
+  const _LinkDialog();
+
+  @override
+  State<_LinkDialog> createState() => _LinkDialogState();
+}
+
+class _LinkDialogState extends State<_LinkDialog> {
+  final TextEditingController _label = TextEditingController();
+  final TextEditingController _url = TextEditingController();
+
+  @override
+  void dispose() {
+    _label.dispose();
+    _url.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text(CircalogStrings.addLink),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          TextField(
+            key: const Key('link-label'),
+            controller: _label,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: CircalogStrings.linkLabel,
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('link-url'),
+            controller: _url,
+            decoration: const InputDecoration(
+              labelText: CircalogStrings.linkUrl,
+            ),
+          ),
+        ],
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text(CircalogStrings.cancel),
+        ),
+        FilledButton(
+          key: const Key('link-save'),
+          onPressed: () {
+            final label = _label.text.trim();
+            final url = _url.text.trim();
+            if (label.isEmpty || url.isEmpty) {
+              return;
+            }
+            Navigator.of(context).pop(
+              EventLinkDraft(label: label, url: url),
+            );
+          },
+          child: const Text(CircalogStrings.save),
+        ),
+      ],
+    );
   }
 }

@@ -1,6 +1,6 @@
 # Decision 0003: M1 vertical-slice evidence
 
-**Status:** Windows slice verified; Android blocked by unaccepted SDK licenses; milestone merge pending independent review.
+**Status:** Windows slice verified; Android blocked by unaccepted SDK licenses; milestone merge pending independent review. M2 evidence continues in decision 0004.
 
 ## Candidate and environment
 
@@ -70,3 +70,10 @@ Database integrity in the end process: `PRAGMA integrity_check` returned `ok` an
 ## Stop point
 
 This record stops at the validated milestone branch. No merge, push, tag, deploy or Android license acceptance was performed. Independent review and the classic two-parent merge remain with the lead.
+
+## M2 follow-up
+
+- M2 profiles, type customization, entry details and Undo/Delete build on this slice.
+- Decision 0004 records the M2 candidates, commands, journeys, migration proof and the Android blocker.
+- M1 data is not rewritten: schema versions 2, 3 and 4 add columns and tables only, and the M2 migration test opens a version 1 database containing a person, type, event, revision and setting.
+

@@ -1,6 +1,7 @@
 import 'event.dart';
 import 'ids.dart';
 import 'instant.dart';
+import 'question.dart';
 
 /// One idempotent write, bound to a person, the original instant and a unique
 /// operation ID. Replaying the same operation must never duplicate a record.
@@ -64,6 +65,131 @@ final class CorrectStart extends DiaryOperation {
 
   final EventId eventId;
   final Instant start;
+  final RevisionId expectedRevision;
+}
+
+/// Stores note text on one event and creates a new revision.
+final class SetEventNote extends DiaryOperation {
+  SetEventNote({
+    required super.operationId,
+    required super.personId,
+    required super.requestedAt,
+    required this.eventId,
+    required this.note,
+    required this.expectedRevision,
+  });
+
+  final EventId eventId;
+  final String note;
+  final RevisionId expectedRevision;
+}
+
+/// Replaces the shared tag links on one event. Tag definitions are shared by
+/// all people; the links belong only to this event.
+final class SetEventTags extends DiaryOperation {
+  SetEventTags({
+    required super.operationId,
+    required super.personId,
+    required super.requestedAt,
+    required this.eventId,
+    required this.tagNames,
+    required this.expectedRevision,
+  });
+
+  final EventId eventId;
+  final List<String> tagNames;
+  final RevisionId expectedRevision;
+}
+
+/// Replaces the labelled links on one event. No URL is opened by the store.
+final class SetEventLinks extends DiaryOperation {
+  SetEventLinks({
+    required super.operationId,
+    required super.personId,
+    required super.requestedAt,
+    required this.eventId,
+    required this.links,
+    required this.expectedRevision,
+  });
+
+  final EventId eventId;
+  final List<EventLinkDraft> links;
+  final RevisionId expectedRevision;
+}
+
+/// Upserts or clears one answer. A null or blank value removes the answer; the
+/// event itself is already saved, so a missing required answer never blocks
+/// the diary entry.
+final class AnswerQuestion extends DiaryOperation {
+  AnswerQuestion({
+    required super.operationId,
+    required super.personId,
+    required super.requestedAt,
+    required this.eventId,
+    required this.questionId,
+    required this.value,
+  });
+
+  final EventId eventId;
+  final QuestionId questionId;
+  final String? value;
+}
+
+/// Reopens an interval ended by the last step. The end is cleared only here;
+/// a normal correction never moves it.
+final class UndoEnd extends DiaryOperation {
+  UndoEnd({
+    required super.operationId,
+    required super.personId,
+    required super.requestedAt,
+    required this.eventId,
+    required this.expectedRevision,
+  });
+
+  final EventId eventId;
+  final RevisionId expectedRevision;
+}
+
+/// Retracts a start by writing a tombstone revision. The row, its revision
+/// chain and its details remain recoverable.
+final class UndoStart extends DiaryOperation {
+  UndoStart({
+    required super.operationId,
+    required super.personId,
+    required super.requestedAt,
+    required this.eventId,
+    required this.expectedRevision,
+  });
+
+  final EventId eventId;
+  final RevisionId expectedRevision;
+}
+
+/// Marks an entry deleted without removing the row, so it can be restored.
+final class DeleteEvent extends DiaryOperation {
+  DeleteEvent({
+    required super.operationId,
+    required super.personId,
+    required super.requestedAt,
+    required this.eventId,
+    required this.expectedRevision,
+  });
+
+  final EventId eventId;
+  final RevisionId expectedRevision;
+}
+
+/// Clears a deletion marker by writing a new revision.
+final class RestoreEvent extends DiaryOperation {
+  RestoreEvent({
+    required super.operationId,
+    required super.personId,
+    required super.requestedAt,
+    required this.eventId,
+    required this.expectedRevision,
+  });
+
+  final EventId eventId;
   final RevisionId expectedRevision;
 }
 

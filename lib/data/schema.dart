@@ -3,9 +3,10 @@ import 'package:sqlite3/sqlite3.dart';
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
 
-/// Schema version 1. Migrations are applied in order; the adapter owns them
-/// because the plan uses direct SQL rather than a generator.
-const int currentSchemaVersion = 1;
+/// Schema version 4 adds deletion tombstones so Undo Start and Delete keep a
+/// recoverable row. Every migration is additive: existing persons, definitions,
+/// events, revisions and settings are preserved exactly.
+const int currentSchemaVersion = 4;
 
 /// Seed definitions. Markers live in schema_meta so a one-time seed is never
 /// repeated and deleted or renamed definitions are not resurrected.
@@ -30,25 +31,48 @@ const List<EventType> defaultEventTypes = <EventType>[
   ),
 ];
 
-void migrateToLatest(Database database) {
-  final version = _readUserVersion(database);
-  if (version == 0) {
+/// Applies every migration up to [targetVersion], which defaults to the
+/// latest. Tests use a lower target to build a real older database and then
+/// prove the same production migration path preserves its data.
+void migrateToLatest(Database database, {int? targetVersion}) {
+  final target = targetVersion ?? currentSchemaVersion;
+  if (target < 1 || target > currentSchemaVersion) {
+    throw ArgumentError.value(target, 'targetVersion', 'Unsupported schema');
+  }
+  var version = _readUserVersion(database);
+  if (version > currentSchemaVersion) {
+    throw StateError(
+      'Unsupported database schema version $version; '
+      'this build understands version $currentSchemaVersion.',
+    );
+  }
+  while (version < target) {
+    final next = version + 1;
     database.execute('BEGIN IMMEDIATE');
     try {
-      _createVersion1(database);
-      database.execute('PRAGMA user_version = $currentSchemaVersion');
+      switch (next) {
+        case 1:
+          _createVersion1(database);
+          break;
+        case 2:
+          _migrateTo2(database);
+          break;
+        case 3:
+          _migrateTo3(database);
+          break;
+        case 4:
+          _migrateTo4(database);
+          break;
+        default:
+          throw StateError('No migration is defined to version $next.');
+      }
+      database.execute('PRAGMA user_version = $next');
       database.execute('COMMIT');
     } catch (_) {
       database.execute('ROLLBACK');
       rethrow;
     }
-    return;
-  }
-  if (version != currentSchemaVersion) {
-    throw StateError(
-      'Unsupported database schema version $version; '
-      'this build understands version $currentSchemaVersion.',
-    );
+    version = next;
   }
 }
 
@@ -144,3 +168,102 @@ void _createVersion1(Database database) {
   );
   database.execute('CREATE INDEX change_log_event ON change_log(event_id)');
 }
+
+void _migrateTo2(Database database) {
+  database.execute(
+    'ALTER TABLE event_types ADD COLUMN '
+    'is_day_milestone INTEGER NOT NULL DEFAULT 0',
+  );
+  database.execute(
+    "ALTER TABLE event_types ADD COLUMN "
+    "stage_labels TEXT NOT NULL DEFAULT '[]'",
+  );
+  database.execute('''
+    CREATE TABLE event_stages (
+      id TEXT PRIMARY KEY,
+      event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+      stage_kind TEXT NOT NULL
+        CHECK (stage_kind IN ('inBed', 'sleepStart', 'wake', 'outOfBed')),
+      at_utc TEXT NOT NULL,
+      at_offset_minutes INTEGER NOT NULL,
+      at_zone TEXT,
+      source TEXT NOT NULL,
+      created_at_utc TEXT NOT NULL
+    ) STRICT
+  ''');
+  database.execute(
+    'CREATE INDEX event_stages_event ON event_stages(event_id)',
+  );
+}
+
+void _migrateTo3(Database database) {
+  database.execute(
+    "ALTER TABLE events ADD COLUMN note TEXT NOT NULL DEFAULT ''",
+  );
+  database.execute('''
+    CREATE TABLE tags (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      name_key TEXT NOT NULL UNIQUE,
+      created_at_utc TEXT NOT NULL
+    ) STRICT
+  ''');
+  database.execute('''
+    CREATE TABLE event_tag_links (
+      event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+      tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE RESTRICT,
+      created_at_utc TEXT NOT NULL,
+      PRIMARY KEY (event_id, tag_id)
+    ) STRICT
+  ''');
+  database.execute('''
+    CREATE TABLE event_links (
+      id TEXT PRIMARY KEY,
+      event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+      label TEXT NOT NULL,
+      url TEXT NOT NULL,
+      position INTEGER NOT NULL,
+      created_at_utc TEXT NOT NULL
+    ) STRICT
+  ''');
+  database.execute('''
+    CREATE TABLE questions (
+      id TEXT PRIMARY KEY,
+      prompt TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('rating', 'yesNo', 'text')),
+      ask_timing TEXT NOT NULL
+        CHECK (ask_timing IN ('onEdit', 'afterStart', 'afterEnd', 'nextStart')),
+      required INTEGER NOT NULL CHECK (required IN (0, 1)),
+      position INTEGER NOT NULL,
+      created_at_utc TEXT NOT NULL
+    ) STRICT
+  ''');
+  database.execute('''
+    CREATE TABLE question_answers (
+      id TEXT PRIMARY KEY,
+      question_id TEXT NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+      event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+      value TEXT NOT NULL,
+      created_at_utc TEXT NOT NULL,
+      modified_at_utc TEXT NOT NULL,
+      UNIQUE (question_id, event_id)
+    ) STRICT
+  ''');
+  database.execute(
+    'CREATE INDEX event_tag_links_tag ON event_tag_links(tag_id)',
+  );
+  database.execute('CREATE INDEX event_links_event ON event_links(event_id)');
+  database.execute(
+    'CREATE INDEX question_answers_event ON question_answers(event_id)',
+  );
+}
+
+void _migrateTo4(Database database) {
+  database.execute('ALTER TABLE events ADD COLUMN deleted_at_utc TEXT');
+  database.execute('ALTER TABLE events ADD COLUMN deletion_kind TEXT');
+  database.execute(
+    'CREATE INDEX events_person_deleted ON events(person_id, deleted_at_utc)',
+  );
+}
+
+

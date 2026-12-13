@@ -1,16 +1,12 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:circalog/data/local_store.dart';
-import 'package:circalog/data/settings_store.dart';
 import 'package:circalog/data/sqlite_store.dart';
-import 'package:circalog/domain/event.dart';
-import 'package:circalog/domain/event_type.dart';
 import 'package:circalog/domain/ids.dart';
 import 'package:circalog/domain/operation.dart';
-import 'package:circalog/domain/person.dart';
 import 'package:circalog/features/log/log_controller.dart';
 
 import '../../support/fixtures.dart';
+import '../../support/delegating_store.dart';
 import '../../support/temp_database.dart';
 
 void main() {
@@ -109,10 +105,10 @@ void main() {
   });
 }
 
-class _FailAfterApplyStore implements LocalStore {
-  _FailAfterApplyStore(this.delegate);
 
-  final LocalStore delegate;
+class _FailAfterApplyStore extends DelegatingLocalStore {
+  _FailAfterApplyStore(super.delegate);
+
   bool _failed = false;
 
   @override
@@ -124,58 +120,11 @@ class _FailAfterApplyStore implements LocalStore {
     }
     return result;
   }
-
-  @override
-  Future<void> close() => delegate.close();
-
-  @override
-  Future<int> countEvents(PersonId personId) => delegate.countEvents(personId);
-
-  @override
-  Future<int> countPersons() => delegate.countPersons();
-
-  @override
-  Future<Person> ensureDefaultPerson() => delegate.ensureDefaultPerson();
-
-  @override
-  Future<List<EventType>> ensureDefaultTypes() => delegate.ensureDefaultTypes();
-
-  @override
-  String get engineVersion => delegate.engineVersion;
-
-  @override
-  Future<EventRecord?> eventById(EventId eventId) => delegate.eventById(eventId);
-
-  @override
-  Future<EventType?> eventTypeById(EventTypeId typeId) =>
-      delegate.eventTypeById(typeId);
-
-  @override
-  Future<List<EventRecord>> eventsInRange(
-    PersonId personId,
-    DateTime fromUtc,
-    DateTime toUtc,
-  ) => delegate.eventsInRange(personId, fromUtc, toUtc);
-
-  @override
-  Future<List<EventRecord>> history(PersonId personId) =>
-      delegate.history(personId);
-
-  @override
-  Future<Person?> personById(PersonId personId) =>
-      delegate.personById(personId);
-
-  @override
-  SettingsStore get settings => delegate.settings;
-
-  @override
-  Future<List<EventType>> types() => delegate.types();
 }
 
-class _FailBeforeApplyStore implements LocalStore {
-  _FailBeforeApplyStore(this.delegate);
+class _FailBeforeApplyStore extends DelegatingLocalStore {
+  _FailBeforeApplyStore(super.delegate);
 
-  final LocalStore delegate;
   bool _failed = false;
   DiaryOperation? firstOperation;
 
@@ -188,50 +137,4 @@ class _FailBeforeApplyStore implements LocalStore {
     }
     return delegate.apply(operation);
   }
-
-  @override
-  Future<void> close() => delegate.close();
-
-  @override
-  Future<int> countEvents(PersonId personId) => delegate.countEvents(personId);
-
-  @override
-  Future<int> countPersons() => delegate.countPersons();
-
-  @override
-  Future<Person> ensureDefaultPerson() => delegate.ensureDefaultPerson();
-
-  @override
-  Future<List<EventType>> ensureDefaultTypes() => delegate.ensureDefaultTypes();
-
-  @override
-  String get engineVersion => delegate.engineVersion;
-
-  @override
-  Future<EventRecord?> eventById(EventId eventId) => delegate.eventById(eventId);
-
-  @override
-  Future<EventType?> eventTypeById(EventTypeId typeId) =>
-      delegate.eventTypeById(typeId);
-
-  @override
-  Future<List<EventRecord>> eventsInRange(
-    PersonId personId,
-    DateTime fromUtc,
-    DateTime toUtc,
-  ) => delegate.eventsInRange(personId, fromUtc, toUtc);
-
-  @override
-  Future<List<EventRecord>> history(PersonId personId) =>
-      delegate.history(personId);
-
-  @override
-  Future<Person?> personById(PersonId personId) =>
-      delegate.personById(personId);
-
-  @override
-  SettingsStore get settings => delegate.settings;
-
-  @override
-  Future<List<EventType>> types() => delegate.types();
 }
