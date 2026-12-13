@@ -1,0 +1,183 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../data/local_store.dart';
+import '../data/sqlite_store.dart';
+import '../domain/clock.dart';
+import '../domain/event.dart';
+import '../domain/event_type.dart';
+import '../features/editor/editor_controller.dart';
+import '../features/editor/event_editor.dart';
+import '../features/history/history_screen.dart';
+import '../features/log/log_controller.dart';
+import '../features/log/log_screen.dart';
+import 'navigation_shell.dart';
+import 'strings.dart';
+import 'theme.dart';
+
+/// The application root. It owns the durable store and the Log controller; the
+/// shell only lays out the four destinations.
+class CircalogApp extends StatefulWidget {
+  const CircalogApp({super.key, required this.databasePath});
+
+  /// Absolute path of the durable local SQLite file used by the diary store.
+  final String databasePath;
+
+  @override
+  State<CircalogApp> createState() => _CircalogAppState();
+}
+
+class _CircalogAppState extends State<CircalogApp> {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  LocalStore? _store;
+  LogController? _controller;
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_initialise());
+  }
+
+  Future<void> _initialise() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    final previousStore = _store;
+    _store = null;
+    _controller?.dispose();
+    _controller = null;
+    if (previousStore != null) {
+      await previousStore.close();
+    }
+    try {
+      final store = await SqliteStore.open(widget.databasePath);
+      final controller = LogController(
+        store: store,
+        clock: const SystemClock(),
+      );
+      await controller.load();
+      if (!mounted) {
+        controller.dispose();
+        await store.close();
+        return;
+      }
+      setState(() {
+        _store = store;
+        _controller = controller;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _error = CircalogStrings.localStoreUnavailable;
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    final store = _store;
+    if (store != null) {
+      unawaited(store.close());
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: CircalogStrings.appTitle,
+      navigatorKey: _navigatorKey,
+      theme: circalogTheme(),
+      home: _buildHome(),
+    );
+  }
+
+  Widget _buildHome() {
+    if (_loading) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+    final controller = _controller;
+    if (controller == null) {
+      return Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(_error ?? CircalogStrings.localStoreUnavailable),
+                const SizedBox(height: 12),
+                FilledButton(
+                  onPressed: _initialise,
+                  child: const Text(CircalogStrings.retry),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    final person = controller.person;
+    return NavigationShell(
+      pages: <Widget?>[
+        LogScreen(controller: controller, onEditEvent: _editEvent),
+        if (person != null)
+          HistoryScreen(
+            store: controller.store,
+            person: person,
+            types: controller.types,
+            clock: controller.clock,
+            onChanged: () => unawaited(controller.load()),
+          )
+        else
+          null,
+        null,
+        null,
+      ],
+    );
+  }
+
+  Future<void> _editEvent(EventRecord event) async {
+    final controller = _controller;
+    final person = controller?.person;
+    final navigator = _navigatorKey.currentState;
+    if (controller == null || person == null || navigator == null) {
+      return;
+    }
+    EventType? type;
+    for (final candidate in controller.types) {
+      if (candidate.id == event.typeId) {
+        type = candidate;
+        break;
+      }
+    }
+    if (type == null) {
+      return;
+    }
+    final editor = EditorController(
+      store: controller.store,
+      event: event,
+      type: type,
+      person: person,
+      clock: controller.clock,
+    );
+    final saved = await navigator.push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (context) => EventEditor(controller: editor),
+      ),
+    );
+    editor.dispose();
+    if (saved == true) {
+      await controller.load();
+    }
+  }
+}
