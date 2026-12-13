@@ -83,6 +83,10 @@ class LogController extends ChangeNotifier {
   List<Person> people = const <Person>[];
   List<EventType> types = const <EventType>[];
   List<EventRecord> activeEvents = const <EventRecord>[];
+
+  /// The most recent committed entries for the selected person, newest first.
+  /// The wide Log shows them beside the tiles; narrow Log ignores them.
+  List<EventRecord> recentEvents = const <EventRecord>[];
   LogReceipt? receipt;
   DiaryOperation? pendingOperation;
   EventRecord? lastClosed;
@@ -619,6 +623,7 @@ class LogController extends ChangeNotifier {
       }
     }
     activeEvents = active;
+    recentEvents = records.take(5).toList(growable: false);
     lastClosed = closed ?? lastClosed;
     final interruptions = <EventId, List<Interruption>>{};
     for (final event in active) {

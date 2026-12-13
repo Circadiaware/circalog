@@ -73,6 +73,9 @@ abstract final class CircalogStrings {
   static const String edit = 'Edit';
   static const String undo = 'Undo';
   static const String oneTap = 'One tap';
+  static const String recentEntries = 'Recent entries';
+  static const String selectEntry =
+      'Select an entry to see its details.';
 
   static const String editEntry = 'Edit entry';
   static const String entry = 'Entry';

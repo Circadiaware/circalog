@@ -142,6 +142,10 @@ void main() {
     await tester.tap(find.text('History').first);
     await pumpUntilFound(tester, find.text('Me · Sleep'));
     await tester.tap(find.text('Me · Sleep').first);
+    await tester.pumpAndSettle();
+    if (find.byKey(const Key('editor-start')).evaluate().isEmpty) {
+      await tester.tap(find.byKey(const Key('history-detail-edit')));
+    }
     await pumpUntilFound(tester, find.text('Edit entry'));
 
     await tester.enterText(
@@ -201,7 +205,7 @@ void main() {
     );
     expect(find.textContaining('outside'), findsOneWidget);
     await tester.tap(find.byKey(const Key('editor-save')));
-    await pumpUntilGone(tester, find.text('Edit entry'));
+    await pumpUntilGone(tester, find.byKey(const Key('editor-start')));
     await pumpUntilFound(tester, find.textContaining('02:30'));
 
     // Log: a new night with start interruption, resume, an unknown gap and an

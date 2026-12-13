@@ -136,6 +136,10 @@ void main() {
     await pumpUntilFound(tester, find.text('Me · Coffee'));
     await pumpUntilFound(tester, find.text('Incomplete'));
     await tester.tap(find.byKey(Key('history-${coffee.id.value}')));
+    await tester.pumpAndSettle();
+    if (find.byKey(const Key('editor-start')).evaluate().isEmpty) {
+      await tester.tap(find.byKey(const Key('history-detail-edit')));
+    }
     await pumpUntilFound(tester, find.text('Edit entry'));
     await tester.pump(const Duration(milliseconds: 500));
     for (
@@ -160,7 +164,7 @@ void main() {
     );
     await tester.pump();
     await tester.tap(find.byKey(const Key('editor-save')));
-    await pumpUntilGone(tester, find.text('Edit entry'));
+    await pumpUntilGone(tester, find.byKey(const Key('editor-start')));
     await pumpUntilFound(tester, find.text('Me · Coffee'));
     expect(find.text('Incomplete'), findsNothing);
 

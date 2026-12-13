@@ -23,6 +23,28 @@ void main() {
     expect(theme.colorScheme.onSurface, CircalogColors.paper);
   });
 
+  test('the Night setting is device-local and survives a new controller', () async {
+    final path = await tempDatabasePath();
+    final store = await SqliteStore.open(path);
+    addTearDown(() async {
+      await store.close();
+      await removeDatabaseFiles(path);
+    });
+    final first = NightMode();
+    addTearDown(first.dispose);
+    first.loadFrom(store.settings);
+    expect(first.enabled, isFalse);
+    first.setEnabled(true);
+    expect(first.enabled, isTrue);
+    expect(store.settings.read(NightMode.settingKey), '1');
+
+    final second = NightMode();
+    addTearDown(second.dispose);
+    second.loadFrom(store.settings);
+    expect(second.enabled, isTrue);
+    expect(second.hidesTime, isTrue);
+  });
+
   Future<({LogController controller, NightMode night})> startedNight(
     WidgetTester tester, {
     bool enabled = true,

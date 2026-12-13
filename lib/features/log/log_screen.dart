@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/format.dart';
 import '../../app/night_mode.dart';
+import '../../app/responsive.dart';
 import '../../app/semantics.dart';
 import '../../app/strings.dart';
 import '../../domain/event.dart';
@@ -112,17 +113,25 @@ class _LogScreenState extends State<LogScreen> {
                   onUndoEvent: widget.onUndoEvent,
                 ),
               Expanded(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                  child: RovingFocusGroup(
-                    id: 'tiles',
-                    count: controller.types.length,
-                    itemBuilder: (context, index, node) => _TypeTile(
-                      controller: controller,
-                      type: controller.types[index],
-                      focusNode: node,
-                      hideTime: hideTime,
+                child: ResponsivePanes(
+                  secondaryWidth: 320,
+                  primary: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                    child: RovingFocusGroup(
+                      id: 'tiles',
+                      count: controller.types.length,
+                      itemBuilder: (context, index, node) => _TypeTile(
+                        controller: controller,
+                        type: controller.types[index],
+                        focusNode: node,
+                        hideTime: hideTime,
+                      ),
                     ),
+                  ),
+                  secondary: _RecentEntries(
+                    controller: controller,
+                    hideTime: hideTime,
+                    onEditEvent: widget.onEditEvent,
                   ),
                 ),
               ),
@@ -792,6 +801,96 @@ class _AdditionalActiveTile extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// The wide Log secondary pane. It shows the same committed entries that
+/// History reads, newest first, and each row opens the shared editor. Night
+/// hides the clock reading here too, keeping the person, type and date.
+class _RecentEntries extends StatelessWidget {
+  const _RecentEntries({
+    required this.controller,
+    required this.hideTime,
+    this.onEditEvent,
+  });
+
+  final LogController controller;
+  final bool hideTime;
+  final void Function(EventRecord event)? onEditEvent;
+
+  @override
+  Widget build(BuildContext context) {
+    final person = controller.person;
+    if (person == null) {
+      return const SizedBox.shrink();
+    }
+    final events = controller.recentEvents;
+    return Container(
+      key: const Key('log-recent-entries'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+            child: Text(
+              CircalogStrings.recentEntries,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: events.isEmpty
+                ? const Center(child: Text(CircalogStrings.emptyHistory))
+                : ListView.separated(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    itemCount: events.length,
+                    separatorBuilder: (context, index) =>
+                        const Divider(height: 1),
+                    itemBuilder: (context, index) {
+                      final event = events[index];
+                      final type = _typeFor(event.typeId);
+                      final end = event.end;
+                      String timeLine;
+                      if (end == null) {
+                        timeLine = hideTime
+                            ? dateLabel(event.start)
+                            : '${dateLabel(event.start)} '
+                                  '${clockLabel(event.start)}';
+                      } else {
+                        final duration = end.utc.difference(event.start.utc);
+                        timeLine = hideTime
+                            ? dateLabel(event.start)
+                            : '${dateLabel(event.start)} '
+                                  '${clockLabel(event.start)} · '
+                                  '${durationLabel(duration)}';
+                      }
+                      return ListTile(
+                        key: Key('recent-${event.id.value}'),
+                        title: Text(
+                          '${person.displayName} · '
+                          '${type?.name ?? CircalogStrings.entry}',
+                        ),
+                        subtitle: Text(timeLine),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: onEditEvent == null
+                            ? null
+                            : () => onEditEvent!(event),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  EventType? _typeFor(EventTypeId typeId) {
+    for (final type in controller.types) {
+      if (type.id == typeId) {
+        return type;
+      }
+    }
+    return null;
   }
 }
 

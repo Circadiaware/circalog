@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'responsive.dart';
 import 'strings.dart';
 
 /// Four destinations in a bottom bar on narrow windows and a rail at or above
@@ -18,7 +19,6 @@ class NavigationShell extends StatefulWidget {
 }
 
 class _NavigationShellState extends State<NavigationShell> {
-  static const double _wideBreakpoint = 840;
   static const List<_Destination> _destinations = <_Destination>[
     _Destination(
       label: CircalogStrings.log,
@@ -65,7 +65,7 @@ class _NavigationShellState extends State<NavigationShell> {
         : placeholders[_selectedIndex];
     return LayoutBuilder(
       builder: (context, constraints) {
-        final wide = constraints.maxWidth >= _wideBreakpoint;
+        final wide = constraints.maxWidth >= circalogWideBreakpoint;
         return Scaffold(
           appBar: AppBar(
             title: Text(
@@ -73,27 +73,29 @@ class _NavigationShellState extends State<NavigationShell> {
               key: Key('${selected.keyName}-title'),
             ),
           ),
-          body: wide
-              ? Row(
-                  children: <Widget>[
-                    NavigationRail(
-                      selectedIndex: _selectedIndex,
-                      onDestinationSelected: _select,
-                      labelType: NavigationRailLabelType.all,
-                      destinations: <NavigationRailDestination>[
-                        for (final destination in _destinations)
-                          NavigationRailDestination(
-                            icon: Icon(destination.icon),
-                            selectedIcon: Icon(destination.selectedIcon),
-                            label: Text(destination.label),
-                          ),
-                      ],
-                    ),
-                    const VerticalDivider(width: 1),
-                    Expanded(child: body),
+          // The body keeps the same path inside a Row whether or not the rail
+          // is present, so crossing 840 preserves selection, focus and drafts.
+          body: Row(
+            children: <Widget>[
+              if (wide) ...<Widget>[
+                NavigationRail(
+                  selectedIndex: _selectedIndex,
+                  onDestinationSelected: _select,
+                  labelType: NavigationRailLabelType.all,
+                  destinations: <NavigationRailDestination>[
+                    for (final destination in _destinations)
+                      NavigationRailDestination(
+                        icon: Icon(destination.icon),
+                        selectedIcon: Icon(destination.selectedIcon),
+                        label: Text(destination.label),
+                      ),
                   ],
-                )
-              : body,
+                ),
+                const VerticalDivider(width: 1),
+              ],
+              Expanded(child: body),
+            ],
+          ),
           bottomNavigationBar: wide
               ? null
               : NavigationBar(
