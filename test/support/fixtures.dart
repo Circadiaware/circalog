@@ -1,3 +1,4 @@
+import 'package:circalog/domain/clock.dart';
 import 'package:circalog/domain/event.dart';
 import 'package:circalog/domain/event_type.dart';
 import 'package:circalog/domain/ids.dart';
@@ -95,3 +96,15 @@ EventRecord openSleep(Instant start) {
     revisionId: RevisionId(newId()),
   );
 }
+
+/// A deterministic clock fixed at one instant.
+final class FakeClock implements Clock {
+  FakeClock(this.instant);
+
+  final Instant instant;
+
+  @override
+  Instant now() => instant;
+}
+
+FakeClock fakeClockAt(Instant instant) => FakeClock(instant);

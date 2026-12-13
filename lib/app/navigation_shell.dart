@@ -9,8 +9,9 @@ class NavigationShell extends StatefulWidget {
   const NavigationShell({super.key, this.pages});
 
   /// Optional screen bodies supplied by the composition root. The first four
-  /// entries map to Log, History, Graphs and More.
-  final List<Widget>? pages;
+  /// entries map to Log, History, Graphs and More; a null entry keeps the
+  /// placeholder for that destination.
+  final List<Widget?>? pages;
 
   @override
   State<NavigationShell> createState() => _NavigationShellState();
@@ -53,12 +54,18 @@ class _NavigationShellState extends State<NavigationShell> {
 
   @override
   Widget build(BuildContext context) {
-    final pages = widget.pages ?? _placeholderPages();
     final selected = _destinations[_selectedIndex];
+    final placeholders = _placeholderPages();
+    final provided = widget.pages;
+    final body =
+        provided != null &&
+            _selectedIndex < provided.length &&
+            provided[_selectedIndex] != null
+        ? provided[_selectedIndex]!
+        : placeholders[_selectedIndex];
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide = constraints.maxWidth >= _wideBreakpoint;
-        final body = pages[_selectedIndex];
         return Scaffold(
           appBar: AppBar(
             title: Text(

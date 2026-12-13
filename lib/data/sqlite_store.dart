@@ -23,7 +23,9 @@ final class SqliteStore implements LocalStore {
 
   static Future<SqliteStore> open(String path) async {
     final file = File(path);
-    await file.parent.create(recursive: true);
+    // Synchronous directory creation keeps the open path free of real I/O
+    // futures, which matters for widget tests under a fake-async zone.
+    file.parent.createSync(recursive: true);
     final database = sqlite3.open(path);
     database.execute('PRAGMA foreign_keys = ON');
     database.execute('PRAGMA journal_mode = WAL');

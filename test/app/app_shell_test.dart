@@ -3,13 +3,19 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:circalog/app/app.dart';
 
+import '../support/temp_database.dart';
+
 void main() {
   Future<void> pumpAt(WidgetTester tester, Size size) async {
+    final path = await tempDatabasePath();
     await tester.binding.setSurfaceSize(size);
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(
-      const CircalogApp(databasePath: 'circalog-test.sqlite'),
-    );
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+      await removeDatabaseFiles(path);
+    });
+    await tester.pumpWidget(CircalogApp(databasePath: path));
     await tester.pumpAndSettle();
   }
 
