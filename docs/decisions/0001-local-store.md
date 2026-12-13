@@ -10,18 +10,16 @@ The acquisition check required by this gate passed for `sqlite3` 3.9.3. The name
 
 Path packages: `path_provider` 2.1.6 and `path` 1.9.1 are pinned for the application-support directory and path joins. Both passed the acquisition check below.
 
+### Lead endorsement (2026-12-13)
+
+The Circalog lead accepts `sqlite3` 3.9.3 without the end-of-life `sqlite3_flutter_libs` as the same vetted candidate in its maintained 3.x form. The companion is not added because `sqlite3` 3.x bundles the native libraries itself. Windows is verified by the M1 evidence in decision 0003; Android remains pending acceptance of the SDK licenses and is not claimed as verified.
+
 ## Candidates
 
 - `sqlite3` 3.9.3 alone (chosen): direct SQL over FFI; the package's own Dart hook bundles a prebuilt SQLite for Android, iOS, macOS, Linux and Windows, verified by sha256 and published as immutable GitHub release assets with SLSA level 3 attestations since 3.5.2.
 - `sqlite3` + `sqlite3_flutter_libs` (retired): the companion is end-of-life and no longer required by `sqlite3` 3.x.
 - `drift` + `drift_flutter` (first fallback, not needed): typed query API, migration helpers and generated code; adds build_runner, a generator and a larger review surface.
 - `sqflite` + `sqflite_common_ffi` (legacy fallback, not needed): long-established mobile API; the desktop path depends on a separate FFI shim, which makes Android and Windows behaviour less uniform.
-
-## Candidates
-
-- `sqlite3` + `sqlite3_flutter_libs` (preferred): direct SQL over FFI, bundled native SQLite libraries, fewest layers, no generated code; the store adapter owns transactions, foreign keys and migrations.
-- `drift` + `drift_flutter` (first fallback): typed query API, migration helpers and generated code; adds build_runner, a generator and a larger review surface.
-- `sqflite` + `sqflite_common_ffi` (legacy fallback): long-established mobile API; the desktop path depends on a separate FFI shim, which makes Android and Windows behaviour less uniform.
 
 ## Criteria
 
