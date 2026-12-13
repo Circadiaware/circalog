@@ -3,10 +3,11 @@ import 'package:sqlite3/sqlite3.dart';
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
 
-/// Schema version 4 adds deletion tombstones so Undo Start and Delete keep a
-/// recoverable row. Every migration is additive: existing persons, definitions,
-/// events, revisions and settings are preserved exactly.
-const int currentSchemaVersion = 4;
+/// Schema version 7 adds linked sessions. The existing event_links table stores
+/// user-entered labelled URLs from M2, so session relationships live in their
+/// own table and the M2 rows are untouched. The link records the gap; it never
+/// fills it with a new event.
+const int currentSchemaVersion = 7;
 
 /// Seed definitions. Markers live in schema_meta so a one-time seed is never
 /// repeated and deleted or renamed definitions are not resurrected.
@@ -62,6 +63,15 @@ void migrateToLatest(Database database, {int? targetVersion}) {
           break;
         case 4:
           _migrateTo4(database);
+          break;
+        case 5:
+          _migrateTo5(database);
+          break;
+        case 6:
+          _migrateTo6(database);
+          break;
+        case 7:
+          _migrateTo7(database);
           break;
         default:
           throw StateError('No migration is defined to version $next.');
@@ -263,6 +273,71 @@ void _migrateTo4(Database database) {
   database.execute('ALTER TABLE events ADD COLUMN deletion_kind TEXT');
   database.execute(
     'CREATE INDEX events_person_deleted ON events(person_id, deleted_at_utc)',
+  );
+}
+
+void _migrateTo5(Database database) {
+  database.execute(
+    'CREATE UNIQUE INDEX event_stages_event_kind '
+    'ON event_stages(event_id, stage_kind)',
+  );
+}
+
+void _migrateTo6(Database database) {
+  database.execute('''
+    CREATE TABLE event_interruptions (
+      id TEXT PRIMARY KEY,
+      event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('awake', 'sleep')),
+      start_utc TEXT,
+      start_offset_minutes INTEGER,
+      start_zone TEXT,
+      end_utc TEXT,
+      end_offset_minutes INTEGER,
+      end_zone TEXT,
+      duration_minutes INTEGER,
+      placement_unknown INTEGER NOT NULL
+        CHECK (placement_unknown IN (0, 1)),
+      source TEXT NOT NULL,
+      created_at_utc TEXT NOT NULL,
+      CHECK (
+        (
+          placement_unknown = 1
+          AND start_utc IS NULL
+          AND end_utc IS NULL
+          AND duration_minutes IS NOT NULL
+          AND duration_minutes > 0
+        )
+        OR
+        (
+          placement_unknown = 0
+          AND start_utc IS NOT NULL
+          AND duration_minutes IS NULL
+          AND (end_utc IS NULL OR end_utc > start_utc)
+        )
+      )
+    ) STRICT
+  ''');
+  database.execute(
+    'CREATE INDEX event_interruptions_event '
+    'ON event_interruptions(event_id, start_utc)',
+  );
+}
+
+void _migrateTo7(Database database) {
+  database.execute('''
+    CREATE TABLE event_session_links (
+      id TEXT PRIMARY KEY,
+      earlier_event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+      later_event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+      created_at_utc TEXT NOT NULL,
+      UNIQUE (earlier_event_id, later_event_id),
+      CHECK (earlier_event_id <> later_event_id)
+    ) STRICT
+  ''');
+  database.execute(
+    'CREATE INDEX event_session_links_later '
+    'ON event_session_links(later_event_id)',
   );
 }
 

@@ -2,9 +2,12 @@ import '../domain/event.dart';
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
 import '../domain/instant.dart';
+import '../domain/correction.dart';
+import '../domain/interruption.dart';
 import '../domain/operation.dart';
 import '../domain/person.dart';
 import '../domain/question.dart';
+import '../domain/stage.dart';
 import 'settings_store.dart';
 
 /// The store port used by controllers and tests. The shipped implementation is
@@ -42,6 +45,19 @@ abstract interface class LocalStore {
   Future<CommitResult> apply(DiaryOperation operation);
 
   Future<EventRecord?> eventById(EventId eventId);
+
+  /// The explicit stages stored for one event, in stage order. An empty list
+  /// means the night was recorded as a start and an end only; it never means an
+  /// onset was inferred.
+  Future<List<EventStage>> stagesFor(EventId eventId);
+
+  /// Interruptions stored for one event: dated gaps ordered by start, then
+  /// unknown placements as labelled durations.
+  Future<List<Interruption>> interruptionsFor(EventId eventId);
+
+  /// Session links touching [eventId]. A link records the relationship; the gap
+  /// between the two sessions is never filled with an event.
+  Future<List<EventSessionLink>> sessionLinksFor(EventId eventId);
 
   Future<List<EventRecord>> history(
     PersonId personId, {

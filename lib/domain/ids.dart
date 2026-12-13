@@ -55,3 +55,16 @@ extension type const QuestionId(String value) {
 extension type const EventLinkId(String value) {
   static EventLinkId fromJson(Object? json) => EventLinkId(json! as String);
 }
+
+extension type const StageId(String value) {
+  static StageId fromJson(Object? json) => StageId(json! as String);
+}
+
+extension type const InterruptionId(String value) {
+  static InterruptionId fromJson(Object? json) =>
+      InterruptionId(json! as String);
+}
+
+extension type const SessionLinkId(String value) {
+  static SessionLinkId fromJson(Object? json) => SessionLinkId(json! as String);
+}

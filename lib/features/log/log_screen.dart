@@ -8,6 +8,8 @@ import '../../app/theme.dart';
 import '../../domain/event.dart';
 import '../../domain/event_type.dart';
 import '../../domain/ids.dart';
+import '../../domain/instant.dart';
+import '../../domain/interruption.dart';
 import '../../domain/question.dart';
 import '../log/log_controller.dart';
 
@@ -220,6 +222,7 @@ class _Receipt extends StatelessWidget {
       Failed() => receipt.text,
       RetryPending() => receipt.text,
       Undone() => receipt.text,
+      Noted() => receipt.text,
     };
     final busy = receipt is Saving || receipt is RetryPending;
     final undoDifference = controller.pendingUndoDifference;
@@ -326,7 +329,14 @@ class _TypeTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final active = controller.activeEventFor(type.id);
+    final activeEvents = <EventRecord>[
+      for (final event in controller.activeEvents)
+        if (event.typeId == type.id) event,
+    ];
+    final active = activeEvents.isEmpty ? null : activeEvents.first;
+    final additional = activeEvents.length > 1
+        ? activeEvents.sublist(1)
+        : const <EventRecord>[];
     final isInterval = type.kind == EventTypeKind.interval;
     final String label;
     if (isInterval) {
@@ -349,37 +359,194 @@ class _TypeTile extends StatelessWidget {
     } else if (!isInterval) {
       subtitle = CircalogStrings.oneTap;
     }
+    final openGap = active == null ? null : _openInterruption(active);
     return SizedBox(
       width: 220,
-      height: 112,
-      child: FilledButton.tonal(
-        key: Key('tile-${type.id.value}'),
-        onPressed: () => controller.onTapType(type.id),
-        style: FilledButton.styleFrom(
-          minimumSize: const Size(220, 112),
-          alignment: Alignment.centerLeft,
-          padding: const EdgeInsets.all(16),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
+      key: active == null ? null : Key('active-${active.id.value}'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          SizedBox(
+            height: 112,
+            child: FilledButton.tonal(
+              key: Key('tile-${type.id.value}'),
+              onPressed: () => controller.onTapType(type.id),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(220, 112),
+                alignment: Alignment.centerLeft,
+                padding: const EdgeInsets.all(16),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: <Widget>[
+                  Text(
+                    label,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  if (subtitle != null) ...<Widget>[
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          if (isInterval && active != null) ...<Widget>[
+            _GapLine(controller: controller, event: active),
+            Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              children: <Widget>[
+                TextButton(
+                  key: Key('interruption-${type.id.value}'),
+                  onPressed: () => controller.startInterruption(active.id),
+                  child: const Text(CircalogStrings.startInterruption),
+                ),
+                if (openGap != null)
+                  TextButton(
+                    key: Key('resume-${type.id.value}'),
+                    onPressed: () =>
+                        controller.resumeSleep(active.id, openGap.id),
+                    child: const Text(CircalogStrings.resumeSleep),
+                  ),
+                TextButton(
+                  key: Key('add-interruption-${type.id.value}'),
+                  onPressed: () => _addInterruption(context, active),
+                  child: const Text(CircalogStrings.addInterruption),
+                ),
+                TextButton(
+                  key: Key('end-at-wake-${type.id.value}'),
+                  onPressed: () => controller.endAtWake(active.id),
+                  child: const Text(CircalogStrings.endAtWake),
+                ),
+              ],
+            ),
+          ],
+          for (final event in additional)
+            _AdditionalActiveTile(controller: controller, event: event),
+        ],
+      ),
+    );
+  }
+
+  Interruption? _openInterruption(EventRecord event) {
+    for (final interruption in controller.interruptionsFor(event)) {
+      if (interruption.isOpen) {
+        return interruption;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _addInterruption(
+    BuildContext context,
+    EventRecord event,
+  ) async {
+    final now = controller.clock.now();
+    final input = await showDialog<_InterruptionInput>(
+      context: context,
+      builder: (context) => _InterruptionDialog(
+        now: now,
+        initialEnd: dateTimeLabel(now),
+        initialStart: dateTimeLabel(
+          Instant(
+            utc: now.utc.subtract(const Duration(minutes: 20)),
+            offsetMinutes: now.offsetMinutes,
+            zoneName: now.zoneName,
           ),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: <Widget>[
-            Text(
-              label,
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            if (subtitle != null) ...<Widget>[
-              const SizedBox(height: 4),
-              Text(
-                subtitle,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
-          ],
+      ),
+    );
+    if (input == null) {
+      return;
+    }
+    if (input.unknownMinutes != null) {
+      await controller.addUnknownInterruption(event.id, input.unknownMinutes!);
+    } else {
+      await controller.addInterruption(
+        event.id,
+        start: input.start!,
+        end: input.end!,
+      );
+    }
+  }
+}
+
+/// One compact tile for every additional independent open start. Ending it
+/// targets only its own event ID; the first tile and the other starts remain.
+class _AdditionalActiveTile extends StatelessWidget {
+  const _AdditionalActiveTile({
+    required this.controller,
+    required this.event,
+  });
+
+  final LogController controller;
+  final EventRecord event;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      key: Key('active-${event.id.value}'),
+      elevation: 0,
+      margin: const EdgeInsets.only(top: 8),
+      child: ListTile(
+        dense: true,
+        title: Text(
+          CircalogStrings.elapsedSince(
+            durationLabel(controller.elapsedFor(event)),
+            clockLabel(event.start),
+          ),
         ),
+        subtitle: const Text(CircalogStrings.independentStart),
+        trailing: TextButton(
+          key: Key('end-active-${event.id.value}'),
+          onPressed: () => controller.endActive(event.id),
+          child: const Text(CircalogStrings.end),
+        ),
+      ),
+    );
+  }
+}
+
+class _GapLine extends StatelessWidget {
+  const _GapLine({required this.controller, required this.event});
+
+  final LogController controller;
+  final EventRecord event;
+
+  @override
+  Widget build(BuildContext context) {
+    final gaps = controller.interruptionsFor(event);
+    if (gaps.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final parts = <String>[];
+    final known = knownInterruptionTotal(gaps);
+    if (known > Duration.zero) {
+      parts.add(CircalogStrings.knownGapLabel(durationLabel(known)));
+    }
+    final uncertain = uncertainInterruptionTotal(gaps);
+    if (uncertain > Duration.zero) {
+      parts.add(
+        CircalogStrings.uncertainGapLabel(uncertain.inMinutes),
+      );
+    }
+    if (parts.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Text(
+        parts.join(' · '),
+        key: Key('gaps-${event.id.value}'),
+        style: Theme.of(context).textTheme.bodySmall,
       ),
     );
   }
@@ -416,8 +583,185 @@ class _LoadFailure extends StatelessWidget {
   }
 }
 
-class _QuestionPromptDialog extends StatefulWidget {
-  const _QuestionPromptDialog({required this.prompt});
+/// What the interruption dialog returns: either a dated span or a labelled
+/// duration whose placement is unknown.
+final class _InterruptionInput {
+  const _InterruptionInput.known({required this.start, required this.end})
+    : unknownMinutes = null;
+
+  const _InterruptionInput.unknown(this.unknownMinutes)
+    : start = null,
+      end = null;
+
+  final Instant? start;
+  final Instant? end;
+  final int? unknownMinutes;
+}
+
+class _InterruptionDialog extends StatefulWidget {
+  const _InterruptionDialog({
+    required this.now,
+    required this.initialStart,
+    required this.initialEnd,
+  });
+
+  final Instant now;
+  final String initialStart;
+  final String initialEnd;
+
+  @override
+  State<_InterruptionDialog> createState() => _InterruptionDialogState();
+}
+
+class _InterruptionDialogState extends State<_InterruptionDialog> {
+  late final TextEditingController _start;
+  late final TextEditingController _end;
+  late final TextEditingController _minutes;
+  bool _unknown = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _start = TextEditingController(text: widget.initialStart);
+    _end = TextEditingController(text: widget.initialEnd);
+    _minutes = TextEditingController(text: '20');
+  }
+
+  @override
+  void dispose() {
+    _start.dispose();
+    _end.dispose();
+    _minutes.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      key: const Key('interruption-dialog'),
+      title: const Text(CircalogStrings.addInterruption),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            const Text(CircalogStrings.interruptionHelp),
+            const SizedBox(height: 8),
+            SwitchListTile(
+              key: const Key('interruption-unknown'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text(CircalogStrings.interruptionUnknown),
+              value: _unknown,
+              onChanged: (value) {
+                setState(() {
+                  _unknown = value;
+                  _error = null;
+                });
+              },
+            ),
+            if (_unknown)
+              TextField(
+                key: const Key('interruption-minutes'),
+                controller: _minutes,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: CircalogStrings.interruptionMinutes,
+                  border: OutlineInputBorder(),
+                ),
+              )
+            else ...<Widget>[
+              TextField(
+                key: const Key('interruption-start'),
+                controller: _start,
+                decoration: const InputDecoration(
+                  labelText: CircalogStrings.interruptionStart,
+                  border: OutlineInputBorder(),
+                  helperText: CircalogStrings.stageFormat,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('interruption-end'),
+                controller: _end,
+                decoration: const InputDecoration(
+                  labelText: CircalogStrings.interruptionEnd,
+                  border: OutlineInputBorder(),
+                  helperText: CircalogStrings.stageFormat,
+                ),
+              ),
+            ],
+            if (_error != null) ...<Widget>[
+              const SizedBox(height: 12),
+              Text(
+                _error!,
+                key: const Key('interruption-error'),
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          key: const Key('interruption-cancel'),
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text(CircalogStrings.cancel),
+        ),
+        FilledButton(
+          key: const Key('interruption-save'),
+          onPressed: _save,
+          child: const Text(CircalogStrings.save),
+        ),
+      ],
+    );
+  }
+
+  void _save() {
+    if (_unknown) {
+      final minutes = int.tryParse(_minutes.text.trim());
+      if (minutes == null || minutes <= 0) {
+        setState(() {
+          _error = CircalogStrings.interruptionInvalidOrder;
+        });
+        return;
+      }
+      Navigator.of(
+        context,
+      ).pop(_InterruptionInput.unknown(minutes));
+      return;
+    }
+    final startWall = parseWallClock(_start.text);
+    final endWall = parseWallClock(_end.text);
+    if (startWall == null || endWall == null) {
+      setState(() {
+        _error = CircalogStrings.stageFormat;
+      });
+      return;
+    }
+    final start = Instant(
+      utc: startWall.subtract(Duration(minutes: widget.now.offsetMinutes)),
+      offsetMinutes: widget.now.offsetMinutes,
+      zoneName: widget.now.zoneName,
+    );
+    final end = Instant(
+      utc: endWall.subtract(Duration(minutes: widget.now.offsetMinutes)),
+      offsetMinutes: widget.now.offsetMinutes,
+      zoneName: widget.now.zoneName,
+    );
+    if (!end.utc.isAfter(start.utc)) {
+      setState(() {
+        _error = CircalogStrings.interruptionInvalidOrder;
+      });
+      return;
+    }
+    Navigator.of(context).pop(
+      _InterruptionInput.known(start: start, end: end),
+    );
+  }
+}
+
+class _QuestionPromptDialog extends StatefulWidget {  const _QuestionPromptDialog({required this.prompt});
 
   final QuestionPrompt prompt;
 

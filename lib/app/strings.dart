@@ -82,6 +82,43 @@ abstract final class CircalogStrings {
   static const String draftFormat = 'Use YYYY-MM-DD HH:MM.';
   static const String startBeforeEnd =
       'The start must be before the end.';
+  static const String sleepStages = 'Sleep stages';
+  static const String sleepStagesHelp =
+      'Optional. Each stage is recorded only when you enter it; bedtime never '
+      'creates a sleep start.';
+  static const String stageFormat = 'Use YYYY-MM-DD HH:MM.';
+  static const String startInterruption = 'Start interruption';
+  static const String resumeSleep = 'Resume sleep';
+  static const String endAtWake = 'End at wake';
+  static const String addInterruption = 'Add interruption';
+  static const String independentStart = 'Independent start';
+  static const String interruptionStart = 'Interruption start';
+  static const String interruptionEnd = 'Interruption end';
+  static const String interruptionUnknown = 'Placement unknown';
+  static const String interruptionMinutes = 'Minutes';
+  static const String interruptionHelp =
+      'A dated gap keeps its own times. A gap with unknown placement is stored '
+      'as a labelled duration and is not drawn as a fictional time.';
+  static const String interruptionInvalidOrder =
+      'The interruption must end after it starts.';
+  static const String uncertainGap = 'Uncertain gap';
+  static const String gapFlagsTitle = 'Gap flags';
+
+  static String interruptionStarted(String time) =>
+      'Interruption started $time';
+  static String interruptionResumed(String time) => 'Sleep resumed $time';
+  static String interruptionSaved(String start, String end) =>
+      'Interruption saved $start–$end';
+  static String interruptionUnknownSaved(int minutes) =>
+      'About $minutes min saved · placement unknown';
+  static String interruptionNotSaved(String time) =>
+      'Interruption not saved · Retry $time';
+  static String endedAtWakeReceipt(String person, String type, String time) {
+    return '$person · $type ended at wake $time';
+  }
+  static String knownGapLabel(String duration) => 'Gap $duration';
+  static String uncertainGapLabel(int minutes) =>
+      'About $minutes min · placement unknown';
   static const String changedElsewhere =
       'This entry changed. Reopen it and try again.';
   static const String changeNotSaved = 'The change was not saved. Try again.';
