@@ -9,9 +9,19 @@ Future<String> tempDatabasePath() async {
   return p.join(directory.path, 'circalog.sqlite');
 }
 
+/// Removes the test scratch. Windows can hold a just-closed database for a few
+/// milliseconds while an external scanner releases it, so retry briefly and
+/// leave the scratch behind rather than fail a passing test.
 Future<void> removeDatabaseFiles(String databasePath) async {
   final directory = File(databasePath).parent;
-  if (directory.existsSync()) {
-    directory.deleteSync(recursive: true);
+  for (var attempt = 0; attempt < 5; attempt++) {
+    try {
+      if (directory.existsSync()) {
+        directory.deleteSync(recursive: true);
+      }
+      return;
+    } on FileSystemException {
+      sleep(const Duration(milliseconds: 20));
+    }
   }
 }

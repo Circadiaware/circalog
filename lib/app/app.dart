@@ -5,6 +5,11 @@ import 'package:material_ui/material_ui.dart';
 import '../data/local_store.dart';
 import '../data/sqlite_store.dart';
 import '../domain/clock.dart';
+import '../domain/event.dart';
+import '../domain/event_type.dart';
+import '../features/editor/editor_controller.dart';
+import '../features/editor/event_editor.dart';
+import '../features/history/history_screen.dart';
 import '../features/log/log_controller.dart';
 import '../features/log/log_screen.dart';
 import 'navigation_shell.dart';
@@ -24,6 +29,7 @@ class CircalogApp extends StatefulWidget {
 }
 
 class _CircalogAppState extends State<CircalogApp> {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   LocalStore? _store;
   LogController? _controller;
   bool _loading = true;
@@ -89,6 +95,7 @@ class _CircalogAppState extends State<CircalogApp> {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: CircalogStrings.appTitle,
+      navigatorKey: _navigatorKey,
       theme: circalogTheme(),
       home: _buildHome(),
     );
@@ -119,13 +126,58 @@ class _CircalogAppState extends State<CircalogApp> {
         ),
       );
     }
+    final person = controller.person;
     return NavigationShell(
       pages: <Widget?>[
-        LogScreen(controller: controller),
-        null,
+        LogScreen(controller: controller, onEditEvent: _editEvent),
+        if (person != null)
+          HistoryScreen(
+            store: controller.store,
+            person: person,
+            types: controller.types,
+            clock: controller.clock,
+            onChanged: () => unawaited(controller.load()),
+          )
+        else
+          null,
         null,
         null,
       ],
     );
+  }
+
+  Future<void> _editEvent(EventRecord event) async {
+    final controller = _controller;
+    final person = controller?.person;
+    final navigator = _navigatorKey.currentState;
+    if (controller == null || person == null || navigator == null) {
+      return;
+    }
+    EventType? type;
+    for (final candidate in controller.types) {
+      if (candidate.id == event.typeId) {
+        type = candidate;
+        break;
+      }
+    }
+    if (type == null) {
+      return;
+    }
+    final editor = EditorController(
+      store: controller.store,
+      event: event,
+      type: type,
+      person: person,
+      clock: controller.clock,
+    );
+    final saved = await navigator.push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (context) => EventEditor(controller: editor),
+      ),
+    );
+    editor.dispose();
+    if (saved == true) {
+      await controller.load();
+    }
   }
 }
