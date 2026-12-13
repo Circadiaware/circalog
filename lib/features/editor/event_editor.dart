@@ -6,7 +6,6 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/format.dart';
 import '../../app/semantics.dart';
 import '../../app/strings.dart';
-import '../../app/theme.dart';
 import '../../domain/question.dart';
 import '../../domain/stage.dart';
 import 'editor_controller.dart';
@@ -123,7 +122,7 @@ class _EventEditorState extends State<EventEditor> {
               Card(
                 key: const Key('editor-preview'),
                 elevation: 0,
-                color: CircalogColors.paper,
+                color: Theme.of(context).colorScheme.surface,
                 shape: RoundedRectangleBorder(
                   side: BorderSide(
                     color: Theme.of(context).colorScheme.outlineVariant,

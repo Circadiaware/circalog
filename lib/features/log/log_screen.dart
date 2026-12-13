@@ -4,9 +4,9 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/format.dart';
+import '../../app/night_mode.dart';
 import '../../app/semantics.dart';
 import '../../app/strings.dart';
-import '../../app/theme.dart';
 import '../../domain/event.dart';
 import '../../domain/event_type.dart';
 import '../../domain/ids.dart';
@@ -24,6 +24,7 @@ class LogScreen extends StatefulWidget {
     this.onEditEvent,
     this.onUndoEvent,
     this.onManagePeople,
+    this.nightMode,
   });
 
   final LogController controller;
@@ -36,6 +37,10 @@ class LogScreen extends StatefulWidget {
   /// Opens local people management. The header switcher changes only the
   /// device-local selection; this action opens the management screen.
   final VoidCallback? onManagePeople;
+
+  /// The device-local Night setting. Null keeps the day presentation, which is
+  /// what a standalone test or a platform without the setting sees.
+  final NightMode? nightMode;
 
   @override
   State<LogScreen> createState() => _LogScreenState();
@@ -58,10 +63,14 @@ class _LogScreenState extends State<LogScreen> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: widget.controller,
+      listenable: Listenable.merge(<Listenable?>[
+        widget.controller,
+        widget.nightMode,
+      ]),
       builder: (context, _) {
         final controller = widget.controller;
         final person = controller.person;
+        final hideTime = widget.nightMode?.hidesTime ?? false;
         if (person == null) {
           if (controller.loadError != null) {
             return _LoadFailure(controller: controller);
@@ -92,11 +101,13 @@ class _LogScreenState extends State<LogScreen> {
             children: <Widget>[
               _PersonHeader(
                 controller: controller,
+                nightMode: widget.nightMode,
                 onManagePeople: widget.onManagePeople,
               ),
               if (controller.receipt != null)
                 _Receipt(
                   controller: controller,
+                  hideTime: hideTime,
                   onEditEvent: widget.onEditEvent,
                   onUndoEvent: widget.onUndoEvent,
                 ),
@@ -110,6 +121,7 @@ class _LogScreenState extends State<LogScreen> {
                       controller: controller,
                       type: controller.types[index],
                       focusNode: node,
+                      hideTime: hideTime,
                     ),
                   ),
                 ),
@@ -140,12 +152,17 @@ class _LogScreenState extends State<LogScreen> {
   }
 }
 class _PersonHeader extends StatelessWidget {
-  const _PersonHeader({required this.controller, this.onManagePeople});
+  const _PersonHeader({
+    required this.controller,
+    this.onManagePeople,
+    this.nightMode,
+  });
 
   static const String _managePeople = 'manage-people';
 
   final LogController controller;
   final VoidCallback? onManagePeople;
+  final NightMode? nightMode;
 
   @override
   Widget build(BuildContext context) {
@@ -153,15 +170,20 @@ class _PersonHeader extends StatelessWidget {
     if (person == null) {
       return const SizedBox.shrink();
     }
+    final night = nightMode;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-      child: Row(
+      // A Wrap lets an enlarged person name, the Night badge and the reveal
+      // action move to another line instead of forcing a horizontal overflow.
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: <Widget>[
           Icon(
             Icons.person_outline,
             color: Theme.of(context).colorScheme.primary,
           ),
-          const SizedBox(width: 8),
           VisibleFocusScope(
             ringKey: const Key('focus-ring-person'),
             child: PopupMenuButton<Object>(
@@ -219,7 +241,7 @@ class _PersonHeader extends StatelessWidget {
                           key: const Key('log-person'),
                           style: Theme.of(context).textTheme.titleMedium
                               ?.copyWith(
-                                color: CircalogColors.ink,
+                                color: Theme.of(context).colorScheme.onSurface,
                                 fontWeight: FontWeight.w600,
                               ),
                         ),
@@ -231,6 +253,43 @@ class _PersonHeader extends StatelessWidget {
               ),
             ),
           ),
+          if (night != null) ...<Widget>[
+            if (night.enabled)
+              Container(
+                key: const Key('night-badge'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  border: Border.all(
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Text(CircalogStrings.night),
+              ),
+            IconButton(
+              key: const Key('night-toggle'),
+              tooltip: CircalogStrings.nightMode,
+              isSelected: night.enabled,
+              icon: const Icon(Icons.dark_mode_outlined),
+              selectedIcon: const Icon(Icons.dark_mode),
+              onPressed: () => night.setEnabled(!night.enabled),
+            ),
+            if (night.hidesTime)
+              TextButton(
+                key: const Key('night-reveal'),
+                onPressed: night.reveal,
+                child: const Text(CircalogStrings.revealTime),
+              )
+            else if (night.enabled)
+              TextButton(
+                key: const Key('night-conceal'),
+                onPressed: night.conceal,
+                child: const Text(CircalogStrings.hideTime),
+              ),
+          ],
         ],
       ),
     );
@@ -240,34 +299,29 @@ class _PersonHeader extends StatelessWidget {
 class _Receipt extends StatelessWidget {
   const _Receipt({
     required this.controller,
+    required this.hideTime,
     this.onEditEvent,
     this.onUndoEvent,
   });
 
   final LogController controller;
+  final bool hideTime;
   final void Function(EventRecord event)? onEditEvent;
   final void Function(EventRecord event)? onUndoEvent;
 
   @override
   Widget build(BuildContext context) {
     final receipt = controller.receipt!;
-    final text = switch (receipt) {
-      Saving() => CircalogStrings.saving,
-      Saved() => receipt.text,
-      Failed() => receipt.text,
-      RetryPending() => receipt.text,
-      Undone() => receipt.text,
-      Noted() => receipt.text,
-    };
+    final person = controller.person?.displayName ?? '';
+    final text = _statusText(receipt, person, hideTime);
     final busy = receipt is Saving || receipt is RetryPending;
     final undoDifference = controller.pendingUndoDifference;
-    final person = controller.person?.displayName ?? '';
     final actions = _actions(context, receipt, person);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
       child: Card(
         key: const Key('log-receipt'),
-        color: CircalogColors.paper,
+        color: Theme.of(context).colorScheme.surface,
         elevation: 0,
         shape: RoundedRectangleBorder(
           side: BorderSide(
@@ -343,6 +397,32 @@ class _Receipt extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  /// The receipt keeps its meaning in Night without any clock reading. The
+  /// person, the type and the save outcome remain; only time is withheld.
+  String _statusText(LogReceipt receipt, String person, bool hideTime) {
+    if (!hideTime) {
+      return switch (receipt) {
+        Saving() => CircalogStrings.saving,
+        Saved() => receipt.text,
+        Failed() => receipt.text,
+        RetryPending() => receipt.text,
+        Undone() => receipt.text,
+        Noted() => receipt.text,
+      };
+    }
+    return switch (receipt) {
+      Saving() => CircalogStrings.saving,
+      Saved() => CircalogStrings.savedReceiptNoTime(
+        person,
+        _typeNameFor(receipt.event.typeId),
+      ),
+      Failed() => CircalogStrings.notSavedNoTime,
+      RetryPending() => CircalogStrings.retryingNoTime,
+      Undone() => receipt.text,
+      Noted() => CircalogStrings.interruptionStatus,
+    };
   }
 
   /// Builds only the actions that can actually act. A null callback removes the
@@ -464,11 +544,13 @@ class _TypeTile extends StatelessWidget {
     required this.controller,
     required this.type,
     required this.focusNode,
+    required this.hideTime,
   });
 
   final LogController controller;
   final EventType type;
   final FocusNode focusNode;
+  final bool hideTime;
 
   @override
   Widget build(BuildContext context) {
@@ -508,8 +590,11 @@ class _TypeTile extends StatelessWidget {
     final spoken = tileSemanticsLabel(
       person: person,
       type: type.name,
-      startedAt: active == null ? null : spokenClockLabel(active.start),
+      startedAt: active == null || hideTime
+          ? null
+          : spokenClockLabel(active.start),
       lastAt: active == null &&
+              !hideTime &&
               lastClosed?.typeId == type.id &&
               lastClosed?.end != null
           ? spokenClockLabel(lastClosed!.end!)
@@ -567,8 +652,8 @@ class _TypeTile extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          SizedBox(
-            height: 112,
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 112),
             child: FilledButton.tonal(
               key: Key('tile-${type.id.value}'),
               focusNode: focusNode,
@@ -594,7 +679,7 @@ class _TypeTile extends StatelessWidget {
                         label,
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
-                      if (subtitle != null) ...<Widget>[
+                      if (subtitle != null && !hideTime) ...<Widget>[
                         const SizedBox(height: 4),
                         Text(
                           subtitle,

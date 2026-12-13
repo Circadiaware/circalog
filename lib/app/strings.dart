@@ -227,6 +227,19 @@ abstract final class CircalogStrings {
     return 'Not saved · Retry $time';
   }
 
+  // Night keeps the person, action and status but drops every clock reading.
+  static const String nightMode = 'Night mode';
+  static const String night = 'Night';
+  static const String revealTime = 'Reveal time';
+  static const String hideTime = 'Hide time';
+  static const String notSavedNoTime = 'Not saved';
+  static const String retryingNoTime = 'Retrying…';
+  static const String interruptionStatus = 'Interruption saved';
+
+  static String savedReceiptNoTime(String person, String type) {
+    return '$person · $type saved';
+  }
+
   static String endFailedReceipt(String time) {
     return 'End not saved · Retry $time';
   }
