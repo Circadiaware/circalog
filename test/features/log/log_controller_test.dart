@@ -138,6 +138,16 @@ class _FailAfterApplyStore implements LocalStore {
   Future<Person> ensureDefaultPerson() => delegate.ensureDefaultPerson();
 
   @override
+  Future<Person> createPerson(Person person) => delegate.createPerson(person);
+
+  @override
+  Future<List<Person>> people() => delegate.people();
+
+  @override
+  Future<Person> renamePerson(PersonId personId, String displayName) =>
+      delegate.renamePerson(personId, displayName);
+
+  @override
   Future<List<EventType>> ensureDefaultTypes() => delegate.ensureDefaultTypes();
 
   @override
@@ -200,6 +210,16 @@ class _FailBeforeApplyStore implements LocalStore {
 
   @override
   Future<Person> ensureDefaultPerson() => delegate.ensureDefaultPerson();
+
+  @override
+  Future<Person> createPerson(Person person) => delegate.createPerson(person);
+
+  @override
+  Future<List<Person>> people() => delegate.people();
+
+  @override
+  Future<Person> renamePerson(PersonId personId, String displayName) =>
+      delegate.renamePerson(personId, displayName);
 
   @override
   Future<List<EventType>> ensureDefaultTypes() => delegate.ensureDefaultTypes();

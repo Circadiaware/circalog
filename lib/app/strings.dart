@@ -17,6 +17,22 @@ abstract final class CircalogStrings {
   static const String emptyGraphs = 'No entries yet.';
   static const String moreLocalOnly = 'Local diary · No account required.';
 
+  static const String peopleTitle = 'People';
+  static const String switchPerson = 'Switch person';
+  static const String managePeople = 'Manage people…';
+  static const String addPerson = 'Add person';
+  static const String renamePerson = 'Rename person';
+  static const String personName = 'Name';
+  static const String create = 'Create';
+  static const String selected = 'Selected on this device';
+  static const String nameRequired = 'Enter a name.';
+  static const String personNotSaved =
+      'The person was not saved. Try again.';
+  static const String profilesExplanation =
+      'Each person keeps their own entries. Switching is not a security lock: '
+      'anyone using this device can open another diary. Definitions such as '
+      'event types are shared; entries are never copied by switching.';
+
   static const String saving = 'Saving…';
   static const String retrying = 'Retrying…';
   static const String retry = 'Retry';

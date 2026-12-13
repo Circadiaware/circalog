@@ -7,6 +7,7 @@ import '../../app/strings.dart';
 import '../../app/theme.dart';
 import '../../domain/event.dart';
 import '../../domain/event_type.dart';
+import '../../domain/ids.dart';
 import '../log/log_controller.dart';
 
 /// The Log destination. A tap becomes an operation, the receipt appears only
@@ -17,6 +18,7 @@ class LogScreen extends StatefulWidget {
     required this.controller,
     this.onEditEvent,
     this.onUndoEvent,
+    this.onManagePeople,
   });
 
   final LogController controller;
@@ -25,6 +27,10 @@ class LogScreen extends StatefulWidget {
   /// of showing a button that cannot act.
   final void Function(EventRecord event)? onEditEvent;
   final void Function(EventRecord event)? onUndoEvent;
+
+  /// Opens local people management. The header switcher changes only the
+  /// device-local selection; this action opens the management screen.
+  final VoidCallback? onManagePeople;
 
   @override
   State<LogScreen> createState() => _LogScreenState();
@@ -58,7 +64,10 @@ class _LogScreenState extends State<LogScreen> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            _PersonHeader(name: person.displayName),
+            _PersonHeader(
+              controller: controller,
+              onManagePeople: widget.onManagePeople,
+            ),
             if (controller.receipt != null)
               _Receipt(
                 controller: controller,
@@ -86,12 +95,19 @@ class _LogScreenState extends State<LogScreen> {
 }
 
 class _PersonHeader extends StatelessWidget {
-  const _PersonHeader({required this.name});
+  const _PersonHeader({required this.controller, this.onManagePeople});
 
-  final String name;
+  static const String _managePeople = 'manage-people';
+
+  final LogController controller;
+  final VoidCallback? onManagePeople;
 
   @override
   Widget build(BuildContext context) {
+    final person = controller.person;
+    if (person == null) {
+      return const SizedBox.shrink();
+    }
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
       child: Row(
@@ -101,12 +117,52 @@ class _PersonHeader extends StatelessWidget {
             color: Theme.of(context).colorScheme.primary,
           ),
           const SizedBox(width: 8),
-          Text(
-            name,
-            key: const Key('log-person'),
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-              color: CircalogColors.ink,
-              fontWeight: FontWeight.w600,
+          PopupMenuButton<Object>(
+            key: const Key('person-switcher'),
+            tooltip: CircalogStrings.switchPerson,
+            onSelected: (value) {
+              if (value == _managePeople) {
+                onManagePeople?.call();
+              } else {
+                controller.switchPerson(value as PersonId);
+              }
+            },
+            itemBuilder: (context) => <PopupMenuEntry<Object>>[
+              for (final candidate in controller.people)
+                PopupMenuItem<Object>(
+                  key: Key('switch-${candidate.id.value}'),
+                  value: candidate.id,
+                  child: Row(
+                    children: <Widget>[
+                      if (candidate.id == person.id) ...<Widget>[
+                        const Icon(Icons.check, size: 18),
+                        const SizedBox(width: 8),
+                      ],
+                      Text(candidate.displayName),
+                    ],
+                  ),
+                ),
+              const PopupMenuDivider(),
+              if (onManagePeople != null)
+                const PopupMenuItem<Object>(
+                  key: Key('manage-people'),
+                  value: _managePeople,
+                  child: Text(CircalogStrings.managePeople),
+                ),
+            ],
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  person.displayName,
+                  key: const Key('log-person'),
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    color: CircalogColors.ink,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const Icon(Icons.arrow_drop_down),
+              ],
             ),
           ),
         ],

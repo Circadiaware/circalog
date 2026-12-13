@@ -49,6 +49,7 @@ class LogController extends ChangeNotifier {
   final Clock clock;
 
   Person? person;
+  List<Person> people = const <Person>[];
   List<EventType> types = const <EventType>[];
   List<EventRecord> activeEvents = const <EventRecord>[];
   LogReceipt? receipt;
@@ -68,7 +69,20 @@ class LogController extends ChangeNotifier {
     try {
       final loadedPerson = await store.ensureDefaultPerson();
       final loadedTypes = await store.ensureDefaultTypes();
-      person = loadedPerson;
+      final loadedPeople = await store.people();
+      final selectedId = store.settings.selectedPerson;
+      var selected = loadedPerson;
+      for (final candidate in loadedPeople) {
+        if (candidate.id == selectedId) {
+          selected = candidate;
+          break;
+        }
+      }
+      if (store.settings.selectedPerson != selected.id) {
+        store.settings.selectedPerson = selected.id;
+      }
+      person = selected;
+      people = loadedPeople;
       types = loadedTypes;
       await _refreshFromStore();
     } catch (_) {
@@ -85,6 +99,52 @@ class LogController extends ChangeNotifier {
       }
     }
     return null;
+  }
+
+  /// Switches the diary shown on this device only. It never copies, moves or
+  /// deletes an entry; every person keeps the records already stored.
+  Future<void> switchPerson(PersonId personId) async {
+    if (person?.id == personId) {
+      return;
+    }
+    Person? target;
+    for (final candidate in people) {
+      if (candidate.id == personId) {
+        target = candidate;
+        break;
+      }
+    }
+    if (target == null) {
+      return;
+    }
+    store.settings.selectedPerson = personId;
+    person = target;
+    receipt = null;
+    pendingOperation = null;
+    lastClosed = null;
+    activeEvents = const <EventRecord>[];
+    await _refreshFromStore();
+    _notify();
+  }
+
+  Future<Person> createPerson(String displayName) async {
+    final person = Person(
+      id: PersonId(newId()),
+      displayName: displayName.trim(),
+    );
+    final created = await store.createPerson(person);
+    people = await store.people();
+    _notify();
+    return created;
+  }
+
+  Future<void> renamePerson(PersonId personId, String displayName) async {
+    final renamed = await store.renamePerson(personId, displayName.trim());
+    people = await store.people();
+    if (person?.id == personId) {
+      person = renamed;
+    }
+    _notify();
   }
 
   /// Elapsed time derived from the committed start and the current clock, never

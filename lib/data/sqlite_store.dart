@@ -90,6 +90,60 @@ final class SqliteStore implements LocalStore {
   }
 
   @override
+  Future<List<Person>> people() async {
+    final rows = _database.select(
+      'SELECT * FROM persons ORDER BY created_at_utc ASC, id ASC',
+    );
+    return <Person>[for (final row in rows) personFromRow(row)];
+  }
+
+  @override
+  Future<Person> createPerson(Person person) async {
+    final issue = person.validate();
+    if (issue != null) {
+      throw StateError(issue.message);
+    }
+    _database.execute('BEGIN IMMEDIATE');
+    try {
+      final existing = _personById(person.id.value);
+      if (existing != null) {
+        _database.execute('COMMIT');
+        return existing;
+      }
+      _insertPerson(person);
+      _database.execute('COMMIT');
+      return person;
+    } catch (_) {
+      _database.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  @override
+  Future<Person> renamePerson(PersonId personId, String displayName) async {
+    final trimmed = displayName.trim();
+    if (trimmed.isEmpty) {
+      throw StateError('A person needs a display name.');
+    }
+    _database.execute('BEGIN IMMEDIATE');
+    try {
+      final existing = _personById(personId.value);
+      if (existing == null) {
+        throw StateError('The person is not present on this device.');
+      }
+      _database.execute(
+        'UPDATE persons SET display_name = ? WHERE id = ?',
+        <Object?>[trimmed, personId.value],
+      );
+      _database.execute('COMMIT');
+      return Person(id: personId, displayName: trimmed);
+    } catch (_) {
+      _database.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  @override
   Future<List<EventType>> ensureDefaultTypes() async {
     _database.execute('BEGIN IMMEDIATE');
     try {

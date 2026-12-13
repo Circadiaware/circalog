@@ -12,6 +12,15 @@ abstract interface class LocalStore {
 
   Future<Person> ensureDefaultPerson();
 
+  /// Every local person in creation order. Shared definitions are not people.
+  Future<List<Person>> people();
+
+  /// Inserts [person] unless its ID already exists, then returns the stored
+  /// person. Repeating the same ID never creates a second person.
+  Future<Person> createPerson(Person person);
+
+  Future<Person> renamePerson(PersonId personId, String displayName);
+
   Future<List<EventType>> ensureDefaultTypes();
 
   Future<CommitResult> apply(DiaryOperation operation);
