@@ -237,6 +237,52 @@ void main() {
     );
   });
 
+  test('a normal end closes an open interruption at the same instant', () async {
+    final path = await tempDatabasePath();
+    final store = await SqliteStore.open(path);
+    addTearDown(() async {
+      await store.close();
+      await removeDatabaseFiles(path);
+    });
+    final person = await store.ensureDefaultPerson();
+    await store.ensureDefaultTypes();
+    final opened = (await store.apply(
+      StartEvent(
+        operationId: OperationId('op-normal-end-start'),
+        personId: person.id,
+        requestedAt: DateTime.utc(2026, 12, 11, 22, 10),
+        typeId: const EventTypeId('t-sleep'),
+        start: atUtc(2026, 12, 11, 23, 10, 60, 'Europe/Paris'),
+      ),
+    ) as Committed).event;
+    final interrupted = await store.apply(
+      StartInterruption(
+        operationId: OperationId('op-normal-end-interruption'),
+        personId: person.id,
+        requestedAt: DateTime.utc(2026, 12, 12, 1, 0),
+        eventId: opened.id,
+        start: atUtc(2026, 12, 12, 2, 0, 60, 'Europe/Paris'),
+        expectedRevision: opened.revisionId,
+      ),
+    );
+    final current = (interrupted as Committed).event;
+    final ended = await store.apply(
+      EndEvent(
+        operationId: OperationId('op-normal-end-end'),
+        personId: person.id,
+        requestedAt: DateTime.utc(2026, 12, 12, 6, 10),
+        eventId: current.id,
+        end: atUtc(2026, 12, 12, 7, 10, 60, 'Europe/Paris'),
+        expectedRevision: current.revisionId,
+      ),
+    );
+    expect(ended, isA<Committed>());
+    final gaps = await store.interruptionsFor(current.id);
+    expect(gaps.single.end, isNotNull);
+    expect(gaps.single.end!.utc, (ended as Committed).event.end!.utc);
+    expect(gaps.single.knownDuration, const Duration(hours: 5, minutes: 10));
+  });
+
   test('two independent open starts both remain and one end leaves the other', () async {
     final path = await tempDatabasePath();
     final store = await SqliteStore.open(path);

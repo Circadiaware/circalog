@@ -740,6 +740,9 @@ final class SqliteStore implements LocalStore {
       'revision_id',
       'parent_revision_id',
     ]);
+    // A normal End is also a wake: if an interruption is still open, close it
+    // at the same instant so the closed night never carries a dangling gap.
+    _closeOpenInterruptions(event.id, operation.end);
     _insertRevision(updated, 'end');
     _insertOperation(operation, event.id, 'end');
     return Committed(updated);
@@ -927,17 +930,7 @@ final class SqliteStore implements LocalStore {
     ]);
     // "End at wake" closes every still-open interruption at the same instant;
     // no resume is invented and no gap is left dangling.
-    _database.execute(
-      'UPDATE event_interruptions SET end_utc = ?, end_offset_minutes = ?, '
-      'end_zone = ? WHERE event_id = ? AND end_utc IS NULL '
-      'AND placement_unknown = 0',
-      <Object?>[
-        operation.wake.utc.toIso8601String(),
-        operation.wake.offsetMinutes,
-        operation.wake.zoneName,
-        event.id.value,
-      ],
-    );
+    _closeOpenInterruptions(event.id, operation.wake);
     _insertRevision(updated, 'end-at-wake');
     _insertOperation(operation, event.id, 'end-at-wake');
     return Committed(updated);
@@ -1155,6 +1148,22 @@ final class SqliteStore implements LocalStore {
       modifiedAtUtc: operation.requestedAt,
       revisionId: RevisionId(newId()),
       parentRevisionId: event.revisionId,
+    );
+  }
+
+  /// Closes every open dated interruption of an event at [at]. Used by both the
+  /// normal End and End at wake, so no closed night keeps an open gap.
+  void _closeOpenInterruptions(EventId eventId, Instant at) {
+    _database.execute(
+      'UPDATE event_interruptions SET end_utc = ?, end_offset_minutes = ?, '
+      'end_zone = ? WHERE event_id = ? AND end_utc IS NULL '
+      'AND placement_unknown = 0',
+      <Object?>[
+        at.utc.toIso8601String(),
+        at.offsetMinutes,
+        at.zoneName,
+        eventId.value,
+      ],
     );
   }
 

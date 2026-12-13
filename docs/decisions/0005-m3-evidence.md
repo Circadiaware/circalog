@@ -18,23 +18,24 @@
 | `6ba6d7c2ecc8b10a233b99df575896e4f9efdda7` | feat(sleep): add explicit stages without inferred onset |
 | `ecabaec2447b404c119772d879eaba829f5eb38c` | feat(sleep): add interruptions and overlap handling |
 | `3abe782ca33eda1337a7d4e7b8f1cd0fceaa5973` | fix(correction): preserve endpoints and flag out-of-range gaps |
+| the fourth functional commit on this branch | fix(sleep): close an open interruption when the night ends |
 
-The chronological arithmetic from main `ce803a3` (version 0.12.1+4) is two features and one fix. The release commit after this record carries 0.14.1+5; the build number is incremented once by that version commit and is not derived from SemVer.
+The chronological arithmetic from main `ce803a3` (version 0.12.1+4) is two features and two fixes. The release commit after this record carries 0.14.2+6; the build number is incremented once by that version commit and is not derived from SemVer.
 
 ## Commands and results
 
 | Command | Result |
 |---|---|
 | `flutter analyze` | No issues found. |
-| `flutter test` | 98 tests passed. |
+| `flutter test` | 99 tests passed. |
 | `flutter test test/data/migration_test.dart` | 2 tests passed: a version 1 database and a version 4 M2 database both migrated to version 7 with every value preserved. |
 | `flutter test integration_test/start_sleep_test.dart -d windows` | Passed; the first process started Sleep in its dedicated test database. |
 | `flutter test integration_test/end_sleep_test.dart -d windows` | Passed; the second process found the open Sleep, ended it once, corrected only the start and kept the end fixed. |
 | `flutter test integration_test/m2_journey_test.dart -d windows` | 2 tests passed; profiles, entry details, Undo and Delete still work after the M3 schema changes. |
 | `flutter test integration_test/m3_journey_test.dart -d windows` | 1 test passed; four stages, a dated gap, an unknown placement, an anchored correction with an out-of-range flag, and an end at wake all ran through the Windows UI. |
 | `flutter build windows --release` | Built `build/windows/x64/runner/Release/circalog.exe`. |
-| `dart run tool/semver.dart --apply --before-merge` | Base `ce803a3` 0.12.1+4; three qualifying commits; computed 0.14.1 and wrote 0.14.1+5. |
-| `dart run tool/semver.dart --check --before-merge` | PASS: 0.14.1 matches the chronological arithmetic; build 5 is independent. |
+| `dart run tool/semver.dart --apply --before-merge` | The first pass on the three initial commits computed 0.14.1 and wrote 0.14.1+5. The later integrity fix adds one patch; the second release uses `--base` at the first release commit and writes 0.14.2+6. |
+| `dart run tool/semver.dart --check --base` at the first release commit | PASS: 0.14.2 matches the chronological arithmetic; build 6 is independent. |
 | SHA-256 of the real application-support database before and after all M3 Windows journeys | `[verified unchanged before and after testing using SHA-256; exact fingerprint omitted]` before and after; exact size omitted and modification time unchanged. |
 
 Database integrity: the M3 journey finishes with `PRAGMA integrity_check` returning `ok` and `PRAGMA foreign_key_check` returning no rows. The migration tests run the same checks after reopening each migrated file. The M1 end process also checks the same database after its correction.
@@ -47,7 +48,8 @@ Database integrity: the M3 journey finishes with `PRAGMA integrity_check` return
 - Open bedtime-only event: an in-bed stage can be stored without inventing a sleep start; a wake or out-of-bed stage on an open event is rejected because no end exists yet.
 - Known interruption: a 02:00 to 02:20 gap is dated, ordered, and cut from the night, leaving 7 h 40 of an 8 h night.
 - Unknown placement: "about 20 min" is stored as a labelled duration with null start and end. It is reported separately as uncertain and is never drawn as a notch or subtracted by guessing its position.
-- Interruption actions: Start interruption, Resume sleep and End at wake act on the selected event ID. End at wake closes the night and every still-open interruption at the same wake instant without inventing a resume.
+- Interruption actions: Start interruption, Resume sleep and End at wake act on the selected event ID. End at wake closes the night and every still-open interruption at the same wake instant without inventing a resume. A normal End while an interruption is open also closes that interruption at the end instant, so no closed night keeps a dangling gap.
+- Fix after the first Windows validation: the dedicated M3 journey proved the end-at-wake path, but the ordinary End path was not covered. The follow-up test now proves that a normal end closes an open interruption at the end instant and leaves no dangling row; this is why the accumulated version has a second fix and a second release commit.
 - Ordering and overlap: interruptions added out of order are ordered by start on read; a meal overlapping Sleep does not end or merge either record; two independent open starts both remain, and ending one leaves the other open.
 - Manual entry: a closed manual Sleep entry does not close a running Sleep tile.
 - Anchored correction: moving the start ten minutes earlier changes only the start. The end and the dated 02:00 to 02:20 gap keep their exact instants. Without the explicit anchor flag, a correction on an event with dated gaps is refused and writes nothing.
