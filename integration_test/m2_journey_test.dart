@@ -15,6 +15,9 @@ import 'support.dart';
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
+  // Flutter 3.50.3 Windows teardown flips platform semantics true after the
+  // tester-owned handle is disposed, tripping the SemanticsHandle assertion and
+  // crashing flutter_windows.dll. Widget tests still cover semantics.
   testWidgets('profiles stay isolated and the selection survives reopen', (
     tester,
   ) async {
@@ -91,8 +94,9 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
     deleteDatabaseFiles(path);
-  });
+  }, semanticsEnabled: false);
 
+  // Same Flutter 3.50.3 Windows teardown workaround as above.
   testWidgets('questions, Undo and Delete work through the Windows UI', (
     tester,
   ) async {
@@ -240,7 +244,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
     deleteDatabaseFiles(path);
-  });
+  }, semanticsEnabled: false);
 }
 
 Future<void> _openPeople(WidgetTester tester) async {

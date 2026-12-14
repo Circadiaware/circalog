@@ -10,6 +10,9 @@ import 'support.dart';
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
+  // Flutter 3.50.3 Windows teardown flips platform semantics true after the
+  // tester-owned handle is disposed, tripping the SemanticsHandle assertion and
+  // crashing flutter_windows.dll. Widget tests still cover semantics.
   testWidgets('first process starts sleep and records the open entry', (
     tester,
   ) async {
@@ -36,5 +39,5 @@ void main() {
     expect(events.single.typeId.value, 't-sleep');
     expect(events.single.end, isNull);
     await verification.close();
-  });
+  }, semanticsEnabled: false);
 }
