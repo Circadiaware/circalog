@@ -312,4 +312,64 @@ abstract final class CircalogStrings {
   static const String wakeTimeAndLight = 'Wake time + light';
 
   static String graphPlotSemantics(String person) => '$person diary graph';
+
+  // Analysis: wake views and statistics (M6).
+  static const String analysisTitle = 'Analysis';
+  static const String analysisGraphZone = 'Graph zone';
+  static const String statisticsTitle = 'Statistics';
+  static const String statsDurationsTitle = 'Durations';
+  static const String statsUnitHours = 'Hours';
+  static const String statsUnitClockChange = 'Clock change';
+  static const String statsWakeChangeTitle = 'Wake-time change';
+  static const String statsNoClockChanges = 'No clock changes yet.';
+  static const String statsByTypeTitle = 'By type';
+  static const String statsByTagTitle = 'By tag';
+  static const String statsNoExclusions = 'No exclusions.';
+  static const String statsExclusionOpen =
+      'Open interval — not counted as complete';
+  static const String statsExclusionDisputed =
+      'Disputed night — excluded from settled totals';
+  static const String statsExcludedCount = 'Excluded';
+  static const String statsNoEntries = 'No entries to summarise yet.';
+  static const String statsNoDurationData = 'No completed intervals yet.';
+
+  static String statsExcludedTitle(int count) => '$statsExcludedCount ($count)';
+
+  static String statsEntryCount(String name, int count) =>
+      '$name · $count ${count == 1 ? 'entry' : 'entries'}';
+
+  static String formatHours(double value) => '${_trimNumber(value)} h';
+
+  static String _trimNumber(double value) {
+    final rounded = (value * 100).round() / 100;
+    var text = rounded.toStringAsFixed(2);
+    while (text.endsWith('0') && !text.endsWith('.0')) {
+      text = text.substring(0, text.length - 1);
+    }
+    return text;
+  }
+
+  static String _trimMinutes(double value) {
+    final text = _trimNumber(value);
+    return text.endsWith('.0') ? text.substring(0, text.length - 2) : text;
+  }
+
+  static String formatSignedMinutes(double value) {
+    final rounded = (value * 100).round() / 100;
+    final sign = rounded > 0 ? '+' : '';
+    return '$sign${_trimMinutes(rounded)} min';
+  }
+
+  static String formatMinutes(double value) => '${_trimMinutes(value)} min';
+
+  static String hoursSummary(double mean, double median, double iqr) {
+    return 'Mean ${formatHours(mean)} · Median ${formatHours(median)} · '
+        'IQR ${formatHours(iqr)}';
+  }
+
+  static String clockChangeSummary(double mean, double median, double iqr) {
+    return 'Mean ${formatSignedMinutes(mean)} · '
+        'Median ${formatSignedMinutes(median)} · '
+        'IQR ${formatMinutes(iqr)}';
+  }
 }

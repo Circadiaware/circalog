@@ -12,6 +12,7 @@ import '../../domain/event_type.dart';
 import '../../domain/graph_model.dart';
 import '../../domain/ids.dart';
 import '../../domain/person.dart';
+import '../analysis/analysis_screen.dart';
 import '../editor/event_editor.dart';
 import 'graph_controller.dart';
 import 'graph_painter.dart';
@@ -222,6 +223,11 @@ class GraphScreenState extends State<GraphScreen> {
         key: const Key('graph-view-settings'),
         onPressed: () => _openViewSettings(controller),
         child: const Text(CircalogStrings.personalView),
+      ),
+      OutlinedButton(
+        key: const Key('graph-analysis'),
+        onPressed: () => _openAnalysis(controller),
+        child: const Text(CircalogStrings.analysisTitle),
       ),
     ];
     return Padding(
@@ -533,6 +539,25 @@ class GraphScreenState extends State<GraphScreen> {
     await showDialog<void>(
       context: context,
       builder: (context) => _GraphFilterDialog(controller: controller),
+    );
+  }
+
+  Future<void> _openAnalysis(GraphController controller) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (context) => AnalysisScreen(
+          store: widget.store,
+          person: widget.person,
+          types: widget.types,
+          clock: widget.clock,
+          zone: controller.zone,
+          filters: controller.filters,
+          onChanged: () {
+            unawaited(controller.refresh());
+            widget.onChanged?.call();
+          },
+        ),
+      ),
     );
   }
 
