@@ -103,6 +103,11 @@ void main() {
     // not a container for the Night controls or the tiles.
     expect(node.rect.width, lessThan(250));
     expect(node.rect.height, lessThan(120));
+    final buttonNode = tester.getSemantics(
+      find.byKey(const Key('person-switcher')),
+    );
+    expect(buttonNode.rect.width, lessThan(250));
+    expect(buttonNode.rect.height, lessThan(120));
 
     final switcherRect = tester.getRect(
       find.byKey(const Key('person-switcher')),

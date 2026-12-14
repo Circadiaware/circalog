@@ -13,6 +13,7 @@ import '../../domain/event_type.dart';
 import '../../domain/ids.dart';
 import '../../domain/instant.dart';
 import '../../domain/interruption.dart';
+import '../../domain/person.dart';
 import '../../domain/question.dart';
 import '../log/log_controller.dart';
 
@@ -195,71 +196,49 @@ class _PersonHeader extends StatelessWidget {
           ),
           VisibleFocusScope(
             ringKey: const Key('focus-ring-person'),
-            child: PopupMenuButton<Object>(
-              key: const Key('person-switcher'),
-              tooltip: CircalogStrings.switchPerson,
-              onSelected: (value) {
-                if (value == _managePeople) {
-                  onManagePeople?.call();
-                } else {
-                  controller.switchPerson(value as PersonId);
-                }
-              },
-              itemBuilder: (context) => <PopupMenuEntry<Object>>[
-                for (final candidate in controller.people)
-                  PopupMenuItem<Object>(
-                    key: Key('switch-${candidate.id.value}'),
-                    value: candidate.id,
-                    child: Row(
-                      children: <Widget>[
-                        if (candidate.id == person.id) ...<Widget>[
-                          const Icon(Icons.check, size: 18),
-                          const SizedBox(width: 8),
+            child: Builder(
+              builder: (buttonContext) => TextButton(
+                key: const Key('person-switcher'),
+                style: TextButton.styleFrom(
+                  padding: EdgeInsets.zero,
+                  minimumSize: const Size(48, 48),
+                  foregroundColor: Theme.of(context).colorScheme.onSurface,
+                ),
+                onPressed: () => _openPersonMenu(buttonContext, person),
+                // The visible name and arrow are replaced by one complete
+                // spoken label, so a screen reader says whose diary is open and
+                // what the control does instead of reading an unexplained
+                // name. The button owns the tap action and is bounded to the
+                // switcher; the label container never absorbs the Night badge.
+                child: Semantics(
+                  container: true,
+                  label: formatSemanticsLabel(<String>[
+                    person.displayName,
+                    CircalogStrings.switchPersonSpoken,
+                  ]),
+                  child: ExcludeSemantics(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 12,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            person.displayName,
+                            key: const Key('log-person'),
+                            style: Theme.of(context).textTheme.titleMedium
+                                ?.copyWith(
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurface,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
+                          const Icon(Icons.arrow_drop_down),
                         ],
-                        Text(candidate.displayName),
-                      ],
-                    ),
-                  ),
-                const PopupMenuDivider(),
-                if (onManagePeople != null)
-                  const PopupMenuItem<Object>(
-                    key: Key('manage-people'),
-                    value: _managePeople,
-                    child: Text(CircalogStrings.managePeople),
-                  ),
-              ],
-              // The visible name and arrow are replaced by one complete spoken
-              // label, so a screen reader says whose diary is open and what the
-              // control does instead of reading an unexplained name. The
-              // container keeps this node bounded to the switcher: without it
-              // the label merges into an ancestor button whose bounds cover the
-              // Log body, and the Night badge joins the same sentence.
-              child: Semantics(
-                container: true,
-                label: formatSemanticsLabel(<String>[
-                  person.displayName,
-                  CircalogStrings.switchPersonSpoken,
-                ]),
-                child: ExcludeSemantics(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 4,
-                      vertical: 12,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Text(
-                          person.displayName,
-                          key: const Key('log-person'),
-                          style: Theme.of(context).textTheme.titleMedium
-                              ?.copyWith(
-                                color: Theme.of(context).colorScheme.onSurface,
-                                fontWeight: FontWeight.w600,
-                              ),
-                        ),
-                        const Icon(Icons.arrow_drop_down),
-                      ],
+                      ),
                     ),
                   ),
                 ),
@@ -306,6 +285,64 @@ class _PersonHeader extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  /// Opens the person menu from a bounded button. Using showMenu keeps the
+  /// button's semantics node limited to the switcher control; a PopupMenuButton
+  /// here produced a body-sized button node that contained the Night controls
+  /// and the tiles.
+  Future<void> _openPersonMenu(BuildContext context, Person person) async {
+    final box = context.findRenderObject() as RenderBox?;
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (box == null || overlay == null) {
+      return;
+    }
+    final position = RelativeRect.fromRect(
+      Rect.fromPoints(
+        box.localToGlobal(Offset.zero, ancestor: overlay),
+        box.localToGlobal(box.size.bottomRight(Offset.zero), ancestor: overlay),
+      ),
+      Offset.zero & overlay.size,
+    );
+    final selected = await showMenu<Object>(
+      context: context,
+      position: position,
+      items: _personMenuItems(person),
+    );
+    if (selected == null) {
+      return;
+    }
+    if (selected == _managePeople) {
+      onManagePeople?.call();
+    } else {
+      controller.switchPerson(selected as PersonId);
+    }
+  }
+
+  List<PopupMenuEntry<Object>> _personMenuItems(Person person) {
+    return <PopupMenuEntry<Object>>[
+      for (final candidate in controller.people)
+        PopupMenuItem<Object>(
+          key: Key('switch-${candidate.id.value}'),
+          value: candidate.id,
+          child: Row(
+            children: <Widget>[
+              if (candidate.id == person.id) ...<Widget>[
+                const Icon(Icons.check, size: 18),
+                const SizedBox(width: 8),
+              ],
+              Text(candidate.displayName),
+            ],
+          ),
+        ),
+      const PopupMenuDivider(),
+      if (onManagePeople != null)
+        const PopupMenuItem<Object>(
+          key: Key('manage-people'),
+          value: _managePeople,
+          child: Text(CircalogStrings.managePeople),
+        ),
+    ];
   }
 }
 
