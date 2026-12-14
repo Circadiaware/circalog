@@ -9,6 +9,7 @@ import '../domain/event.dart';
 import '../domain/event_type.dart';
 import '../features/editor/editor_controller.dart';
 import '../features/editor/event_editor.dart';
+import '../features/graph/graph_screen.dart';
 import '../features/history/history_screen.dart';
 import '../features/log/log_controller.dart';
 import '../features/log/log_screen.dart';
@@ -160,7 +161,16 @@ class _CircalogAppState extends State<CircalogApp> {
               )
             else
               null,
-            null,
+            if (currentPerson != null)
+              GraphScreen(
+                store: controller.store,
+                person: currentPerson,
+                types: controller.types,
+                clock: controller.clock,
+                onChanged: () => unawaited(controller.load()),
+              )
+            else
+              null,
             MoreScreen(controller: controller),
           ],
         );

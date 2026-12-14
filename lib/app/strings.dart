@@ -248,4 +248,65 @@ abstract final class CircalogStrings {
   }
 
   static String retryingReceipt(String time) => 'Retrying… $time';
+
+  // Graphs: the 24-hour diary as editor (M5).
+  static const String noon = 'Noon';
+  static const String midnight = 'Midnight';
+  static const String custom = 'Custom';
+  static const String customBoundary = 'Custom day boundary';
+  static const String hour = 'Hour';
+  static const String minute = 'Minute';
+  static const String apply = 'Apply';
+  static const String previous = 'Previous';
+  static const String next = 'Next';
+  static const String fit = 'Fit';
+  static const String zoom = 'Zoom';
+  static const String zoomOut = 'Zoom out';
+  static const String add = '+ Add';
+  static const String plot = 'Plot';
+  static const String list = 'List';
+  static const String filter = 'Filter';
+  static const String chooseRecord = 'Choose record';
+  static const String graphEditTitle = 'Edit entry';
+  static const String startMinusFive = 'Start −5 min';
+  static const String startPlusFive = 'Start +5 min';
+  static const String showAll = 'Show all';
+  static const String noBreaks = 'no breaks';
+  static const String hasBreaks = 'breaks';
+  static const String neighbourDays = 'Neighbouring days';
+  static const String saveView = 'Save view';
+  static const String viewName = 'View name';
+  static const String endpointMarkers = 'Endpoint markers';
+  static const String durationsLabel = 'Durations';
+  static const String pointsLabel = 'Points';
+  static const String labelsLabel = 'Labels';
+  static const String colourLabel = 'Colour';
+  static const String highlightTagLabel = 'Highlight tag';
+  static const String legendSettings = 'Legend settings';
+  static const String showAllFilters = 'Filter types, tags or answers';
+  static const String historySearch = 'Search entries';
+  static const String answerFilter = 'Answer';
+  static const String dateAndTime = 'Date and time';
+  static const String startDate = 'Start date';
+  static const String startTime = 'Start time';
+  static const String now = 'Now';
+  static const String redo = 'Redo';
+  static const String invalidDate = 'Use YYYY-MM-DD.';
+  static const String invalidTime = 'Use HH:MM.';
+  static const String chooseOccurrence =
+      'This local time happens twice. Choose which occurrence to keep.';
+  static const String firstOccurrence = 'First occurrence';
+  static const String secondOccurrence = 'Second occurrence';
+  static const String missingLocalTime =
+      'This local time is skipped by the zone change.';
+  static const String newEntry = 'New entry';
+  static const String entryType = 'Entry type';
+  static const String suggestionOneHour = 'One-hour suggestion';
+  static const String saveDraft = 'Save entry';
+  static const String gapsLabel = 'Gaps';
+  static const String editEntryShort = 'Edit';
+  static const String personalView = 'Personal view';
+  static const String wakeTimeAndLight = 'Wake time + light';
+
+  static String graphPlotSemantics(String person) => '$person diary graph';
 }
