@@ -5,6 +5,7 @@ import 'package:sqlite3/sqlite3.dart';
 
 import 'package:circalog/app/app.dart';
 import 'package:circalog/data/sqlite_store.dart';
+import 'package:circalog/domain/graph_model.dart';
 import 'package:circalog/domain/ids.dart';
 import 'package:circalog/domain/instant.dart';
 import 'package:circalog/domain/operation.dart';
@@ -152,6 +153,73 @@ void main() {
     await pumpUntilFound(tester, find.textContaining('23:00'));
     expect(find.textContaining('07:10'), findsWidgets);
     expect(find.textContaining('8 h 10'), findsWidgets);
+
+    // Graphs boundary checks: noon by default, midnight, custom 21:30 and back.
+    await tester.tap(find.text('Graphs').first);
+    await pumpUntilFound(tester, find.byKey(const Key('graph-paint')));
+    final boundaryState = tester.state<GraphScreenState>(
+      find.byType(GraphScreen),
+    );
+    final boundaryController = boundaryState.controller;
+    expect(boundaryController.boundaryMode, GraphWindowMode.noon);
+    expect(
+      boundaryController.zone.localAt(boundaryController.window.rowStartUtc(0)).hour,
+      12,
+    );
+    await tester.tap(find.byKey(const Key('graph-boundary-midnight')));
+    await tester.pumpAndSettle();
+    expect(boundaryController.boundaryMode, GraphWindowMode.midnight);
+    expect(
+      boundaryController.zone.localAt(boundaryController.window.rowStartUtc(0)).hour,
+      0,
+    );
+    await tester.tap(find.byKey(const Key('graph-boundary-custom')));
+    await pumpUntilFound(tester, find.byKey(const Key('graph-custom-hour')));
+    await tester.enterText(find.byKey(const Key('graph-custom-hour')), '21');
+    await tester.enterText(find.byKey(const Key('graph-custom-minute')), '30');
+    await tester.tap(find.byKey(const Key('graph-custom-apply')));
+    await tester.pumpAndSettle();
+    expect(boundaryController.boundaryMode, GraphWindowMode.custom);
+    expect(boundaryController.boundaryHour, 21);
+    expect(boundaryController.boundaryMinute, 30);
+    final customStart = boundaryController.zone.localAt(
+      boundaryController.window.rowStartUtc(0),
+    );
+    expect(customStart.hour, 21);
+    expect(customStart.minute, 30);
+    await tester.tap(find.byKey(const Key('graph-boundary-noon')));
+    await tester.pumpAndSettle();
+    expect(boundaryController.boundaryMode, GraphWindowMode.noon);
+    expect(
+      boundaryController.zone.localAt(boundaryController.window.rowStartUtc(0)).hour,
+      12,
+    );
+
+    // Select the corrected bar, then verify enlarged text simulation at the
+    // narrow full editor and wide plot/editor pair without overflow.
+    final correctedGeometry = boundaryController.geometryFor(
+      tester.getSize(find.byKey(const Key('graph-paint'))),
+    );
+    final correctedRect = correctedGeometry.rects[sleep.id];
+    expect(correctedRect, isNotNull);
+    final correctedOrigin = tester.getTopLeft(
+      find.byKey(const Key('graph-paint')),
+    );
+    await tester.tapAt(correctedOrigin + correctedRect!.center);
+    await pumpUntilFound(tester, find.byKey(const Key('graph-nudge-minus')));
+    tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+    await tester.binding.setSurfaceSize(const Size(400, 800));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const Key('graph-neighbour-preview')), findsOneWidget);
+    expect(find.byKey(const Key('editor-start')), findsOneWidget);
+    await tester.binding.setSurfaceSize(const Size(1200, 800));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const Key('graph-paint')), findsOneWidget);
+    expect(find.byKey(const Key('graph-editor-pane')), findsOneWidget);
+    tester.platformDispatcher.clearTextScaleFactorTestValue();
+    await tester.pumpAndSettle();
 
     final raw = sqlite3.open(path);
     expect(raw.select('PRAGMA integrity_check').first.values.first, 'ok');
