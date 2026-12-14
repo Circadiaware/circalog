@@ -76,7 +76,14 @@ class _EventEditorState extends State<EventEditor> {
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_onControllerChanged);
       widget.controller.addListener(_onControllerChanged);
+      _startTextTouched = false;
+      _tagQuery = '';
+      _tagSearch.clear();
       _syncStartField(force: true);
+      // The wide Graphs editor keeps this widget mounted while replacing its
+      // controller. The replacement starts with empty details; load its tags,
+      // links, questions, stages and dated gaps before it can be saved.
+      unawaited(widget.controller.loadDetails());
     }
   }
 
@@ -156,7 +163,11 @@ class _EventEditorState extends State<EventEditor> {
           appBar: AppBar(title: const Text(CircalogStrings.editEntry)),
           body: SingleChildScrollView(
             padding: const EdgeInsets.all(16),
-            child: Column(
+            child: KeyedSubtree(
+              key: ValueKey<String>(
+                'editor-body-${controller.current.id.value}',
+              ),
+              child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
               Text(
@@ -407,6 +418,7 @@ class _EventEditorState extends State<EventEditor> {
                 ],
               ],
               ],
+              ),
             ),
           ),
           bottomNavigationBar: SafeArea(
@@ -747,7 +759,13 @@ class _StageFieldState extends State<_StageField> {
   @override
   void didUpdateWidget(covariant _StageField oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_edited) {
+    if (oldWidget.controller != widget.controller) {
+      _edited = false;
+      final next = _label();
+      if (_field.text != next) {
+        _field.text = next;
+      }
+    } else if (!_edited) {
       final next = _label();
       if (_field.text != next) {
         _field.text = next;
