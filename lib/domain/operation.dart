@@ -36,6 +36,24 @@ final class StartEvent extends DiaryOperation {
   final Instant start;
 }
 
+/// Creates one event with its complete endpoints in a single transaction. A
+/// dated interval draft uses this operation so an interrupted, failed or
+/// retried save can never leave a duplicate start or an orphan open event.
+final class CreateEvent extends DiaryOperation {
+  CreateEvent({
+    required super.operationId,
+    required super.personId,
+    required super.requestedAt,
+    required this.typeId,
+    required this.start,
+    this.end,
+  });
+
+  final EventTypeId typeId;
+  final Instant start;
+  final Instant? end;
+}
+
 /// Ends an open interval. The expected revision prevents overwriting a newer
 /// change.
 final class EndEvent extends DiaryOperation {

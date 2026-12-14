@@ -23,8 +23,19 @@ import 'graph_painter.dart';
 /// A dated draft opened on the plot or through + Add. An interval starts with a
 /// one-hour suggestion; an instant has no end.
 final class GraphDraft {
-  const GraphDraft({required this.typeId, required this.start, this.end});
+  const GraphDraft({
+    required this.operationId,
+    required this.requestedAt,
+    required this.typeId,
+    required this.start,
+    this.end,
+  });
 
+  /// Stable operation identity for the whole draft. Retries and replays after
+  /// an uncertain acknowledgement reuse it, so the store returns the original
+  /// event instead of creating a duplicate.
+  final OperationId operationId;
+  final DateTime requestedAt;
   final EventTypeId typeId;
   final Instant start;
   final Instant? end;
@@ -36,6 +47,8 @@ final class GraphDraft {
     bool clearEnd = false,
   }) {
     return GraphDraft(
+      operationId: operationId,
+      requestedAt: requestedAt,
       typeId: typeId ?? this.typeId,
       start: start ?? this.start,
       end: clearEnd ? null : (end ?? this.end),
@@ -639,7 +652,13 @@ class GraphController extends ChangeNotifier {
     selectedMinute = targetMinute;
     _setEditor(null);
     selectedId = null;
-    draft = GraphDraft(typeId: typeIdValue, start: start, end: end);
+    draft = GraphDraft(
+      operationId: OperationId(newId()),
+      requestedAt: clock.now().utc,
+      typeId: typeIdValue,
+      start: start,
+      end: end,
+    );
     draftIssue = null;
     notifyListeners();
     return draft!;
@@ -758,44 +777,28 @@ class GraphController extends ChangeNotifier {
       return false;
     }
     try {
-      final requested = clock.now().utc;
-      final started = await store.apply(
-        StartEvent(
-          operationId: OperationId(newId()),
+      // One transaction creates the complete event with both endpoints and
+      // records the operation receipt. The draft's stable operation ID makes
+      // retries and replays after an uncertain acknowledgement idempotent;
+      // there is never an intermediate open start to orphan.
+      final result = await store.apply(
+        CreateEvent(
+          operationId: current.operationId,
           personId: person.id,
-          requestedAt: requested,
+          requestedAt: current.requestedAt,
           typeId: current.typeId,
           start: current.start,
+          end: type.isInterval ? current.end : null,
         ),
       );
-      if (started is! Committed && started is! AlreadyApplied) {
+      if (result is! Committed && result is! AlreadyApplied) {
         draftIssue = CircalogStrings.changeNotSaved;
         notifyListeners();
         return false;
       }
-      var event = started is Committed
-          ? started.event
-          : (started as AlreadyApplied).event;
-      if (type.isInterval && current.end != null) {
-        final ended = await store.apply(
-          EndEvent(
-            operationId: OperationId(newId()),
-            personId: person.id,
-            requestedAt: clock.now().utc,
-            eventId: event.id,
-            end: current.end!,
-            expectedRevision: event.revisionId,
-          ),
-        );
-        if (ended is! Committed && ended is! AlreadyApplied) {
-          draftIssue = CircalogStrings.changeNotSaved;
-          notifyListeners();
-          return false;
-        }
-        event = ended is Committed
-            ? ended.event
-            : (ended as AlreadyApplied).event;
-      }
+      final event = result is Committed
+          ? result.event
+          : (result as AlreadyApplied).event;
       draft = null;
       draftIssue = null;
       await refresh();

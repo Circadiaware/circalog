@@ -645,6 +645,7 @@ final class SqliteStore implements LocalStore {
 
   CommitResult _applyUnchecked(DiaryOperation operation) {
     return switch (operation) {
+      CreateEvent() => _applyCreateEvent(operation),
       StartEvent() => _applyStart(operation),
       EndEvent() => _applyEnd(operation),
       CorrectStart() => _applyCorrectStart(operation),
@@ -663,6 +664,42 @@ final class SqliteStore implements LocalStore {
       DeleteEvent() => _applyRetract(operation, 'delete'),
       RestoreEvent() => _applyRestore(operation),
     };
+  }
+
+  /// Creates a complete event (instant, closed interval or open interval) and
+  /// its revision and operation receipt in the single transaction owned by
+  /// [apply]. The receipt makes replay after an uncertain acknowledgement or
+  /// process restart idempotent.
+  CommitResult _applyCreateEvent(CreateEvent operation) {
+    if (_personById(operation.personId.value) == null) {
+      return const Rejected(
+        DiaryIssue('person', 'The person is not present on this device.'),
+      );
+    }
+    final type = _eventTypeById(operation.typeId.value);
+    if (type == null) {
+      return const Rejected(
+        DiaryIssue('type', 'The event type is not present on this device.'),
+      );
+    }
+    final event = EventRecord(
+      id: EventId(newId()),
+      personId: operation.personId,
+      typeId: operation.typeId,
+      start: operation.start,
+      end: operation.end,
+      createdAtUtc: operation.requestedAt,
+      modifiedAtUtc: operation.requestedAt,
+      revisionId: RevisionId(newId()),
+    );
+    final issue = event.validate(type);
+    if (issue != null) {
+      return Rejected(issue);
+    }
+    _insertEvent(event);
+    _insertRevision(event, 'create');
+    _insertOperation(operation, event.id, 'create');
+    return Committed(event);
   }
 
   CommitResult _applyStart(StartEvent operation) {
