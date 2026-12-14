@@ -9,8 +9,17 @@ import 'package:circalog/data/sqlite_store.dart';
 import 'support.dart';
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  // Test-harness workaround for the Flutter 3.50.3 Windows teardown crash:
+  // platform semantics flips true after the tester handle is disposed. The
+  // override below and semanticsEnabled:false on each testWidgets call keep the
+  // integration binding out of platform accessibility. Widget tests still cover
+  // semantics; real Windows Narrator/UIA enablement is not exercised here.
+  binding.platformDispatcher.semanticsEnabledTestValue = false;
 
+  // Flutter 3.50.3 Windows teardown flips platform semantics true after the
+  // tester-owned handle is disposed, tripping the SemanticsHandle assertion and
+  // crashing flutter_windows.dll. Widget tests still cover semantics.
   testWidgets('second process ends the open sleep and corrects its start', (
     tester,
   ) async {
@@ -36,6 +45,12 @@ void main() {
       await tester.tap(find.text('History').first);
       await pumpUntilFound(tester, find.text('Me · Sleep'));
       await tester.tap(find.text('Me · Sleep').first);
+      await tester.pumpAndSettle();
+      // Wide History selects the row and shows its detail pane; narrow History
+      // opens the full editor directly. Both routes end in the shared editor.
+      if (find.byKey(const Key('editor-start')).evaluate().isEmpty) {
+        await tester.tap(find.byKey(const Key('history-detail-edit')));
+      }
       await pumpUntilFound(tester, find.text('Edit entry'));
 
       final now = DateTime.now();
@@ -51,7 +66,7 @@ void main() {
       await tester.pump();
       expect(find.textContaining('End unchanged'), findsOneWidget);
       await tester.tap(find.byKey(const Key('editor-save')));
-      await pumpUntilGone(tester, find.text('Edit entry'));
+      await pumpUntilGone(tester, find.byKey(const Key('editor-start')));
       await pumpUntilFound(tester, find.textContaining('23:00'));
     } else {
       // A second run of this process finds no open sleep and must not invent
@@ -84,7 +99,7 @@ void main() {
     final foreignKeys = raw.select('PRAGMA foreign_key_check');
     expect(foreignKeys, isEmpty);
     raw.close();
-  });
+  }, semanticsEnabled: false);
 }
 
 Future<DateTime> _sleepEnd(String path) async {

@@ -19,6 +19,9 @@ abstract final class CircalogStrings {
 
   static const String peopleTitle = 'People';
   static const String switchPerson = 'Switch person';
+
+  /// Lower-case spoken phrase; it follows the person name inside a sentence.
+  static const String switchPersonSpoken = 'switch person';
   static const String managePeople = 'Manage people…';
   static const String addPerson = 'Add person';
   static const String renamePerson = 'Rename person';
@@ -70,8 +73,17 @@ abstract final class CircalogStrings {
   static const String edit = 'Edit';
   static const String undo = 'Undo';
   static const String oneTap = 'One tap';
+  static const String recentEntries = 'Recent entries';
+  static const String selectEntry =
+      'Select an entry to see its details.';
 
   static const String editEntry = 'Edit entry';
+  static const String entry = 'Entry';
+  static const String discardDraftTitle = 'Discard changes?';
+  static const String discardDraftBody =
+      'The changes to this entry have not been saved.';
+  static const String keepEditing = 'Keep editing';
+  static const String discard = 'Discard';
   static String personLabel(String name) => 'Person: $name';
   static const String save = 'Save';
   static const String cancel = 'Cancel';
@@ -216,6 +228,19 @@ abstract final class CircalogStrings {
 
   static String failedReceipt(String time) {
     return 'Not saved · Retry $time';
+  }
+
+  // Night keeps the person, action and status but drops every clock reading.
+  static const String nightMode = 'Night mode';
+  static const String night = 'Night';
+  static const String revealTime = 'Reveal time';
+  static const String hideTime = 'Hide time';
+  static const String notSavedNoTime = 'Not saved';
+  static const String retryingNoTime = 'Retrying…';
+  static const String interruptionStatus = 'Interruption saved';
+
+  static String savedReceiptNoTime(String person, String type) {
+    return '$person · $type saved';
   }
 
   static String endFailedReceipt(String time) {

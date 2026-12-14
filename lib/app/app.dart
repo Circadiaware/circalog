@@ -15,6 +15,7 @@ import '../features/log/log_screen.dart';
 import '../features/more/more_screen.dart';
 import '../features/more/profiles_screen.dart';
 import 'navigation_shell.dart';
+import 'night_mode.dart';
 import 'strings.dart';
 import 'theme.dart';
 
@@ -32,6 +33,10 @@ class CircalogApp extends StatefulWidget {
 
 class _CircalogAppState extends State<CircalogApp> {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+
+  /// The device-local Night setting lives above the shell so the whole app can
+  /// swap to the ink surface while Log hides the clock and elapsed labels.
+  final NightMode _nightMode = NightMode();
   LocalStore? _store;
   LogController? _controller;
   bool _loading = true;
@@ -57,6 +62,7 @@ class _CircalogAppState extends State<CircalogApp> {
     }
     try {
       final store = await SqliteStore.open(widget.databasePath);
+      _nightMode.loadFrom(store.settings);
       final controller = LogController(
         store: store,
         clock: const SystemClock(),
@@ -86,6 +92,7 @@ class _CircalogAppState extends State<CircalogApp> {
   @override
   void dispose() {
     _controller?.dispose();
+    _nightMode.dispose();
     final store = _store;
     if (store != null) {
       unawaited(store.close());
@@ -95,11 +102,14 @@ class _CircalogAppState extends State<CircalogApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: CircalogStrings.appTitle,
-      navigatorKey: _navigatorKey,
-      theme: circalogTheme(),
-      home: _buildHome(),
+    return ListenableBuilder(
+      listenable: _nightMode,
+      builder: (context, _) => MaterialApp(
+        title: CircalogStrings.appTitle,
+        navigatorKey: _navigatorKey,
+        theme: circalogTheme(night: _nightMode.enabled),
+        home: _buildHome(),
+      ),
     );
   }
 
@@ -136,6 +146,7 @@ class _CircalogAppState extends State<CircalogApp> {
           pages: <Widget?>[
             LogScreen(
               controller: controller,
+              nightMode: _nightMode,
               onEditEvent: _editEvent,
               onManagePeople: _openProfiles,
             ),

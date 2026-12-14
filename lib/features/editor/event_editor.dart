@@ -1,10 +1,11 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/format.dart';
+import '../../app/semantics.dart';
 import '../../app/strings.dart';
-import '../../app/theme.dart';
 import '../../domain/question.dart';
 import '../../domain/stage.dart';
 import 'editor_controller.dart';
@@ -24,7 +25,15 @@ class EventEditor extends StatefulWidget {
 class _EventEditorState extends State<EventEditor> {
   late final TextEditingController _startField;
   late final TextEditingController _tagSearch;
+  final FocusNode _cancelFocus = FocusNode(debugLabel: 'editor-cancel');
+  final FocusNode _saveFocus = FocusNode(debugLabel: 'editor-save');
   String _tagQuery = '';
+
+  /// True when the start field holds text that does not parse into the draft
+  /// model. It is still an unsaved change, so Back must protect it.
+  bool _startTextTouched = false;
+
+  bool get _hasDraft => widget.controller.changed || _startTextTouched;
 
   @override
   void initState() {
@@ -40,6 +49,8 @@ class _EventEditorState extends State<EventEditor> {
   void dispose() {
     _startField.dispose();
     _tagSearch.dispose();
+    _cancelFocus.dispose();
+    _saveFocus.dispose();
     super.dispose();
   }
 
@@ -50,7 +61,22 @@ class _EventEditorState extends State<EventEditor> {
       builder: (context, _) {
         final controller = widget.controller;
         final end = controller.end;
-        return Scaffold(
+        return PopScope(
+          // System Back and the Escape shortcut share one guard: a changed
+          // draft is never discarded without an explicit answer.
+          canPop: !_hasDraft && !controller.saving,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop) {
+              unawaited(_requestClose());
+            }
+          },
+          child: CallbackShortcuts(
+            bindings: <ShortcutActivator, VoidCallback>{
+              const SingleActivator(LogicalKeyboardKey.escape): () {
+                unawaited(_requestClose());
+              },
+            },
+            child: Scaffold(
           appBar: AppBar(title: const Text(CircalogStrings.editEntry)),
           body: ListView(
             padding: const EdgeInsets.all(16),
@@ -70,6 +96,7 @@ class _EventEditorState extends State<EventEditor> {
                   helperText: CircalogStrings.draftFormat,
                 ),
                 onChanged: (value) {
+                  _startTextTouched = true;
                   final parsed = _parseWallClock(value);
                   if (parsed == null) {
                     controller.setParseIssue(CircalogStrings.draftFormat);
@@ -95,7 +122,7 @@ class _EventEditorState extends State<EventEditor> {
               Card(
                 key: const Key('editor-preview'),
                 elevation: 0,
-                color: CircalogColors.paper,
+                color: Theme.of(context).colorScheme.surface,
                 shape: RoundedRectangleBorder(
                   side: BorderSide(
                     color: Theme.of(context).colorScheme.outlineVariant,
@@ -206,28 +233,75 @@ class _EventEditorState extends State<EventEditor> {
             child: Row(
               children: <Widget>[
                 Expanded(
-                  child: OutlinedButton(
-                    key: const Key('editor-cancel'),
-                    onPressed: controller.saving
-                        ? null
-                        : () => Navigator.of(context).pop(false),
-                    child: const Text(CircalogStrings.cancel),
+                  child: VisibleFocus(
+                    node: _cancelFocus,
+                    ringKey: const Key('focus-ring-editor-cancel'),
+                    child: OutlinedButton(
+                      key: const Key('editor-cancel'),
+                      focusNode: _cancelFocus,
+                      onPressed: controller.saving
+                          ? null
+                          : () => unawaited(_requestClose()),
+                      child: const Text(CircalogStrings.cancel),
+                    ),
                   ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: FilledButton(
-                    key: const Key('editor-save'),
-                    onPressed: controller.canSave ? _save : null,
-                    child: const Text(CircalogStrings.save),
+                  child: VisibleFocus(
+                    node: _saveFocus,
+                    ringKey: const Key('focus-ring-editor-save'),
+                    child: FilledButton(
+                      key: const Key('editor-save'),
+                      focusNode: _saveFocus,
+                      onPressed: controller.canSave ? _save : null,
+                      child: const Text(CircalogStrings.save),
+                    ),
                   ),
                 ),
               ],
             ),
           ),
+            ),
+          ),
         );
       },
     );
+  }
+
+  /// Asks before discarding a changed draft. Both the visible Cancel action,
+  /// Escape and the system Back route converge here.
+  Future<void> _requestClose() async {
+    if (widget.controller.saving) {
+      return;
+    }
+    if (!_hasDraft) {
+      Navigator.of(context).pop(false);
+      return;
+    }
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        key: const Key('discard-draft'),
+        title: const Text(CircalogStrings.discardDraftTitle),
+        content: const Text(CircalogStrings.discardDraftBody),
+        actions: <Widget>[
+          TextButton(
+            key: const Key('discard-keep'),
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text(CircalogStrings.keepEditing),
+          ),
+          FilledButton(
+            key: const Key('discard-confirm'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text(CircalogStrings.discard),
+          ),
+        ],
+      ),
+    );
+    if (discard == true && mounted) {
+      Navigator.of(context).pop(false);
+    }
   }
 
   Widget _stagesSection(BuildContext context, EditorController controller) {

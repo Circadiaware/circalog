@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/format.dart';
+import '../../app/responsive.dart';
 import '../../app/strings.dart';
 import '../../data/local_store.dart';
 import '../../domain/clock.dart';
@@ -41,6 +42,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
   Map<EventId, EventDetails> _details = const <EventId, EventDetails>{};
   Set<EventId> _incomplete = const <EventId>{};
   bool _showDeleted = false;
+
+  /// The row selected in the wide detail pane. It survives a resize and is
+  /// cleared when the person changes or the entry is no longer listed.
+  EventId? _selectedId;
   bool _loading = true;
   String? _error;
 
@@ -59,6 +64,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         _events = const <EventRecord>[];
         _details = const <EventId, EventDetails>{};
         _incomplete = const <EventId>{};
+        _selectedId = null;
         _loading = true;
         _error = null;
       });
@@ -86,6 +92,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
         _events = events;
         _details = details;
         _incomplete = incomplete;
+        if (_selectedId != null &&
+            !events.any((event) => event.id == _selectedId)) {
+          _selectedId = null;
+        }
         _loading = false;
         _error = null;
       });
@@ -128,100 +138,196 @@ class _HistoryScreenState extends State<HistoryScreen> {
         ),
       );
     }
-    return Column(
-      children: <Widget>[
-        SwitchListTile(
-          key: const Key('history-show-deleted'),
-          title: const Text(CircalogStrings.showDeleted),
-          value: _showDeleted,
-          onChanged: (value) {
-            setState(() {
-              _showDeleted = value;
-              _loading = true;
-            });
-            _load();
-          },
-        ),
-        const Divider(height: 1),
-        Expanded(
-          child: _events.isEmpty
-              ? const Center(child: Text(CircalogStrings.emptyHistory))
-              : ListView.separated(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  itemCount: _events.length,
-                  separatorBuilder: (context, index) =>
-                      const Divider(height: 1),
-                  itemBuilder: (context, index) {
-                    final event = _events[index];
-                    final type = _typeFor(event.typeId);
-                    final details = _details[event.id];
-                    final incomplete = _incomplete.contains(event.id);
-                    final deleted = event.isDeleted;
-                    return ListTile(
-                      key: Key('history-${event.id.value}'),
-                      title: Text(
-                        '${widget.person.displayName} · '
-                        '${type?.name ?? 'Entry'}'
-                        '${deleted ? ' · ${CircalogStrings.deleted}' : ''}',
-                      ),
-                      subtitle: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(_timeLine(event)),
-                          if (details != null && details.tags.isNotEmpty)
-                            Text(
-                              CircalogStrings.tagsLine(
-                                details.tags
-                                    .map((tag) => tag.name)
-                                    .join(', '),
-                              ),
-                              key: Key('history-tags-${event.id.value}'),
-                            ),
-                        ],
-                      ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          if (deleted)
-                            IconButton(
-                              key: Key(
-                                'history-restore-${event.id.value}',
-                              ),
-                              tooltip: CircalogStrings.restore,
-                              icon: const Icon(Icons.restore_from_trash),
-                              onPressed: () => _restore(event),
-                            )
-                          else ...<Widget>[
-                            if (incomplete)
-                              Padding(
-                                padding: const EdgeInsets.only(right: 8),
-                                child: Badge(
-                                  key: Key(
-                                    'history-incomplete-${event.id.value}',
-                                  ),
-                                  label: const Text(
-                                    CircalogStrings.incomplete,
-                                  ),
-                                ),
-                              ),
-                            IconButton(
-                              key: Key('history-delete-${event.id.value}'),
-                              tooltip: CircalogStrings.deleteEntry,
-                              icon: const Icon(Icons.delete_outline),
-                              onPressed: () => _delete(event),
-                            ),
-                            const Icon(Icons.chevron_right),
-                          ],
-                        ],
-                      ),
-                      onTap: deleted
-                          ? null
-                          : () => _openEditor(event, type),
-                    );
-                  },
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wide = constraints.maxWidth >= circalogWideBreakpoint;
+        return Column(
+          children: <Widget>[
+            SwitchListTile(
+              key: const Key('history-show-deleted'),
+              title: const Text(CircalogStrings.showDeleted),
+              value: _showDeleted,
+              onChanged: (value) {
+                setState(() {
+                  _showDeleted = value;
+                  _loading = true;
+                });
+                _load();
+              },
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: ResponsivePanes(
+                secondaryWidth: 360,
+                primary: _buildList(wide),
+                secondary: _buildDetail(context),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildList(bool wide) {
+    if (_events.isEmpty) {
+      return const Center(child: Text(CircalogStrings.emptyHistory));
+    }
+    return ListView.separated(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      itemCount: _events.length,
+      separatorBuilder: (context, index) => const Divider(height: 1),
+      itemBuilder: (context, index) {
+        final event = _events[index];
+        final type = _typeFor(event.typeId);
+        final details = _details[event.id];
+        final incomplete = _incomplete.contains(event.id);
+        final deleted = event.isDeleted;
+        return ListTile(
+          key: Key('history-${event.id.value}'),
+          selected: wide && event.id == _selectedId,
+          title: Text(
+            '${widget.person.displayName} · '
+            '${type?.name ?? 'Entry'}'
+            '${deleted ? ' · ${CircalogStrings.deleted}' : ''}',
+          ),
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(_timeLine(event)),
+              if (details != null && details.tags.isNotEmpty)
+                Text(
+                  CircalogStrings.tagsLine(
+                    details.tags.map((tag) => tag.name).join(', '),
+                  ),
+                  key: Key('history-tags-${event.id.value}'),
                 ),
+            ],
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              if (deleted)
+                IconButton(
+                  key: Key('history-restore-${event.id.value}'),
+                  tooltip: CircalogStrings.restore,
+                  icon: const Icon(Icons.restore_from_trash),
+                  onPressed: () => _restore(event),
+                )
+              else ...<Widget>[
+                if (incomplete)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: Badge(
+                      key: Key('history-incomplete-${event.id.value}'),
+                      label: const Text(CircalogStrings.incomplete),
+                    ),
+                  ),
+                IconButton(
+                  key: Key('history-delete-${event.id.value}'),
+                  tooltip: CircalogStrings.deleteEntry,
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: () => _delete(event),
+                ),
+                const Icon(Icons.chevron_right),
+              ],
+            ],
+          ),
+          // Wide History selects the row and shows its details beside the
+          // list. Narrow History opens the full editor directly.
+          onTap: deleted
+              ? null
+              : wide
+              ? () => setState(() => _selectedId = event.id)
+              : () => _openEditor(event, type),
+        );
+      },
+    );
+  }
+
+  /// The detail pane. It reads the same loaded rows and details as the list, so
+  /// no second query can disagree with what is selected.
+  Widget _buildDetail(BuildContext context) {
+    EventRecord? selected;
+    for (final event in _events) {
+      if (event.id == _selectedId) {
+        selected = event;
+        break;
+      }
+    }
+    if (selected == null) {
+      return const Center(
+        key: Key('history-detail-empty'),
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(CircalogStrings.selectEntry),
         ),
-      ],
+      );
+    }
+    final event = selected;
+    final type = _typeFor(event.typeId);
+    final details = _details[event.id];
+    final incomplete = _incomplete.contains(event.id);
+    final deleted = event.isDeleted;
+    return Container(
+      key: const Key('history-detail'),
+      child: ListView(
+        key: Key('history-detail-${event.id.value}'),
+        padding: const EdgeInsets.all(16),
+        children: <Widget>[
+          Text(
+            '${widget.person.displayName} · '
+            '${type?.name ?? CircalogStrings.entry}',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 8),
+          Text(_timeLine(event)),
+          if (details != null && details.tags.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 8),
+            Text(
+              CircalogStrings.tagsLine(
+                details.tags.map((tag) => tag.name).join(', '),
+              ),
+            ),
+          ],
+          if (event.note.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 12),
+            Text(
+              CircalogStrings.note,
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            Text(event.note),
+          ],
+          if (incomplete) ...<Widget>[
+            const SizedBox(height: 12),
+            const Badge(label: Text(CircalogStrings.incomplete)),
+          ],
+          if (deleted) ...<Widget>[
+            const SizedBox(height: 12),
+            const Text(CircalogStrings.deleted),
+          ],
+          const SizedBox(height: 20),
+          if (!deleted)
+            FilledButton(
+              key: const Key('history-detail-edit'),
+              onPressed: type == null ? null : () => _openEditor(event, type),
+              child: const Text(CircalogStrings.editEntry),
+            ),
+          const SizedBox(height: 8),
+          if (deleted)
+            OutlinedButton(
+              key: const Key('history-detail-restore'),
+              onPressed: () => _restore(event),
+              child: const Text(CircalogStrings.restore),
+            )
+          else
+            OutlinedButton(
+              key: const Key('history-detail-delete'),
+              onPressed: () => _delete(event),
+              child: const Text(CircalogStrings.deleteEntry),
+            ),
+        ],
+      ),
     );
   }
 

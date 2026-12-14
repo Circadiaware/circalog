@@ -107,6 +107,10 @@ void main() {
 
     await tester.tap(find.byKey(const Key('editor-cancel')));
     await tester.pumpAndSettle();
+    // A changed draft is never discarded silently: Cancel asks first.
+    expect(find.text('Discard changes?'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('discard-confirm')));
+    await tester.pumpAndSettle();
     expect(find.text('Me · Sleep'), findsOneWidget);
   });
 }

@@ -27,6 +27,28 @@ String dateLabel(Instant instant) {
   return '${local.day} ${months[local.month - 1]}';
 }
 
+/// The English weekday of the local reading, used by spoken labels such as
+/// `started Friday 23:10`.
+String weekdayLabel(Instant instant) {
+  const weekdays = <String>[
+    'Monday',
+    'Tuesday',
+    'Wednesday',
+    'Thursday',
+    'Friday',
+    'Saturday',
+    'Sunday',
+  ];
+  return weekdays[instant.local.weekday - 1];
+}
+
+/// The spoken start form: weekday and clock reading, for example
+/// `Friday 23:10`. It deliberately omits the date, matching the approved
+/// screen-reader label.
+String spokenClockLabel(Instant instant) {
+  return '${weekdayLabel(instant)} ${clockLabel(instant)}';
+}
+
 /// Duration as hours and minutes, never a decimal hour. A six-minute interval
 /// stays 0 h 06.
 String durationLabel(Duration duration) {

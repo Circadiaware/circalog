@@ -13,8 +13,17 @@ import 'package:circalog/domain/question.dart';
 import 'support.dart';
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  // Test-harness workaround for the Flutter 3.50.3 Windows teardown crash:
+  // platform semantics flips true after the tester handle is disposed. The
+  // override below and semanticsEnabled:false on each testWidgets call keep the
+  // integration binding out of platform accessibility. Widget tests still cover
+  // semantics; real Windows Narrator/UIA enablement is not exercised here.
+  binding.platformDispatcher.semanticsEnabledTestValue = false;
 
+  // Flutter 3.50.3 Windows teardown flips platform semantics true after the
+  // tester-owned handle is disposed, tripping the SemanticsHandle assertion and
+  // crashing flutter_windows.dll. Widget tests still cover semantics.
   testWidgets('profiles stay isolated and the selection survives reopen', (
     tester,
   ) async {
@@ -91,8 +100,9 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
     deleteDatabaseFiles(path);
-  });
+  }, semanticsEnabled: false);
 
+  // Same Flutter 3.50.3 Windows teardown workaround as above.
   testWidgets('questions, Undo and Delete work through the Windows UI', (
     tester,
   ) async {
@@ -136,6 +146,10 @@ void main() {
     await pumpUntilFound(tester, find.text('Me · Coffee'));
     await pumpUntilFound(tester, find.text('Incomplete'));
     await tester.tap(find.byKey(Key('history-${coffee.id.value}')));
+    await tester.pumpAndSettle();
+    if (find.byKey(const Key('editor-start')).evaluate().isEmpty) {
+      await tester.tap(find.byKey(const Key('history-detail-edit')));
+    }
     await pumpUntilFound(tester, find.text('Edit entry'));
     await tester.pump(const Duration(milliseconds: 500));
     for (
@@ -160,7 +174,7 @@ void main() {
     );
     await tester.pump();
     await tester.tap(find.byKey(const Key('editor-save')));
-    await pumpUntilGone(tester, find.text('Edit entry'));
+    await pumpUntilGone(tester, find.byKey(const Key('editor-start')));
     await pumpUntilFound(tester, find.text('Me · Coffee'));
     expect(find.text('Incomplete'), findsNothing);
 
@@ -236,7 +250,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
     deleteDatabaseFiles(path);
-  });
+  }, semanticsEnabled: false);
 }
 
 Future<void> _openPeople(WidgetTester tester) async {

@@ -16,8 +16,17 @@ import 'support.dart';
 /// placement, an anchored correction that flags an out-of-range gap, and an end
 /// at wake. It uses a dedicated test database and never opens the real diary.
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  // Test-harness workaround for the Flutter 3.50.3 Windows teardown crash:
+  // platform semantics flips true after the tester handle is disposed. The
+  // override below and semanticsEnabled:false on each testWidgets call keep the
+  // integration binding out of platform accessibility. Widget tests still cover
+  // semantics; real Windows Narrator/UIA enablement is not exercised here.
+  binding.platformDispatcher.semanticsEnabledTestValue = false;
 
+  // Flutter 3.50.3 Windows teardown flips platform semantics true after the
+  // tester-owned handle is disposed, tripping the SemanticsHandle assertion and
+  // crashing flutter_windows.dll. Widget tests still cover semantics.
   testWidgets('stages, gaps and an anchored correction work through Windows', (
     tester,
   ) async {
@@ -142,6 +151,10 @@ void main() {
     await tester.tap(find.text('History').first);
     await pumpUntilFound(tester, find.text('Me · Sleep'));
     await tester.tap(find.text('Me · Sleep').first);
+    await tester.pumpAndSettle();
+    if (find.byKey(const Key('editor-start')).evaluate().isEmpty) {
+      await tester.tap(find.byKey(const Key('history-detail-edit')));
+    }
     await pumpUntilFound(tester, find.text('Edit entry'));
 
     await tester.enterText(
@@ -201,7 +214,7 @@ void main() {
     );
     expect(find.textContaining('outside'), findsOneWidget);
     await tester.tap(find.byKey(const Key('editor-save')));
-    await pumpUntilGone(tester, find.text('Edit entry'));
+    await pumpUntilGone(tester, find.byKey(const Key('editor-start')));
     await pumpUntilFound(tester, find.textContaining('02:30'));
 
     // Log: a new night with start interruption, resume, an unknown gap and an
@@ -273,5 +286,5 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
     deleteDatabaseFiles(path);
-  });
+  }, semanticsEnabled: false);
 }
