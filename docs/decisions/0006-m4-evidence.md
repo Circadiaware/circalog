@@ -1,6 +1,6 @@
 # Decision 0006: M4 accessibility, Night and responsive evidence
 
-**Status:** Windows and widget-level behaviour verified, including the follow-up Night fix for additional active starts; Android blocked by unaccepted SDK licenses; milestone merge pending independent review.
+**Status:** Windows and widget-level behaviour verified; Android validated on API 28 through the existing LDPlayer 9 guest; API 29+ behaviour and a screen-reader pass remain unrun; milestone merge pending independent review.
 
 ## Candidate and environment
 
@@ -19,7 +19,8 @@
 | `c4437de` | feat(a11y): add Night mode and enlarged-text reflow |
 | `601683c` | feat(layout): add responsive panes with state preservation; this record is part of it |
 | `97bc8e4` | fix(a11y): keep additional active tiles dark in Night; the follow-up from independent review |
-| this docs commit | docs(decisions): transfer the M5-owned responsive acceptance and record the Night exception |
+| `9888b07` | docs: transfer the M5 layout acceptance and record the Night fix |
+| this docs commit | docs(decisions): record the M4 Android validation and license authorization |
 
 The three features from main `172a102` (version 0.14.2+6) compute 0.17.0. The first `chore(release)` commit `d80d631` carries 0.17.0+7. The follow-up fix is one patch: from the explicit last-release base `d80d631`, the second accumulated release carries **0.17.1+8**. The build number is incremented once by each version commit and is not derived from SemVer. The eventual milestone merge message must list both release commits and name 0.17.1+8 as the merge candidate.
 
@@ -61,11 +62,36 @@ The M4 journey and the M1, M2 and M3 Windows journeys in the table were rerun on
 - The idempotent operations, revisions, person isolation and fixed-end correction paths are unchanged. The M1, M2 and M3 journeys were rerun on Windows after the M4 changes and still pass.
 - The real application-support database was not opened or modified. All tests resolve a dedicated temporary path, and the release build does not open the diary.
 
-## Android and other targets
+## Android validation
 
-- Android SDK 36 is present, but the required SDK licenses remain unaccepted. No license was accepted, no check was bypassed, and no Android build or run was attempted. The Android portion of the M4 validation is blocked on that prerequisite.
+**Authorization and licenses.** On 2026-12-14 the user explicitly authorized accepting the Android SDK licenses on this host. `flutter doctor --android-licenses` was fed `y` non-interactively; the output ended `All SDK package licenses accepted`. The two new or updated license hashes were `android-googlexr-license` and `microxr-sysimage-license` (written 2026-12-14 18:08:53 local time). `flutter doctor -v` now reports `[√] Android toolchain - develop for Android devices (Android SDK version 36.0.0)`. The only remaining Android note is the pre-existing `Multiple adb binaries found` warning (the SDK platform-tools adb and a second copy on the host PATH); it is non-blocking and no server was killed. No other Android prerequisite is missing.
+
+**Target.** The existing released LDPlayer 9 pool guest `<released-pool-guest>` was reused under the host allocator lock; its user data was preserved and nothing was reset or cleared. LDPlayer `v9.5.39.0`; index 1; serial `<assigned-emulator>`; Android 9 / API 28; model `2311DRK48C`; `ro.product.cpu.abilist = x86_64,x86,arm64-v8a,armeabi-v7a,armeabi`; display 1280x720 at 240 dpi. The APK has `minSdk 24` and `targetSdk 36`; API 28 is below the target, so no API 29+ scoped-storage or permission behaviour is validated here. The M4 layout, focus, Night and draft paths do not depend on API 29+ behaviour.
+
+| Android command | Result |
+|---|---|
+| `flutter build apk --release` | Built `build/app/outputs/flutter-apk/app-release.apk` (54.0 MB) in 621.8 s. Only the routine Material icon tree-shaking message; no error. |
+| `flutter build apk --debug` | Built `app-debug.apk` in 80.9 s; used for the manual device checks and debug overflow logging. |
+| `adb -s <assigned-emulator> install -r app-release.apk` | `Success`; package `org.circalog.circalog`, versionCode 8, versionName 0.17.1, minSdk 24, targetSdk 36. |
+| `adb -s <assigned-emulator> shell am start -W -n org.circalog.circalog/.MainActivity` | `Status: ok`, `TotalTime: 1546`, resumed activity, app PID <local-pid>, no fatal exception in logcat. |
+| `flutter test integration_test/m4_journey_test.dart -d <assigned-emulator>` | **1 passed**: Gradle 99.1 s, install 2.6 s, test 9 s. Keyboard activation, Night and reveal, narrow and wide layouts, History selection, Escape and Back draft guard, and simulated scale 2.0 ran on the Android device. |
+| `flutter test integration_test/start_sleep_test.dart -d <assigned-emulator>` | **Passed** after one retry (Gradle 22.0 s, install 2.6 s, test 1 s). The first attempt hung in the Flutter tool for over 30 minutes after the previous test and was stopped as an own process; the retry started, installed and passed normally. |
+| `flutter test integration_test/end_sleep_test.dart -d <assigned-emulator>` | **Failed as a harness limit, not an app defect.** Each `flutter test -d` reinstalls the app and clears its private data; logcat shows `PACKAGE_REMOVED` for `org.circalog.circalog`. The second process therefore saw no open Sleep and no closed Sleep, and the no-open branch failed at `find.textContaining('Closed ')`. The M1 two-process Android journey is unrun. |
+| `flutter test integration_test/m2_journey_test.dart -d <assigned-emulator>` | **2 passed** (17 s). |
+| `flutter test integration_test/m3_journey_test.dart -d <assigned-emulator>` | **1 passed** (5 s). |
+| `adb shell wm size 720x1280` | Portrait-shaped 720x1280 viewport: stacked tiles and bottom navigation bar, no RenderFlex overflow in logcat; screenshot `portrait-size.png`. Restored with `wm size reset`. |
+| `adb shell settings put system font_scale 2.0` plus force-stop and relaunch | Enlarged text reflowed with no overflow or RenderFlex line; Night was still active and no clock appeared; screenshot `scale-2.0-portrait.png`. Restored to 1.0. |
+| `adb shell input keyevent 61` (Tab), `20` (DPAD_DOWN), `66` (Enter) | Real adb key events moved focus and started Sleep; the accessibility dump then contained `Me, Sleep, Start sleep.` and the active tile `End sleep`. Night was switched on by tap; its dump contained `End sleep` but no `since` or clock pattern; Reveal restored `Me · Sleep saved 19:13` and `0 h since 19:13` (screenshots `night-active.png`, `night-revealed.png`). The visible focus ring appeared on the tile. |
+| `adb shell pm list packages` and `settings get secure enabled_accessibility_services` | No TalkBack or other accessibility service is installed (`enabled_accessibility_services = null`). No account or package was installed for this check. A real screen-reader pass is **unrun**. |
+
+**Rotation and state.** LDPlayer refused framework rotation: with `accelerometer_rotation=0` and `user_rotation=1`, `dumpsys window displays` still reported `mCurrentOrientation=0` and the physical display stayed 1280x720; the screenshot was unchanged. True portrait/landscape rotation is therefore unrun on this guest. The portrait-shaped viewport above exercises the same layout code at a portrait size, and the M4 journey on the device exercised the binding-driven 400x800/1200x800 resize with a changed draft and a selected entry. Real-rotation state preservation (draft and selection across an OS rotation) remains unverified.
+
+## Other targets
+
 - iOS, macOS and Linux were not built or run.
 - The Windows keyboard events were sent through the Flutter test binding, not by physical key presses. The Windows surface resizes were driven through the binding. The enlarged text was simulated through the platform text-scale test hook, not by changing the Windows display setting. These are the available Windows evidence, not a claim about every operating-system input path.
+- The Android TalkBack pass, true framework rotation and the M1 two-process journey remain unrun for the reasons above. The Android text scale was a real system `font_scale` setting, restored to 1.0 afterwards.
+- The app was uninstalled after the batch (`adb uninstall`), which removed its app-private integration database and settings; no Circalog package or app data remains on the guest. The guest itself was stopped with `ldconsole quit --index 1` and its player/VM processes (dnplayer <local-pid>, Ld9BoxHeadless <local-pid>) were verified exited; its other user data was preserved and no reset was performed.
 
 ## Limits and process deviations
 
@@ -76,8 +102,8 @@ The M4 journey and the M1, M2 and M3 Windows journeys in the table were rerun on
 - **New file:** `lib/app/responsive.dart` holds the breakpoint and the two-pane primitive; the plan listed only `navigation_shell.dart` among the shell files. The primitive is shared by Log and History and is directly related to task 4.3.
 - **Widget tests versus the real shell:** the Log focus test builds Log without a Night setting, so its Tab order is person then tiles. In the real application the Night controls add stops; the Windows journey tabs until the first tile actually holds focus instead of assuming a fixed count.
 - **Night receipt wording:** for an interruption status, Night shows `Interruption saved` instead of the day text, which names the interrupted or resumed moment. The outcome is kept; the clock is not.
-- The `--before-merge` build-number edge remains a known M10 Task 10.1 concern. On this branch the base is the last release on main and three feature commits compute 0.17.0 with build 7.
+- The `--before-merge` build-number edge remains a known M10 Task 10.1 concern. On this branch the base is the last release on main; the three features compute 0.17.0 and the follow-up fix computes 0.17.1, with build 8.
 
 ## Stop point
 
-This record stops at the validated branch `milestone/m4-accessibility`. No merge, push, tag or Android license acceptance was performed. Independent review and the classic two-parent merge remain with the lead, after the Android license question is resolved.
+This record stops at the validated branch `milestone/m4-accessibility`, version 0.17.1+8. No merge, push or tag was performed. The Android SDK licenses were accepted on 2026-12-14 with the user's explicit authorization, and the Android build, install, launch, M4, M2 and M3 journeys, portrait-sized viewport, text scale and real adb key events are recorded above. The M1 two-process journey, true framework rotation and a TalkBack pass remain unrun for the named harness and target reasons. Independent review and the classic two-parent merge remain with the lead.
