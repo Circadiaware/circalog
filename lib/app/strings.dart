@@ -372,4 +372,53 @@ abstract final class CircalogStrings {
         'Median ${formatSignedMinutes(median)} · '
         'IQR ${formatMinutes(iqr)}';
   }
+
+  // Wake and analysis views (M6).
+  static const String analysisViewsTitle = 'Views';
+  static const String viewSleepClock = 'Sleep clock';
+  static const String viewWakeChange = 'Wake change';
+  static const String viewDurationTrend = 'Duration trend';
+  static const String viewLightSessions = 'Light sessions';
+  static const String wakeSeriesDaily = 'Daily';
+  static const String wakeSeriesEpisodes = 'Episodes';
+  static const String sleepClockTitle = 'Sleep clock';
+  static const String sleepClockEmpty = 'No completed sleep sessions yet.';
+  static const String sleepClockLocalTime = 'Local time';
+  static const String wakeChangeTitle = 'Wake-time change';
+  static const String wakeChangeNoData = 'No wake times yet.';
+  static const String wakeChangeNoComparison = 'No comparable clear wake yet.';
+  static const String wakeChangeAwaitingChoice = 'Awaiting choice';
+  static const String wakeChangeNoComparisonLabel = 'No comparison';
+  static const String chartAxisDiaryDay = 'Diary day';
+  static const String chartAxisWakeEpisode = 'Wake episode';
+  static const String chartAxisDate = 'Date';
+  static const String chartAxisStartTime = 'Start time';
+  static const String durationTrendTitle = 'Duration trend';
+  static const String durationTrendEmpty = 'No completed intervals yet.';
+  static const String lightSessionsTitle = 'Light sessions';
+  static const String lightSessionsEmpty = 'No light sessions yet.';
+  static const String lightSessionsOpenExcluded =
+      'Open light session excluded — no completed duration.';
+  static const String lightReadingEmpty =
+      'No light readings recorded — showing session duration against start '
+      'time only.';
+
+  static String sleepClockSemantics(int count) =>
+      'Sleep clock, $count completed ${count == 1 ? 'session' : 'sessions'}';
+
+  static String wakeChangeGapMissing(String day) =>
+      '$day: no wake recorded — line broken.';
+
+  static String wakeChangeGapAmbiguous(String day) =>
+      '$day: unlinked wakes — choose one to connect the line.';
+
+  static String wakeChangeChoose(String time) => 'Choose $time';
+
+  static String wakeChangeOpenExcluded(int count) =>
+      '$count open ${count == 1 ? 'sleep' : 'sleeps'} excluded — no completed '
+      'wake recorded.';
+
+  static String durationTrendOpenExcluded(int count) =>
+      '$count open ${count == 1 ? 'interval' : 'intervals'} excluded — no '
+      'completed duration.';
 }

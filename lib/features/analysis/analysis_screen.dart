@@ -12,9 +12,11 @@ import '../../domain/graph_model.dart';
 import '../../domain/ids.dart';
 import '../../domain/person.dart';
 import '../../domain/stats.dart';
+import '../../domain/wake_series.dart';
 import '../editor/editor_controller.dart';
 import '../editor/event_editor.dart';
 import 'analysis_controller.dart';
+import 'wake_chart.dart';
 
 /// Analysis host for the filtered diary series: statistical summaries with
 /// explicit units and exclusions now, and the additional wake views added by
@@ -40,10 +42,10 @@ class AnalysisScreen extends StatefulWidget {
   final VoidCallback? onChanged;
 
   @override
-  State<AnalysisScreen> createState() => _AnalysisScreenState();
+  State<AnalysisScreen> createState() => AnalysisScreenState();
 }
 
-class _AnalysisScreenState extends State<AnalysisScreen> {
+class AnalysisScreenState extends State<AnalysisScreen> {
   late AnalysisController _controller;
 
   AnalysisController get controller => _controller;
@@ -138,12 +140,128 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
                 ],
               ),
               const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  Text(
+                    CircalogStrings.analysisViewsTitle,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  _viewChip(
+                    controller,
+                    AnalysisView.sleepClock,
+                    CircalogStrings.viewSleepClock,
+                    const Key('analysis-view-sleep-clock'),
+                  ),
+                  _viewChip(
+                    controller,
+                    AnalysisView.wakeChange,
+                    CircalogStrings.viewWakeChange,
+                    const Key('analysis-view-wake-change'),
+                  ),
+                  _viewChip(
+                    controller,
+                    AnalysisView.durationTrend,
+                    CircalogStrings.viewDurationTrend,
+                    const Key('analysis-view-duration-trend'),
+                  ),
+                  _viewChip(
+                    controller,
+                    AnalysisView.lightSessions,
+                    CircalogStrings.viewLightSessions,
+                    const Key('analysis-view-light-sessions'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              _buildView(context, controller),
+              const SizedBox(height: 20),
+              const Divider(),
+              const SizedBox(height: 8),
               _StatsPanel(controller: controller, onOpenEntry: _openEntry),
             ],
           );
         },
       ),
     );
+  }
+
+  Widget _viewChip(
+    AnalysisController controller,
+    AnalysisView view,
+    String label,
+    Key key,
+  ) {
+    return ChoiceChip(
+      key: key,
+      label: Text(label),
+      selected: controller.view == view,
+      onSelected: (_) => controller.setView(view),
+    );
+  }
+
+  Widget _buildView(BuildContext context, AnalysisController controller) {
+    switch (controller.view) {
+      case AnalysisView.sleepClock:
+        return SleepClockChart(
+          events: controller.filteredEvents,
+          types: controller.types,
+          disputedIds: controller.disputedIds,
+          zone: controller.zone,
+          sleepTypeId: controller.sleepTypeId,
+          onOpenEntry: (event) => unawaited(_openEntry(event)),
+        );
+      case AnalysisView.wakeChange:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                ChoiceChip(
+                  key: const Key('wake-mode-daily'),
+                  label: const Text(CircalogStrings.wakeSeriesDaily),
+                  selected: controller.wakeMode == WakeSeriesMode.daily,
+                  onSelected: (_) =>
+                      controller.setWakeMode(WakeSeriesMode.daily),
+                ),
+                ChoiceChip(
+                  key: const Key('wake-mode-episodes'),
+                  label: const Text(CircalogStrings.wakeSeriesEpisodes),
+                  selected: controller.wakeMode == WakeSeriesMode.episodes,
+                  onSelected: (_) =>
+                      controller.setWakeMode(WakeSeriesMode.episodes),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            WakeChangeChart(
+              series: controller.wakeSeries,
+              onChooseWake: (sample) =>
+                  controller.chooseWake(sample.diaryDay, sample.eventId),
+            ),
+          ],
+        );
+      case AnalysisView.durationTrend:
+        return DurationTrendChart(
+          events: controller.filteredEvents,
+          types: controller.types,
+          disputedIds: controller.disputedIds,
+          zone: controller.zone,
+        );
+      case AnalysisView.lightSessions:
+        return LightSessionsChart(
+          events: controller.filteredEvents,
+          types: controller.types,
+          disputedIds: controller.disputedIds,
+          zone: controller.zone,
+          onOpenEntry: (event) => unawaited(_openEntry(event)),
+        );
+    }
   }
 
   Future<void> _openEntry(EventRecord event) async {
