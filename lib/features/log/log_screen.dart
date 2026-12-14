@@ -230,8 +230,12 @@ class _PersonHeader extends StatelessWidget {
               ],
               // The visible name and arrow are replaced by one complete spoken
               // label, so a screen reader says whose diary is open and what the
-              // control does instead of reading an unexplained name.
+              // control does instead of reading an unexplained name. The
+              // container keeps this node bounded to the switcher: without it
+              // the label merges into an ancestor button whose bounds cover the
+              // Log body, and the Night badge joins the same sentence.
               child: Semantics(
+                container: true,
                 label: formatSemanticsLabel(<String>[
                   person.displayName,
                   CircalogStrings.switchPersonSpoken,

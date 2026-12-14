@@ -2,6 +2,7 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'package:circalog/app/night_mode.dart';
 import 'package:circalog/app/theme.dart';
 import 'package:circalog/data/sqlite_store.dart';
 import 'package:circalog/domain/ids.dart';
@@ -66,6 +67,61 @@ void main() {
     final node = tester.getSemantics(find.byKey(const Key('tile-t-sleep')));
     expect(node.label, 'Inez, Sleep, started Friday 23:10, End sleep.');
     expect(node.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
+  testWidgets('the person switcher is bounded and Night stays a sibling', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(400, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final controller = await startedNight(tester);
+    final night = NightMode(enabled: true);
+    addTearDown(night.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: circalogTheme(night: true),
+        home: Scaffold(
+          body: LogScreen(
+            controller: controller,
+            nightMode: night,
+            onEditEvent: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final switcher = find.bySemanticsLabel('Inez, switch person.');
+    expect(switcher, findsOneWidget);
+    final node = tester.getSemantics(switcher);
+    expect(node.label, 'Inez, switch person.');
+    // The bounded node is the switcher control, far smaller than the body and
+    // not a container for the Night controls or the tiles.
+    expect(node.rect.width, lessThan(250));
+    expect(node.rect.height, lessThan(120));
+
+    final switcherRect = tester.getRect(
+      find.byKey(const Key('person-switcher')),
+    );
+    final nightRect = tester.getRect(find.byKey(const Key('night-toggle')));
+    final tileRect = tester.getRect(find.byKey(const Key('tile-t-sleep')));
+    expect(switcherRect.contains(nightRect.center), isFalse);
+    expect(switcherRect.contains(tileRect.center), isFalse);
+    expect(switcherRect.width, lessThan(250));
+
+    // Night and the tiles remain their own nodes with their own meaning.
+    final nightNode = tester.getSemantics(
+      find.byKey(const Key('night-toggle')),
+    );
+    expect(nightNode.tooltip, 'Night mode');
+    expect(
+      find.bySemanticsLabel('Inez, Sleep, End sleep.'),
+      findsOneWidget,
+    );
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
