@@ -138,90 +138,108 @@ class GraphScreenState extends State<GraphScreen> {
   }
 
   Widget _buildHeader(BuildContext context, GraphController controller) {
+    final controls = <Widget>[
+      Text(
+        widget.person.displayName,
+        key: const Key('graph-person'),
+        style: Theme.of(context).textTheme.titleSmall,
+      ),
+      Text(
+        '${controller.rangeLabel} · ${controller.zone.label}',
+        key: const Key('graph-range'),
+        maxLines: 1,
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
+      ChoiceChip(
+        key: const Key('graph-boundary-noon'),
+        label: const Text(CircalogStrings.noon),
+        selected: controller.boundaryMode == GraphWindowMode.noon,
+        onSelected: (_) =>
+            unawaited(controller.setBoundaryMode(GraphWindowMode.noon)),
+      ),
+      ChoiceChip(
+        key: const Key('graph-boundary-midnight'),
+        label: const Text(CircalogStrings.midnight),
+        selected: controller.boundaryMode == GraphWindowMode.midnight,
+        onSelected: (_) =>
+            unawaited(controller.setBoundaryMode(GraphWindowMode.midnight)),
+      ),
+      TextButton(
+        key: const Key('graph-boundary-custom'),
+        onPressed: () => _chooseCustomBoundary(controller),
+        child: const Text(CircalogStrings.custom),
+      ),
+      TextButton(
+        key: const Key('graph-previous'),
+        onPressed: () => unawaited(controller.previousRange()),
+        child: const Text(CircalogStrings.previous),
+      ),
+      TextButton(
+        key: const Key('graph-next'),
+        onPressed: () => unawaited(controller.nextRange()),
+        child: const Text(CircalogStrings.next),
+      ),
+      OutlinedButton(
+        key: const Key('graph-fit'),
+        onPressed: controller.fit,
+        child: const Text(CircalogStrings.fit),
+      ),
+      OutlinedButton(
+        key: const Key('graph-zoom'),
+        onPressed: controller.zoomIn,
+        child: const Text(CircalogStrings.zoom),
+      ),
+      OutlinedButton(
+        key: const Key('graph-zoom-out'),
+        onPressed: controller.zoomOut,
+        child: const Text(CircalogStrings.zoomOut),
+      ),
+      FilledButton(
+        key: const Key('graph-add'),
+        onPressed: () => _onAddPressed(controller),
+        child: const Text(CircalogStrings.add),
+      ),
+      OutlinedButton(
+        key: const Key('graph-list-toggle'),
+        onPressed: controller.toggleList,
+        child: Text(
+          controller.listMode ? CircalogStrings.plot : CircalogStrings.list,
+        ),
+      ),
+      TextButton(
+        key: const Key('graph-filter'),
+        onPressed: () => _onFilterPressed(controller),
+        child: const Text(CircalogStrings.filter),
+      ),
+      TextButton(
+        key: const Key('graph-view-settings'),
+        onPressed: () => _openViewSettings(controller),
+        child: const Text(CircalogStrings.personalView),
+      ),
+    ];
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 6,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: <Widget>[
-          Text(
-            widget.person.displayName,
-            key: const Key('graph-person'),
-            style: Theme.of(context).textTheme.titleSmall,
-          ),
-          Text(
-            '${controller.rangeLabel} · ${controller.zone.label}',
-            key: const Key('graph-range'),
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-          ChoiceChip(
-            key: const Key('graph-boundary-noon'),
-            label: const Text(CircalogStrings.noon),
-            selected: controller.boundaryMode == GraphWindowMode.noon,
-            onSelected: (_) =>
-                unawaited(controller.setBoundaryMode(GraphWindowMode.noon)),
-          ),
-          ChoiceChip(
-            key: const Key('graph-boundary-midnight'),
-            label: const Text(CircalogStrings.midnight),
-            selected: controller.boundaryMode == GraphWindowMode.midnight,
-            onSelected: (_) =>
-                unawaited(controller.setBoundaryMode(GraphWindowMode.midnight)),
-          ),
-          TextButton(
-            key: const Key('graph-boundary-custom'),
-            onPressed: () => _chooseCustomBoundary(controller),
-            child: const Text(CircalogStrings.custom),
-          ),
-          TextButton(
-            key: const Key('graph-previous'),
-            onPressed: () => unawaited(controller.previousRange()),
-            child: const Text(CircalogStrings.previous),
-          ),
-          TextButton(
-            key: const Key('graph-next'),
-            onPressed: () => unawaited(controller.nextRange()),
-            child: const Text(CircalogStrings.next),
-          ),
-          OutlinedButton(
-            key: const Key('graph-fit'),
-            onPressed: controller.fit,
-            child: const Text(CircalogStrings.fit),
-          ),
-          OutlinedButton(
-            key: const Key('graph-zoom'),
-            onPressed: controller.zoomIn,
-            child: const Text(CircalogStrings.zoom),
-          ),
-          OutlinedButton(
-            key: const Key('graph-zoom-out'),
-            onPressed: controller.zoomOut,
-            child: const Text(CircalogStrings.zoomOut),
-          ),
-          FilledButton(
-            key: const Key('graph-add'),
-            onPressed: () => _onAddPressed(controller),
-            child: const Text(CircalogStrings.add),
-          ),
-          OutlinedButton(
-            key: const Key('graph-list-toggle'),
-            onPressed: controller.toggleList,
-            child: Text(
-              controller.listMode ? CircalogStrings.plot : CircalogStrings.list,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // Wide windows wrap naturally; narrow windows keep one horizontal
+          // strip so enlarged text never consumes the plot's height.
+          if (constraints.maxWidth >= circalogWideBreakpoint) {
+            return Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: controls,
+            );
+          }
+          return SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              spacing: 8,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: controls,
             ),
-          ),
-          TextButton(
-            key: const Key('graph-filter'),
-            onPressed: () => _onFilterPressed(controller),
-            child: const Text(CircalogStrings.filter),
-          ),
-          TextButton(
-            key: const Key('graph-view-settings'),
-            onPressed: () => _openViewSettings(controller),
-            child: const Text(CircalogStrings.personalView),
-          ),
-        ],
+          );
+        },
       ),
     );
   }

@@ -202,11 +202,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
   }
 
   Widget _buildFilters(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: 220),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
           TextField(
             key: const Key('history-search'),
             controller: _searchController,
@@ -300,6 +302,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
             ],
           ),
         ],
+        ),
       ),
     );
   }
