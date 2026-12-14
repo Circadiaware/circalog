@@ -568,65 +568,13 @@ class GraphScreenState extends State<GraphScreen> {
   }
 
   Future<void> _chooseCustomBoundary(GraphController controller) async {
-    final hourField = TextEditingController(
-      text: controller.boundaryHour.toString(),
-    );
-    final minuteField = TextEditingController(
-      text: controller.boundaryMinute.toString().padLeft(2, '0'),
-    );
     final result = await showDialog<({int hour, int minute})>(
       context: context,
-      builder: (context) => AlertDialog(
-        key: const Key('graph-custom-boundary-dialog'),
-        title: const Text(CircalogStrings.customBoundary),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            TextField(
-              key: const Key('graph-custom-hour'),
-              controller: hourField,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(
-                labelText: CircalogStrings.hour,
-              ),
-            ),
-            TextField(
-              key: const Key('graph-custom-minute'),
-              controller: minuteField,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(
-                labelText: CircalogStrings.minute,
-              ),
-            ),
-          ],
-        ),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text(CircalogStrings.cancel),
-          ),
-          FilledButton(
-            key: const Key('graph-custom-apply'),
-            onPressed: () {
-              final hour = int.tryParse(hourField.text.trim());
-              final minute = int.tryParse(minuteField.text.trim());
-              if (hour == null ||
-                  minute == null ||
-                  hour < 0 ||
-                  hour > 23 ||
-                  minute < 0 ||
-                  minute > 59) {
-                return;
-              }
-              Navigator.of(context).pop((hour: hour, minute: minute));
-            },
-            child: const Text(CircalogStrings.apply),
-          ),
-        ],
+      builder: (context) => _CustomBoundaryDialog(
+        initialHour: controller.boundaryHour,
+        initialMinute: controller.boundaryMinute,
       ),
     );
-    hourField.dispose();
-    minuteField.dispose();
     if (result != null && mounted) {
       await controller.setBoundaryMode(
         GraphWindowMode.custom,
@@ -634,6 +582,94 @@ class GraphScreenState extends State<GraphScreen> {
         minute: result.minute,
       );
     }
+  }
+}
+
+/// Owns its text controllers until the dialog route finishes its dismissal
+/// animation, so a closing route never rebuilds with disposed controllers.
+class _CustomBoundaryDialog extends StatefulWidget {
+  const _CustomBoundaryDialog({
+    required this.initialHour,
+    required this.initialMinute,
+  });
+
+  final int initialHour;
+  final int initialMinute;
+
+  @override
+  State<_CustomBoundaryDialog> createState() => _CustomBoundaryDialogState();
+}
+
+class _CustomBoundaryDialogState extends State<_CustomBoundaryDialog> {
+  late final TextEditingController _hour;
+  late final TextEditingController _minute;
+
+  @override
+  void initState() {
+    super.initState();
+    _hour = TextEditingController(text: widget.initialHour.toString());
+    _minute = TextEditingController(
+      text: widget.initialMinute.toString().padLeft(2, '0'),
+    );
+  }
+
+  @override
+  void dispose() {
+    _hour.dispose();
+    _minute.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      key: const Key('graph-custom-boundary-dialog'),
+      title: const Text(CircalogStrings.customBoundary),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          TextField(
+            key: const Key('graph-custom-hour'),
+            controller: _hour,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+              labelText: CircalogStrings.hour,
+            ),
+          ),
+          TextField(
+            key: const Key('graph-custom-minute'),
+            controller: _minute,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+              labelText: CircalogStrings.minute,
+            ),
+          ),
+        ],
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text(CircalogStrings.cancel),
+        ),
+        FilledButton(
+          key: const Key('graph-custom-apply'),
+          onPressed: () {
+            final hour = int.tryParse(_hour.text.trim());
+            final minute = int.tryParse(_minute.text.trim());
+            if (hour == null ||
+                minute == null ||
+                hour < 0 ||
+                hour > 23 ||
+                minute < 0 ||
+                minute > 59) {
+              return;
+            }
+            Navigator.of(context).pop((hour: hour, minute: minute));
+          },
+          child: const Text(CircalogStrings.apply),
+        ),
+      ],
+    );
   }
 }
 
