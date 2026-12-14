@@ -1,13 +1,13 @@
 # Decision 0006: M4 accessibility, Night and responsive evidence
 
-**Status:** Windows and widget-level behaviour verified; Android validated on API 28 through the existing LDPlayer 9 guest; API 29+ behaviour and a screen-reader pass remain unrun; milestone merge pending independent review.
+**Status:** Windows and widget-level behaviour verified before the review recheck; the Windows integration journeys are currently blocked by a host-level semantics-handle assertion and flutter_windows.dll crash that also reproduces on the unchanged baseline. Android recheck passed on API 28 through the existing LDPlayer 9 guest; API 29+, true rotation and a screen-reader pass remain unrun; milestone merge pending independent review.
 
 ## Candidate and environment
 
 - Host: Windows 11 Pro 23H2, version 10.0.22631.6199.
-- Flutter 3.50.3, Dart 3.14.3. Windows desktop is the available validation target.
+- Flutter 3.50.3, Dart 3.14.3. Windows desktop and one LDPlayer 9 Android guest were used.
 - No package was added for M4. The semantics, focus, shortcut and layout work uses Flutter built-ins only: `Semantics`, `FocusNode`, `Focus`, `RovingFocusGroup` as implemented in the app, `CallbackShortcuts`, `PopScope` and `LayoutBuilder`.
-- Chrome is absent and web is not a target. No emulator or physical device was used.
+- Chrome is absent and web is not a target. No physical device was used.
 - Database path class: production still uses `<application-support>/circalog.sqlite`. Every widget and integration test uses a dedicated temporary database. The M4 journey uses `<system-temp>/circalog-integration-m4-a11y/circalog.sqlite`; the M1 two-process journey uses `<system-temp>/circalog-integration/circalog.sqlite`; the M2 and M3 journeys keep their own paths. No test opens or deletes the application-support diary.
 - Schema: unchanged at version 7. The Night setting is one `app_settings` row (`night_mode`), a table that already existed; no migration and no record rewrite were needed.
 
@@ -20,17 +20,23 @@
 | `601683c` | feat(layout): add responsive panes with state preservation; this record is part of it |
 | `97bc8e4` | fix(a11y): keep additional active tiles dark in Night; the follow-up from independent review |
 | `9888b07` | docs: transfer the M5 layout acceptance and record the Night fix |
-| this docs commit | docs(decisions): record the M4 Android validation and license authorization |
+| `6ffdcab` | docs(decisions): record the M4 Android validation and license authorization |
+| `333bf4e` | fix(a11y): bound the person switcher semantics node; first review-recheck fix |
+| `eea3103` | chore(release): compute and record the M4 semantics-fix version |
+| `5ef5107` | fix(a11y): host the person menu on a bounded button; second review-recheck fix |
+| `3f09851` | chore(release): compute and record the M4 bounded-menu version; superseded build 9 |
+| `afb3cbe` | chore(release): record the M4 bounded-menu build 10; final merge candidate |
+| this docs commit | docs(decisions): record the M4 review-recheck fixes and final evidence |
 
-The three features from main `172a102` (version 0.14.2+6) compute 0.17.0. The first `chore(release)` commit `d80d631` carries 0.17.0+7. The follow-up fix is one patch: from the explicit last-release base `d80d631`, the second accumulated release carries **0.17.1+8**. The build number is incremented once by each version commit and is not derived from SemVer. The eventual milestone merge message must list both release commits and name 0.17.1+8 as the merge candidate.
+The three features from main `172a102` (version 0.14.2+6) compute 0.17.0. The release sequence is: `d80d631` **0.17.0+7** (three features), `61354d4` **0.17.1+8** (Night fix for additional active starts), `eea3103` **0.17.2+9** (first person-switcher semantics fix), and the final `afb3cbe` **0.17.3+10** (second person-switcher fix, computed from the actual last-release base `eea3103` because build 9 was already consumed). `3f09851` wrote 0.17.3+9 by mistakenly using base `61354d4`, which precedes the third release; it is superseded by 0.17.3+10 and remains in history without rewrite. The build number increments on every version commit and is never derived from SemVer. The eventual milestone merge message must list all four release commits, note the superseded +9, and name **0.17.3+10** as the merge candidate.
 
 ## Commands and results
 
 | Command | Result |
 |---|---|
 | `flutter analyze` | No issues found, run before each commit and again over the final candidate. |
-| `flutter test` | 119 tests passed on the final candidate. |
-| `flutter test test/features/accessibility/focus_test.dart test/features/accessibility/semantics_test.dart` | 7 tests passed: 48 by 48 targets, exact spoken label, Tab and arrow traversal, Enter and Space activation, Escape and Back draft guard, live-region receipt. |
+| `flutter test` | 120 tests passed on the final candidate. |
+| `flutter test test/features/accessibility/focus_test.dart test/features/accessibility/semantics_test.dart` | 8 tests passed: 48 by 48 targets, exact spoken labels, the bounded person-switcher node, Tab and arrow traversal, Enter and Space activation, Escape and Back draft guard, live-region receipt. |
 | `flutter test test/features/accessibility/night_test.dart test/features/accessibility/text_scale_test.dart` | 8 tests passed: Night text and speech hidden, person/action/status retained, reveal restores, Night setting persists in `app_settings`, two independent open starts both stay dark with a complete End sentence, scale 2.0 reflows at 400 by 800 and 1200 by 800. |
 | `flutter test test/features/responsive/resize_test.dart` | 5 tests passed: wide Log recent pane, wide History detail pane, selection, focus, person and changed draft preserved on resize, rail and bar exactly at 840. |
 | `flutter test integration_test/m4_journey_test.dart -d windows` | 1 test passed through the Windows build: keyboard-only activation, Night and reveal, narrow and wide Log, wide History selection, resize preservation, Escape and Back draft guard, enlarged text simulated through the binding. |
@@ -42,6 +48,8 @@ The three features from main `172a102` (version 0.14.2+6) compute 0.17.0. The fi
 | SHA-256 of the real application-support database | `[verified unchanged before and after testing using SHA-256; exact fingerprint omitted]`, exact size omitted, unchanged from the M3 record and after the full M4 Windows batch. |
 
 The M4 journey and the M1, M2 and M3 Windows journeys in the table were rerun on the follow-up fix `97bc8e4`; the results are those reruns. The release build was produced on the same fix candidate.
+
+**Windows recheck on 2026-12-14:** `flutter analyze` is clean, `flutter test` passes 120 tests and `flutter build windows --release` builds, but every Windows integration journey now aborts before completion with `A SemanticsHandle was active at the end of the test` followed by a `flutter_windows.dll` access violation (exception `0xc0000005` at offset `0x3d116`). The same abort reproduces after temporarily restoring the unchanged `6ffdcab` version of `lib/features/log/log_screen.dart`, so it is a host or engine state problem, not a regression from the person-switcher fix. The Windows journey rows above are the last successful runs on `97bc8e4`; they are not claimed for the final HEAD. Task 10.2 owns rerunning the full matrix on a clean host.
 
 ## Journeys proved
 
@@ -81,17 +89,26 @@ The M4 journey and the M1, M2 and M3 Windows journeys in the table were rerun on
 | `flutter test integration_test/m3_journey_test.dart -d <assigned-emulator>` | **1 passed** (5 s). |
 | `adb shell wm size 720x1280` | Portrait-shaped 720x1280 viewport: stacked tiles and bottom navigation bar, no RenderFlex overflow in logcat; screenshot `portrait-size.png`. Restored with `wm size reset`. |
 | `adb shell settings put system font_scale 2.0` plus force-stop and relaunch | Enlarged text reflowed with no overflow or RenderFlex line; Night was still active and no clock appeared; screenshot `scale-2.0-portrait.png`. Restored to 1.0. |
-| `adb shell input keyevent 61` (Tab), `20` (DPAD_DOWN), `66` (Enter) | Real adb key events moved focus and started Sleep; the accessibility dump then contained `Me, Sleep, Start sleep.` and the active tile `End sleep`. Night was switched on by tap; its dump contained `End sleep` but no `since` or clock pattern; Reveal restored `Me · Sleep saved 19:13` and `0 h since 19:13` (screenshots `night-active.png`, `night-revealed.png`). The visible focus ring appeared on the tile. |
+| `adb shell input keyevent 61` (Tab), `20` (DPAD_DOWN), `66` (Enter) | The first three Tabs and Enter focused and enabled the Night toggle: `ui-after-enter.xml` and `keys-enter.png` show Night enabled and focused while `Start sleep` is still inactive. A later DPAD_DOWN plus Enter started Sleep; `ui-night-active.xml` and `night-active.png` show the active `End sleep` tile, no `since` or clock and the visible focus ring. Reveal then restored `Me · Sleep saved 19:13` and `0 h since 19:13` (`night-revealed.png`). |
 | `adb shell pm list packages` and `settings get secure enabled_accessibility_services` | No TalkBack or other accessibility service is installed (`enabled_accessibility_services = null`). No account or package was installed for this check. A real screen-reader pass is **unrun**. |
 
 **Rotation and state.** LDPlayer refused framework rotation: with `accelerometer_rotation=0` and `user_rotation=1`, `dumpsys window displays` still reported `mCurrentOrientation=0` and the physical display stayed 1280x720; the screenshot was unchanged. True portrait/landscape rotation is therefore unrun on this guest. The portrait-shaped viewport above exercises the same layout code at a portrait size, and the M4 journey on the device exercised the binding-driven 400x800/1200x800 resize with a changed draft and a selected entry. Real-rotation state preservation (draft and selection across an OS rotation) remains unverified.
 
+## Person-switcher recheck (2026-12-14)
+
+The independent live Android dump of 0.17.1+8 showed `android.widget.Button [Me, switch person.]` bounds `[122,120][1280,720]` landscape and `[0,120][720,1160]` portrait, containing the Night toggle and tiles; in portrait the Night badge merged into the sentence.
+
+- **First fix `333bf4e`:** the label became a container node. The bounded label appeared, but the Android re-dump still showed a body-sized `Switch person` button `[0,120][720,1160]` containing the Night controls and tiles, so the defect was not closed.
+- **Second fix `5ef5107`:** the person menu is hosted on a bounded button instead of the popup host that carried the tooltip semantics into the body. The final Android dump (`semantics-portrait-final.xml`, portrait 720x1280) shows the switcher button and its `Me, switch person.` label at `[72,132][145,204]`, the `Night mode` toggle at `[157,132][229,204]`, the Sleep tile `Me, Sleep, Start sleep.` at `[24,228][354,396]`, the Coffee tile at `[24,414][354,582]`, and the four navigation destinations as separate nodes. The Night badge is not part of the label. The person menu still opens (`person-menu-android.xml` has the Me entry and Manage people); Night with Reveal still hides the clock (`semantics-night-final.xml`, `night-final-android.png`); no overflow or fatal exception was logged.
+- **Test:** `semantics_test.dart` asserts the exact `Inez, switch person.` label, the label node and the button node each smaller than 250 by 120, the Night toggle as a separate node with tooltip `Night mode`, and the exact Night tile label `Inez, Sleep, End sleep.`.
+
 ## Other targets
 
-- iOS, macOS and Linux were not built or run.
+- iOS, macOS and Linux were not built or run. Windows Narrator was not run; Windows accessibility evidence is the widget semantics tests and the Android TalkBack check remains unrun.
 - The Windows keyboard events were sent through the Flutter test binding, not by physical key presses. The Windows surface resizes were driven through the binding. The enlarged text was simulated through the platform text-scale test hook, not by changing the Windows display setting. These are the available Windows evidence, not a claim about every operating-system input path.
 - The Android TalkBack pass, true framework rotation and the M1 two-process journey remain unrun for the reasons above. The Android text scale was a real system `font_scale` setting, restored to 1.0 afterwards.
-- The app was uninstalled after the batch (`adb uninstall`), which removed its app-private integration database and settings; no Circalog package or app data remains on the guest. The guest itself was stopped with `ldconsole quit --index 1` and its player/VM processes (dnplayer <local-pid>, Ld9BoxHeadless <local-pid>) were verified exited; its other user data was preserved and no reset was performed.
+- The Android M4 journey was run successfully earlier in the session on 0.17.1+8. The final re-run on the review-fix candidate hung in the Flutter tool twice (including after the clean rebuild) and was stopped as an own process; the fixed build was instead verified directly with the portrait accessibility dump above. This is a harness hang, not a test failure.
+- The app was uninstalled after the batch (`adb uninstall`); the package list is empty and no Circalog app-private database or settings remain on the guest. The guest itself was stopped with `ldconsole quit --index 1`; the player/VM processes from the final claim (dnplayer <local-pid>, Ld9BoxHeadless <local-pid>) were verified exited after the stop, and its other user data was preserved with no reset.
 
 ## Limits and process deviations
 
@@ -102,8 +119,10 @@ The M4 journey and the M1, M2 and M3 Windows journeys in the table were rerun on
 - **New file:** `lib/app/responsive.dart` holds the breakpoint and the two-pane primitive; the plan listed only `navigation_shell.dart` among the shell files. The primitive is shared by Log and History and is directly related to task 4.3.
 - **Widget tests versus the real shell:** the Log focus test builds Log without a Night setting, so its Tab order is person then tiles. In the real application the Night controls add stops; the Windows journey tabs until the first tile actually holds focus instead of assuming a fixed count.
 - **Night receipt wording:** for an interruption status, Night shows `Interruption saved` instead of the day text, which names the interrupted or resumed moment. The outcome is kept; the clock is not.
-- The `--before-merge` build-number edge remains a known M10 Task 10.1 concern. On this branch the base is the last release on main; the three features compute 0.17.0 and the follow-up fix computes 0.17.1, with build 8.
+- **Two fixes for one finding:** the first container-label fix was insufficient on the real Android dump because the popup host still produced a body-sized button around the Night controls and tiles. A second production change was required, so chronological SemVer from `61354d4` applies two patches: 0.17.1+8 -> 0.17.2+9 (`eea3103`) -> 0.17.3. The build number is 10 (`afb3cbe`), computed from the actual last release `eea3103`; the intermediate `3f09851` wrote 0.17.3+9 from the older base and is superseded. This is a deviation from the lead's expected single-fix 0.17.2+9; no history was rewritten and no arithmetic was collapsed.
+- **Windows integration environment blocker:** on 2026-12-14 all Windows integration journeys abort with `A SemanticsHandle was active at the end of the test` and a `flutter_windows.dll` access violation, including after restoring the unchanged `6ffdcab` `log_screen.dart` and after `flutter clean`. This is recorded as an environment/host block; the final Windows widget suite and release build pass, and Task 10.2 remains the full matrix owner.
+- The `--before-merge` build-number edge remains a known M10 Task 10.1 concern. On this branch the accumulated arithmetic is 0.17.3 and the final build is 10.
 
 ## Stop point
 
-This record stops at the validated branch `milestone/m4-accessibility`, version 0.17.1+8. No merge, push or tag was performed. The Android SDK licenses were accepted on 2026-12-14 with the user's explicit authorization, and the Android build, install, launch, M4, M2 and M3 journeys, portrait-sized viewport, text scale and real adb key events are recorded above. The M1 two-process journey, true framework rotation and a TalkBack pass remain unrun for the named harness and target reasons. Independent review and the classic two-parent merge remain with the lead.
+This record stops at the branch `milestone/m4-accessibility`, version **0.17.3+10**, final merge candidate `afb3cbe`. No merge, push or tag was performed. The Android SDK licenses were accepted on 2026-12-14 with the user's explicit authorization; the Android build, install, launch, M4/M2/M3 journeys, portrait-sized viewport, text scale, real adb key events and the final person-switcher accessibility dump are recorded above. The two review-recheck fixes are committed without rewriting `61354d4` or `6ffdcab`. Windows integration journeys are blocked by the host-level semantics-handle assertion and flutter_windows.dll crash recorded above; Windows widget tests, analyze and the release build pass. The M1 two-process Android journey, true framework rotation, API 29+ behaviour, TalkBack and Windows Narrator remain unrun for the named reasons. Task 10.2 remains the full matrix owner. Independent review and the classic two-parent merge remain with the lead.
