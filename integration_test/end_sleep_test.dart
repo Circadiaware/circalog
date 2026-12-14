@@ -9,7 +9,13 @@ import 'package:circalog/data/sqlite_store.dart';
 import 'support.dart';
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  // Test-harness workaround for the Flutter 3.50.3 Windows teardown crash:
+  // platform semantics flips true after the tester handle is disposed. The
+  // override below and semanticsEnabled:false on each testWidgets call keep the
+  // integration binding out of platform accessibility. Widget tests still cover
+  // semantics; real Windows Narrator/UIA enablement is not exercised here.
+  binding.platformDispatcher.semanticsEnabledTestValue = false;
 
   // Flutter 3.50.3 Windows teardown flips platform semantics true after the
   // tester-owned handle is disposed, tripping the SemanticsHandle assertion and
