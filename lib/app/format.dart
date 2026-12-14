@@ -95,4 +95,41 @@ DateTime? parseWallClock(String text) {
   return parsed;
 }
 
+/// Parses a date-only YYYY-MM-DD field without normalizing impossible dates.
+DateTime? parseDateOnly(String text) {
+  final match = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(text.trim());
+  if (match == null) {
+    return null;
+  }
+  final year = int.parse(match.group(1)!);
+  final month = int.parse(match.group(2)!);
+  final day = int.parse(match.group(3)!);
+  final parsed = DateTime.utc(year, month, day);
+  if (parsed.year != year || parsed.month != month || parsed.day != day) {
+    return null;
+  }
+  return parsed;
+}
+
+/// Parses a time-only HH:MM field. The date is supplied by the caller so one
+/// field can never silently change the other.
+({int hour, int minute})? parseTimeOnly(String text) {
+  final match = RegExp(r'^(\d{2}):(\d{2})$').firstMatch(text.trim());
+  if (match == null) {
+    return null;
+  }
+  final hour = int.parse(match.group(1)!);
+  final minute = int.parse(match.group(2)!);
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+    return null;
+  }
+  return (hour: hour, minute: minute);
+}
+
+String dateOnlyLabel(Instant instant) =>
+    dateTimeLabel(instant).substring(0, 10);
+
+String timeOnlyLabel(Instant instant) =>
+    dateTimeLabel(instant).substring(11, 16);
+
 String _two(int value) => value.toString().padLeft(2, '0');

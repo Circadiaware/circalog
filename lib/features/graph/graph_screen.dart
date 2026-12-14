@@ -11,6 +11,7 @@ import '../../domain/clock.dart';
 import '../../domain/event_type.dart';
 import '../../domain/graph_model.dart';
 import '../../domain/ids.dart';
+import '../../domain/instant.dart';
 import '../../domain/person.dart';
 import '../editor/event_editor.dart';
 import 'graph_controller.dart';
@@ -49,6 +50,9 @@ class GraphScreenState extends State<GraphScreen> {
   );
   final GlobalKey _editorPaneHostKey = GlobalKey(
     debugLabel: 'graph-editor-pane-host',
+  );
+  final GlobalKey _draftPaneHostKey = GlobalKey(
+    debugLabel: 'graph-draft-pane-host',
   );
 
   GraphController get controller => _controller;
@@ -212,6 +216,11 @@ class GraphScreenState extends State<GraphScreen> {
             onPressed: () => _onFilterPressed(controller),
             child: const Text(CircalogStrings.filter),
           ),
+          TextButton(
+            key: const Key('graph-view-settings'),
+            onPressed: () => _openViewSettings(controller),
+            child: const Text(CircalogStrings.personalView),
+          ),
         ],
       ),
     );
@@ -223,7 +232,7 @@ class GraphScreenState extends State<GraphScreen> {
     Size size,
   ) {
     final wide = size.width >= circalogWideBreakpoint;
-    final hasEditor = controller.editor != null;
+    final hasEditor = controller.editor != null || controller.draft != null;
     final primary = controller.listMode
         ? _buildList(context, controller)
         : _buildPlotPane(controller);
@@ -310,17 +319,18 @@ class GraphScreenState extends State<GraphScreen> {
               left: 12,
               bottom: 8,
               right: 12,
-              child: IgnorePointer(
-                child: Wrap(
-                  spacing: 6,
-                  children: <Widget>[
-                    for (final type in widget.types)
-                      _LegendChip(
-                        key: Key('graph-legend-${type.id.value}'),
-                        type: type,
+              child: Wrap(
+                spacing: 6,
+                children: <Widget>[
+                  for (final type in widget.types)
+                    GestureDetector(
+                      key: Key('graph-legend-${type.id.value}'),
+                      onLongPress: () => unawaited(
+                        _openLegendSettings(controller, type),
                       ),
-                  ],
-                ),
+                      child: _LegendChip(type: type),
+                    ),
+                ],
               ),
             ),
           ],
@@ -344,6 +354,13 @@ class GraphScreenState extends State<GraphScreen> {
   }
 
   Widget _buildEditorPane(GraphController controller) {
+    if (controller.draft != null) {
+      return GraphDraftPane(
+        key: _draftPaneHostKey,
+        controller: controller,
+        onChanged: widget.onChanged,
+      );
+    }
     return GraphEditorPane(
       key: _editorPaneHostKey,
       controller: controller,
@@ -369,16 +386,44 @@ class GraphScreenState extends State<GraphScreen> {
         final end = event.end == null
             ? CircalogStrings.open
             : '${dateLabel(event.end!)} ${clockLabel(event.end!)}';
+        final gaps = controller.gapsFor(event.id);
+        final gapLabels = <String>[
+          for (final gap in gaps)
+            if (gap.placementUnknown)
+              CircalogStrings.uncertainGapLabel(gap.durationMinutes ?? 0)
+            else if (gap.hasKnownPlacement)
+              CircalogStrings.knownGapLabel(
+                gap.knownDuration == null
+                    ? CircalogStrings.open
+                    : durationLabel(gap.knownDuration!),
+              ),
+        ];
         return ListTile(
           key: Key('graph-list-${event.id.value}'),
           selected: selected,
           title: Text(
             '${widget.person.displayName} · ${type?.name ?? CircalogStrings.entry}',
           ),
-          subtitle: Text(
-            event.end == null
-                ? '$start → $end'
-                : '$start → $end · ${durationLabel(event.duration!)}',
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                event.end == null
+                    ? '$start → $end'
+                    : '$start → $end · ${durationLabel(event.duration!)}',
+              ),
+              if (gapLabels.isNotEmpty)
+                Text(
+                  '${CircalogStrings.gapsLabel}: ${gapLabels.join(' · ')}',
+                  key: Key('graph-list-gaps-${event.id.value}'),
+                ),
+            ],
+          ),
+          trailing: IconButton(
+            key: Key('graph-list-edit-${event.id.value}'),
+            tooltip: CircalogStrings.editEntryShort,
+            icon: const Icon(Icons.edit_outlined),
+            onPressed: () => controller.selectEvent(event.id),
           ),
           onTap: () => _selectRecord(controller, event.id, size: null),
         );
@@ -410,7 +455,12 @@ class GraphScreenState extends State<GraphScreen> {
     }
     final slot = geometry.emptySlotAt(details.localPosition);
     if (slot != null) {
-      unawaited(_showChooserOrDraftForSlot(controller, slot));
+      final row = controller.model.rows[slot.rowIndex];
+      controller.openDraft(
+        date: row.date,
+        hour: slot.hour,
+        minute: slot.minute,
+      );
     }
   }
 
@@ -451,20 +501,52 @@ class GraphScreenState extends State<GraphScreen> {
         '${dateLabel(event.start)} ${clockLabel(event.start)}';
   }
 
-  Future<void> _showChooserOrDraftForSlot(
-    GraphController controller,
-    ({int rowIndex, int hour, int minute}) slot,
-  ) async {
-    // Task 5.4 fills this with the dated draft. Until then an empty tap keeps
-    // the current selection unchanged rather than inventing an event.
-  }
-
   void _onAddPressed(GraphController controller) {
-    // Task 5.4 opens the dated draft at the selected hour or today.
+    controller.openDraft();
   }
 
-  void _onFilterPressed(GraphController controller) {
-    // Task 5.4 opens the shared filter settings.
+  Future<void> _onFilterPressed(GraphController controller) async {
+    await showDialog<void>(
+      context: context,
+      builder: (context) => _GraphFilterDialog(controller: controller),
+    );
+  }
+
+  Future<void> _openViewSettings(GraphController controller) async {
+    final next = await showDialog<GraphView>(
+      context: context,
+      builder: (context) => _ViewSettingsDialog(
+        dialogKey: const Key('graph-view-dialog'),
+        title: CircalogStrings.personalView,
+        initial: controller.view,
+        tagNames: <String>[
+          for (final tag in controller.tags) tag.name,
+        ],
+      ),
+    );
+    if (next != null && mounted) {
+      await controller.savePersonalView(next);
+    }
+  }
+
+  Future<void> _openLegendSettings(
+    GraphController controller,
+    EventType type,
+  ) async {
+    final next = await showDialog<GraphView>(
+      context: context,
+      builder: (context) => _ViewSettingsDialog(
+        dialogKey: const Key('graph-legend-settings'),
+        title: '${CircalogStrings.legendSettings} · ${type.name}',
+        initial: controller.view,
+        tagNames: <String>[
+          for (final tag in controller.tags) tag.name,
+        ],
+      ),
+    );
+    if (next != null && mounted) {
+      await controller.savePersonalView(next);
+    }
   }
 
   Future<void> _chooseCustomBoundary(GraphController controller) async {
@@ -538,7 +620,7 @@ class GraphScreenState extends State<GraphScreen> {
 }
 
 class _LegendChip extends StatelessWidget {
-  const _LegendChip({super.key, required this.type});
+  const _LegendChip({required this.type});
 
   final EventType type;
 
@@ -554,6 +636,677 @@ class _LegendChip extends StatelessWidget {
         '${markerLabel(type.name)} ${type.name}',
         style: Theme.of(context).textTheme.bodySmall,
       ),
+    );
+  }
+}
+
+/// Dated draft editor. Date and time are independent fields; an interval starts
+/// with a one-hour suggestion and an invalid order is flagged before saving.
+class GraphDraftPane extends StatefulWidget {
+  const GraphDraftPane({
+    super.key,
+    required this.controller,
+    this.onChanged,
+  });
+
+  final GraphController controller;
+  final VoidCallback? onChanged;
+
+  @override
+  State<GraphDraftPane> createState() => _GraphDraftPaneState();
+}
+
+class _GraphDraftPaneState extends State<GraphDraftPane> {
+  late final TextEditingController _date;
+  late final TextEditingController _time;
+  late final TextEditingController _endDate;
+  late final TextEditingController _endTime;
+  final FocusNode _dateFocus = FocusNode(debugLabel: 'draft-date');
+  final FocusNode _timeFocus = FocusNode(debugLabel: 'draft-time');
+  final FocusNode _endDateFocus = FocusNode(debugLabel: 'draft-end-date');
+  final FocusNode _endTimeFocus = FocusNode(debugLabel: 'draft-end-time');
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final draft = widget.controller.draft!;
+    _date = TextEditingController(text: dateOnlyLabel(draft.start));
+    _time = TextEditingController(text: timeOnlyLabel(draft.start));
+    _endDate = TextEditingController(
+      text: draft.end == null ? '' : dateOnlyLabel(draft.end!),
+    );
+    _endTime = TextEditingController(
+      text: draft.end == null ? '' : timeOnlyLabel(draft.end!),
+    );
+    widget.controller.addListener(_onController);
+  }
+
+  @override
+  void didUpdateWidget(covariant GraphDraftPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onController);
+      widget.controller.addListener(_onController);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onController);
+    _date.dispose();
+    _time.dispose();
+    _endDate.dispose();
+    _endTime.dispose();
+    _dateFocus.dispose();
+    _timeFocus.dispose();
+    _endDateFocus.dispose();
+    _endTimeFocus.dispose();
+    super.dispose();
+  }
+
+  void _onController() {
+    if (!mounted) {
+      return;
+    }
+    final draft = widget.controller.draft;
+    if (draft != null) {
+      _syncField(_date, dateOnlyLabel(draft.start), _dateFocus);
+      _syncField(_time, timeOnlyLabel(draft.start), _timeFocus);
+      _syncField(
+        _endDate,
+        draft.end == null ? '' : dateOnlyLabel(draft.end!),
+        _endDateFocus,
+      );
+      _syncField(
+        _endTime,
+        draft.end == null ? '' : timeOnlyLabel(draft.end!),
+        _endTimeFocus,
+      );
+    }
+    setState(() {});
+  }
+
+  void _syncField(
+    TextEditingController field,
+    String value,
+    FocusNode focus, {
+    bool force = false,
+  }) {
+    if ((force || !focus.hasFocus) && field.text != value) {
+      field.text = value;
+    }
+  }
+
+  Instant? _resolveWall(DateTime wall) {
+    final resolution = resolveLocalWallClock(wall, widget.controller.zone);
+    final instant = resolution.resolve();
+    if (instant == null) {
+      widget.controller.setDraftIssue(
+        resolution.ambiguous
+            ? CircalogStrings.chooseOccurrence
+            : CircalogStrings.missingLocalTime,
+      );
+      return null;
+    }
+    return instant;
+  }
+
+  void _applyDate(bool isEnd, String text) {
+    final draft = widget.controller.draft;
+    if (draft == null) {
+      return;
+    }
+    final parsed = parseDateOnly(text);
+    if (parsed == null) {
+      widget.controller.setDraftIssue(CircalogStrings.invalidDate);
+      return;
+    }
+    final reference = isEnd ? draft.end ?? draft.start : draft.start;
+    final local = reference.local;
+    final resolved = _resolveWall(
+      DateTime.utc(parsed.year, parsed.month, parsed.day, local.hour, local.minute),
+    );
+    if (resolved == null) {
+      return;
+    }
+    if (isEnd) {
+      widget.controller.setDraftEnd(resolved);
+    } else {
+      widget.controller.setDraftStart(resolved);
+    }
+  }
+
+  void _applyTime(bool isEnd, String text) {
+    final draft = widget.controller.draft;
+    if (draft == null) {
+      return;
+    }
+    final parsed = parseTimeOnly(text);
+    if (parsed == null) {
+      widget.controller.setDraftIssue(CircalogStrings.invalidTime);
+      return;
+    }
+    final reference = isEnd ? draft.end ?? draft.start : draft.start;
+    final local = reference.local;
+    final resolved = _resolveWall(
+      DateTime.utc(
+        local.year,
+        local.month,
+        local.day,
+        parsed.hour,
+        parsed.minute,
+      ),
+    );
+    if (resolved == null) {
+      return;
+    }
+    if (isEnd) {
+      widget.controller.setDraftEnd(resolved);
+    } else {
+      widget.controller.setDraftStart(resolved);
+    }
+  }
+
+  void _applyNow(bool isEnd, {required bool date}) {
+    final draft = widget.controller.draft;
+    if (draft == null) {
+      return;
+    }
+    final reference = isEnd ? draft.end ?? draft.start : draft.start;
+    final local = reference.local;
+    final nowLocal = widget.controller.clock.now().local;
+    final wall = date
+        ? DateTime.utc(
+            nowLocal.year,
+            nowLocal.month,
+            nowLocal.day,
+            local.hour,
+            local.minute,
+          )
+        : DateTime.utc(
+            local.year,
+            local.month,
+            local.day,
+            nowLocal.hour,
+            nowLocal.minute,
+          );
+    final resolved = _resolveWall(wall);
+    if (resolved == null) {
+      return;
+    }
+    if (isEnd) {
+      widget.controller.setDraftEnd(resolved);
+    } else {
+      widget.controller.setDraftStart(resolved);
+    }
+    final updated = widget.controller.draft;
+    if (updated != null) {
+      _syncField(
+        _date,
+        dateOnlyLabel(updated.start),
+        _dateFocus,
+        force: true,
+      );
+      _syncField(
+        _time,
+        timeOnlyLabel(updated.start),
+        _timeFocus,
+        force: true,
+      );
+      _syncField(
+        _endDate,
+        updated.end == null ? '' : dateOnlyLabel(updated.end!),
+        _endDateFocus,
+        force: true,
+      );
+      _syncField(
+        _endTime,
+        updated.end == null ? '' : timeOnlyLabel(updated.end!),
+        _endTimeFocus,
+        force: true,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = widget.controller;
+    final draft = controller.draft;
+    if (draft == null) {
+      return const SizedBox.shrink();
+    }
+    final type = controller.typeFor(draft.typeId);
+    final isInterval = type?.isInterval ?? true;
+    return Container(
+      key: const Key('draft-editor'),
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: <Widget>[
+          Text(
+            CircalogStrings.newEntry,
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            CircalogStrings.personLabel(widget.controller.person.displayName),
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<EventTypeId>(
+            key: const Key('draft-type'),
+            initialValue: draft.typeId,
+            decoration: const InputDecoration(
+              labelText: CircalogStrings.entryType,
+              border: OutlineInputBorder(),
+            ),
+            items: <DropdownMenuItem<EventTypeId>>[
+              for (final type in controller.types)
+                DropdownMenuItem<EventTypeId>(
+                  value: type.id,
+                  child: Text(type.name),
+                ),
+            ],
+            onChanged: (value) {
+              if (value != null) {
+                controller.setDraftType(value);
+              }
+            },
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('draft-date'),
+            controller: _date,
+            focusNode: _dateFocus,
+            decoration: InputDecoration(
+              labelText: CircalogStrings.startDate,
+              border: const OutlineInputBorder(),
+              helperText: CircalogStrings.draftFormat,
+              suffixIcon: IconButton(
+                key: const Key('draft-date-now'),
+                tooltip: CircalogStrings.now,
+                icon: const Icon(Icons.today),
+                onPressed: () => _applyNow(false, date: true),
+              ),
+            ),
+            onChanged: (value) => _applyDate(false, value),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('draft-time'),
+            controller: _time,
+            focusNode: _timeFocus,
+            decoration: InputDecoration(
+              labelText: CircalogStrings.startTime,
+              border: const OutlineInputBorder(),
+              helperText: CircalogStrings.invalidTime,
+              suffixIcon: IconButton(
+                key: const Key('draft-time-now'),
+                tooltip: CircalogStrings.now,
+                icon: const Icon(Icons.schedule),
+                onPressed: () => _applyNow(false, date: false),
+              ),
+            ),
+            onChanged: (value) => _applyTime(false, value),
+          ),
+          if (isInterval) ...<Widget>[
+            const SizedBox(height: 12),
+            Text(
+              CircalogStrings.suggestionOneHour,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              key: const Key('draft-end-date'),
+              controller: _endDate,
+              focusNode: _endDateFocus,
+              decoration: InputDecoration(
+                labelText: CircalogStrings.endDate,
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  key: const Key('draft-end-date-now'),
+                  tooltip: CircalogStrings.now,
+                  icon: const Icon(Icons.today),
+                  onPressed: () => _applyNow(true, date: true),
+                ),
+              ),
+              onChanged: (value) => _applyDate(true, value),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('draft-end-time'),
+              controller: _endTime,
+              focusNode: _endTimeFocus,
+              decoration: InputDecoration(
+                labelText: CircalogStrings.endTime,
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  key: const Key('draft-end-time-now'),
+                  tooltip: CircalogStrings.now,
+                  icon: const Icon(Icons.schedule),
+                  onPressed: () => _applyNow(true, date: false),
+                ),
+              ),
+              onChanged: (value) => _applyTime(true, value),
+            ),
+          ],
+          if (controller.draftIssue != null) ...<Widget>[
+            const SizedBox(height: 12),
+            Text(
+              controller.draftIssue!,
+              key: const Key('draft-issue'),
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ],
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            children: <Widget>[
+              FilledButton(
+                key: const Key('draft-save'),
+                onPressed: _saving || controller.draftIssue != null
+                    ? null
+                    : () async {
+                        setState(() => _saving = true);
+                        final saved = await controller.saveDraft();
+                        if (mounted) {
+                          setState(() => _saving = false);
+                        }
+                        if (saved) {
+                          widget.onChanged?.call();
+                        }
+                      },
+                child: const Text(CircalogStrings.saveDraft),
+              ),
+              OutlinedButton(
+                key: const Key('draft-cancel'),
+                onPressed: _saving ? null : controller.cancelDraft,
+                child: const Text(CircalogStrings.cancel),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ViewSettingsDialog extends StatefulWidget {
+  const _ViewSettingsDialog({
+    required this.dialogKey,
+    required this.title,
+    required this.initial,
+    required this.tagNames,
+  });
+
+  final Key dialogKey;
+  final String title;
+  final GraphView initial;
+  final List<String> tagNames;
+
+  @override
+  State<_ViewSettingsDialog> createState() => _ViewSettingsDialogState();
+}
+
+class _ViewSettingsDialogState extends State<_ViewSettingsDialog> {
+  late GraphView _view;
+  late final TextEditingController _name;
+
+  @override
+  void initState() {
+    super.initState();
+    _view = widget.initial;
+    _name = TextEditingController(text: _view.name);
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tags = <String>[
+      '',
+      ...widget.tagNames.where((name) => name.isNotEmpty),
+    ];
+    final selectedTag = tags.contains(_view.highlightTag)
+        ? _view.highlightTag
+        : '';
+    return AlertDialog(
+      key: widget.dialogKey,
+      title: Text(widget.title),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            TextField(
+              key: const Key('graph-view-name'),
+              controller: _name,
+              decoration: const InputDecoration(
+                labelText: CircalogStrings.viewName,
+              ),
+              onChanged: (value) => _view = _view.copyWith(name: value),
+            ),
+            SwitchListTile(
+              key: const Key('graph-view-markers'),
+              title: const Text(CircalogStrings.endpointMarkers),
+              value: _view.endpointMarkers,
+              onChanged: (value) => setState(
+                () => _view = _view.copyWith(endpointMarkers: value),
+              ),
+            ),
+            SwitchListTile(
+              key: const Key('graph-view-durations'),
+              title: const Text(CircalogStrings.durationsLabel),
+              value: _view.durations,
+              onChanged: (value) =>
+                  setState(() => _view = _view.copyWith(durations: value)),
+            ),
+            SwitchListTile(
+              key: const Key('graph-view-points'),
+              title: const Text(CircalogStrings.pointsLabel),
+              value: _view.points,
+              onChanged: (value) =>
+                  setState(() => _view = _view.copyWith(points: value)),
+            ),
+            SwitchListTile(
+              key: const Key('graph-view-labels'),
+              title: const Text(CircalogStrings.labelsLabel),
+              value: _view.labels,
+              onChanged: (value) =>
+                  setState(() => _view = _view.copyWith(labels: value)),
+            ),
+            DropdownButtonFormField<String>(
+              key: const Key('graph-view-colour'),
+              initialValue: _view.colour,
+              decoration: const InputDecoration(
+                labelText: CircalogStrings.colourLabel,
+              ),
+              items: const <DropdownMenuItem<String>>[
+                DropdownMenuItem<String>(value: 'indigo', child: Text('indigo')),
+                DropdownMenuItem<String>(value: 'amber', child: Text('amber')),
+                DropdownMenuItem<String>(value: 'teal', child: Text('teal')),
+                DropdownMenuItem<String>(value: 'ink', child: Text('ink')),
+              ],
+              onChanged: (value) {
+                if (value != null) {
+                  setState(() => _view = _view.copyWith(colour: value));
+                }
+              },
+            ),
+            DropdownButtonFormField<String>(
+              key: const Key('graph-view-highlight-tag'),
+              initialValue: selectedTag,
+              decoration: const InputDecoration(
+                labelText: CircalogStrings.highlightTagLabel,
+              ),
+              items: <DropdownMenuItem<String>>[
+                for (final tag in tags)
+                  DropdownMenuItem<String>(
+                    value: tag,
+                    child: Text(tag.isEmpty ? '—' : tag),
+                  ),
+              ],
+              onChanged: (value) {
+                setState(
+                  () => _view = _view.copyWith(
+                    highlightTag: value ?? '',
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          key: const Key('graph-view-cancel'),
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text(CircalogStrings.cancel),
+        ),
+        FilledButton(
+          key: const Key('graph-view-save'),
+          onPressed: () {
+            final trimmed = _view.name.trim();
+            Navigator.of(context).pop(
+              _view.copyWith(
+                name: trimmed.isEmpty ? 'Standard' : trimmed,
+              ),
+            );
+          },
+          child: const Text(CircalogStrings.save),
+        ),
+      ],
+    );
+  }
+}
+
+class _GraphFilterDialog extends StatelessWidget {
+  const _GraphFilterDialog({required this.controller});
+
+  final GraphController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final filters = controller.filters;
+        Set<EventTypeId> toggleType(EventTypeId id) {
+          final next = <EventTypeId>{...filters.typeIds};
+          if (!next.add(id)) {
+            next.remove(id);
+          }
+          return next;
+        }
+
+        Set<String> toggleTag(Set<String> current, String name) {
+          final next = <String>{...current};
+          if (!next.add(name)) {
+            next.remove(name);
+          }
+          return next;
+        }
+
+        return AlertDialog(
+          key: const Key('graph-filter-dialog'),
+          title: const Text(CircalogStrings.filter),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  CircalogStrings.showAllFilters,
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: <Widget>[
+                    for (final type in controller.types)
+                      FilterChip(
+                        key: Key('graph-filter-type-${type.id.value}'),
+                        label: Text(type.name),
+                        selected: filters.typeIds.contains(type.id),
+                        onSelected: (selected) => controller.setFilters(
+                          filters.copyWith(typeIds: toggleType(type.id)),
+                        ),
+                      ),
+                  ],
+                ),
+                if (controller.tags.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 12),
+                  Text(
+                    CircalogStrings.tags,
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: <Widget>[
+                      for (final tag in controller.tags)
+                        FilterChip(
+                          key: Key('graph-filter-tag-${tag.name}'),
+                          label: Text(tag.name),
+                          selected: filters.tagNames.contains(tag.name),
+                          onSelected: (selected) => controller.setFilters(
+                            filters.copyWith(
+                              tagNames: toggleTag(filters.tagNames, tag.name),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    CircalogStrings.highlightTagLabel,
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: <Widget>[
+                      for (final tag in controller.tags)
+                        FilterChip(
+                          key: Key('graph-highlight-tag-${tag.name}'),
+                          label: Text(tag.name),
+                          selected: filters.highlightTags.contains(tag.name),
+                          onSelected: (selected) => controller.setFilters(
+                            filters.copyWith(
+                              highlightTags: toggleTag(
+                                filters.highlightTags,
+                                tag.name,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              key: const Key('graph-show-all'),
+              onPressed: () {
+                controller.showAll();
+                Navigator.of(context).pop();
+              },
+              child: const Text(CircalogStrings.showAll),
+            ),
+            TextButton(
+              key: const Key('graph-filter-close'),
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text(CircalogStrings.cancel),
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -673,6 +1426,14 @@ class _NeighbouringDaysPreview extends StatelessWidget {
       ).segments) {
         if (segment.mark.eventId == selectedId) {
           selectedRow = segment.mark.rowIndex;
+          break;
+        }
+      }
+    } else if (controller.draft != null) {
+      for (final row in model.rows) {
+        final at = controller.draft!.start.utc;
+        if (!at.isBefore(row.startUtc) && at.isBefore(row.endUtc)) {
+          selectedRow = row.index;
           break;
         }
       }

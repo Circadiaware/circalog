@@ -4,21 +4,48 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/format.dart';
+import '../../app/strings.dart';
 import '../../data/local_store.dart';
 import '../../domain/clock.dart';
 import '../../domain/event.dart';
 import '../../domain/event_type.dart';
 import '../../domain/graph_model.dart';
 import '../../domain/ids.dart';
+import '../../domain/instant.dart';
 import '../../domain/interruption.dart';
+import '../../domain/operation.dart';
 import '../../domain/person.dart';
+import '../../domain/question.dart';
 import '../../domain/stage.dart';
 import '../editor/editor_controller.dart';
 import 'graph_painter.dart';
 
-/// Owns the graph's range, filters, selection, zoom, pan and saved personal
-/// view. It always reloads from committed store state; the plot and the List
-/// read the same [model] and [geometryFor] results.
+/// A dated draft opened on the plot or through + Add. An interval starts with a
+/// one-hour suggestion; an instant has no end.
+final class GraphDraft {
+  const GraphDraft({required this.typeId, required this.start, this.end});
+
+  final EventTypeId typeId;
+  final Instant start;
+  final Instant? end;
+
+  GraphDraft copyWith({
+    EventTypeId? typeId,
+    Instant? start,
+    Instant? end,
+    bool clearEnd = false,
+  }) {
+    return GraphDraft(
+      typeId: typeId ?? this.typeId,
+      start: start ?? this.start,
+      end: clearEnd ? null : (end ?? this.end),
+    );
+  }
+}
+
+/// Owns the graph's range, filters, selection, zoom, pan, drafts and saved
+/// personal view. It always reloads from committed store state; the plot and
+/// the List read the same [model] and [geometryFor] results.
 class GraphController extends ChangeNotifier {
   GraphController({
     required this.store,
@@ -67,10 +94,16 @@ class GraphController extends ChangeNotifier {
 
   GraphFilters filters = const GraphFilters();
   GraphView view = const GraphView();
+  List<Tag> tags = const <Tag>[];
   EventId? selectedId;
   GraphModel? _model;
   EditorController? _editor;
   EditorController? get editor => _editor;
+  GraphDraft? draft;
+  String? draftIssue;
+  DateTime? selectedDate;
+  int? selectedHour;
+  int? selectedMinute;
 
   final List<String> _actions = <String>[];
   List<String> get actionLog => List<String>.unmodifiable(_actions);
@@ -169,6 +202,7 @@ class GraphController extends ChangeNotifier {
     notifyListeners();
     try {
       types = await store.types();
+      tags = await store.tags();
       _typeNames.clear();
       _typeKinds.clear();
       for (final type in types) {
@@ -213,10 +247,18 @@ class GraphController extends ChangeNotifier {
   final List<EventRecord> _lastLoadedEvents = <EventRecord>[];
 
   void _rebuildModel() {
+    final effectiveFilters = view.highlightTag.isEmpty
+        ? filters
+        : filters.copyWith(
+            highlightTags: <String>{
+              ...filters.highlightTags,
+              view.highlightTag,
+            },
+          );
     _model = buildGraph(
       _lastLoadedEvents,
       _window,
-      filters,
+      effectiveFilters,
       interruptionsByEvent: _interruptions,
       stagesByEvent: _stages,
       tagsByEvent: _tags,
@@ -235,6 +277,7 @@ class GraphController extends ChangeNotifier {
         _window.rangeStartUtc,
         _window.rangeEndUtc,
       );
+      tags = await store.tags();
       _lastLoadedEvents
         ..clear()
         ..addAll(events);
@@ -290,11 +333,13 @@ class GraphController extends ChangeNotifier {
     view = next;
     final encoded = jsonEncode(next.toJson());
     store.settings.write(viewSettingKey, encoded);
+    _rebuildModel();
     notifyListeners();
   }
 
   void applyView(GraphView next) {
     view = next;
+    _rebuildModel();
     notifyListeners();
   }
 
@@ -463,6 +508,10 @@ class GraphController extends ChangeNotifier {
       final record = model.recordFor(id);
       final type = record == null ? null : typeFor(record.typeId);
       if (record != null && type != null) {
+        final local = record.start.local;
+        selectedDate = DateTime.utc(local.year, local.month, local.day);
+        selectedHour = local.hour;
+        selectedMinute = local.minute;
         _setEditor(
           EditorController(
             store: store,
@@ -511,6 +560,253 @@ class GraphController extends ChangeNotifier {
     _setEditor(null);
     selectedId = null;
     notifyListeners();
+  }
+
+  List<Interruption> gapsFor(EventId eventId) =>
+      _interruptions[eventId] ?? const <Interruption>[];
+
+  Set<String> tagsFor(EventId eventId) =>
+      _tags[eventId] ?? const <String>{};
+
+  Map<QuestionId, String> answersFor(EventId eventId) =>
+      _answers[eventId] ?? const <QuestionId, String>{};
+
+  EventTypeId _defaultDraftTypeId() {
+    for (final type in types) {
+      if (type.id.value == 't-sleep' || type.name.toLowerCase() == 'sleep') {
+        return type.id;
+      }
+    }
+    for (final type in types) {
+      if (type.isInterval) {
+        return type.id;
+      }
+    }
+    return types.first.id;
+  }
+
+  Instant _instantFromWall(DateTime wall, {int? occurrence}) {
+    final resolution = resolveLocalWallClock(wall, _zone);
+    final resolved = resolution.resolve(occurrence: occurrence);
+    if (resolved != null) {
+      return resolved;
+    }
+    // Skipped local time: keep the wall-clock date and time with the graph
+    // zone offset; no date is shifted silently.
+    return Instant(
+      utc: wall.subtract(Duration(minutes: _zone.offsetAt(wall))),
+      offsetMinutes: _zone.offsetAt(wall),
+      zoneName: _zone.zoneName,
+    );
+  }
+
+  /// Opens a dated draft at the selected hour, or at today's date and current
+  /// local hour when no date is selected. Intervals receive a one-hour end
+  /// suggestion; the person can change or save it.
+  GraphDraft openDraft({
+    DateTime? date,
+    int? hour,
+    int? minute,
+    EventTypeId? typeId,
+  }) {
+    final nowLocal = clock.now().local;
+    final selected = date ?? selectedDate;
+    final targetDate = selected == null
+        ? DateTime.utc(nowLocal.year, nowLocal.month, nowLocal.day)
+        : DateTime.utc(selected.year, selected.month, selected.day);
+    final targetHour = hour ?? selectedHour ?? nowLocal.hour;
+    final targetMinute = minute ?? selectedMinute ?? 0;
+    final wall = DateTime.utc(
+      targetDate.year,
+      targetDate.month,
+      targetDate.day,
+      targetHour,
+      targetMinute,
+    );
+    final start = _instantFromWall(wall);
+    final typeIdValue = typeId ?? _defaultDraftTypeId();
+    final type = typeFor(typeIdValue);
+    final isInterval = type?.isInterval ?? true;
+    final end = isInterval
+        ? Instant(
+            utc: start.utc.add(const Duration(hours: 1)),
+            offsetMinutes: start.offsetMinutes,
+            zoneName: start.zoneName,
+          )
+        : null;
+    selectedDate = targetDate;
+    selectedHour = targetHour;
+    selectedMinute = targetMinute;
+    _setEditor(null);
+    selectedId = null;
+    draft = GraphDraft(typeId: typeIdValue, start: start, end: end);
+    draftIssue = null;
+    notifyListeners();
+    return draft!;
+  }
+
+  void cancelDraft() {
+    if (draft == null) {
+      return;
+    }
+    draft = null;
+    draftIssue = null;
+    notifyListeners();
+  }
+
+  void setDraftType(EventTypeId typeId) {
+    final current = draft;
+    if (current == null) {
+      return;
+    }
+    final type = typeFor(typeId);
+    if (type == null) {
+      return;
+    }
+    Instant? nextEnd;
+    if (type.isInterval) {
+      nextEnd =
+          current.end ??
+          Instant(
+            utc: current.start.utc.add(const Duration(hours: 1)),
+            offsetMinutes: current.start.offsetMinutes,
+            zoneName: current.start.zoneName,
+          );
+    }
+    draft = current.copyWith(
+      typeId: typeId,
+      end: nextEnd,
+      clearEnd: !type.isInterval,
+    );
+    _validateDraft();
+    notifyListeners();
+  }
+
+  void setDraftStart(Instant next) {
+    final current = draft;
+    if (current == null) {
+      return;
+    }
+    final type = typeFor(current.typeId);
+    final isInterval = type?.isInterval ?? true;
+    Instant? nextEnd;
+    if (isInterval) {
+      final duration = current.end?.utc.difference(current.start.utc);
+      nextEnd = duration == null
+          ? Instant(
+              utc: next.utc.add(const Duration(hours: 1)),
+              offsetMinutes: next.offsetMinutes,
+              zoneName: next.zoneName,
+            )
+          : Instant(
+              utc: next.utc.add(duration),
+              offsetMinutes: next.offsetMinutes,
+              zoneName: next.zoneName,
+            );
+    }
+    draft = current.copyWith(start: next, end: nextEnd, clearEnd: !isInterval);
+    _validateDraft();
+    notifyListeners();
+  }
+
+  void setDraftEnd(Instant? next) {
+    final current = draft;
+    if (current == null) {
+      return;
+    }
+    draft = current.copyWith(end: next, clearEnd: next == null);
+    _validateDraft();
+    notifyListeners();
+  }
+
+  void setDraftIssue(String? issue) {
+    draftIssue = issue;
+    notifyListeners();
+  }
+
+  void _validateDraft() {
+    final current = draft;
+    if (current == null) {
+      draftIssue = null;
+      return;
+    }
+    final type = typeFor(current.typeId);
+    final isInterval = type?.isInterval ?? true;
+    if (isInterval &&
+        current.end != null &&
+        !current.end!.utc.isAfter(current.start.utc)) {
+      draftIssue = CircalogStrings.startBeforeEnd;
+      return;
+    }
+    draftIssue = null;
+  }
+
+  Future<bool> saveDraft() async {
+    final current = draft;
+    if (current == null) {
+      return false;
+    }
+    _validateDraft();
+    if (draftIssue != null) {
+      notifyListeners();
+      return false;
+    }
+    final type = typeFor(current.typeId);
+    if (type == null) {
+      draftIssue = CircalogStrings.changeNotSaved;
+      notifyListeners();
+      return false;
+    }
+    try {
+      final requested = clock.now().utc;
+      final started = await store.apply(
+        StartEvent(
+          operationId: OperationId(newId()),
+          personId: person.id,
+          requestedAt: requested,
+          typeId: current.typeId,
+          start: current.start,
+        ),
+      );
+      if (started is! Committed && started is! AlreadyApplied) {
+        draftIssue = CircalogStrings.changeNotSaved;
+        notifyListeners();
+        return false;
+      }
+      var event = started is Committed
+          ? started.event
+          : (started as AlreadyApplied).event;
+      if (type.isInterval && current.end != null) {
+        final ended = await store.apply(
+          EndEvent(
+            operationId: OperationId(newId()),
+            personId: person.id,
+            requestedAt: clock.now().utc,
+            eventId: event.id,
+            end: current.end!,
+            expectedRevision: event.revisionId,
+          ),
+        );
+        if (ended is! Committed && ended is! AlreadyApplied) {
+          draftIssue = CircalogStrings.changeNotSaved;
+          notifyListeners();
+          return false;
+        }
+        event = ended is Committed
+            ? ended.event
+            : (ended as AlreadyApplied).event;
+      }
+      draft = null;
+      draftIssue = null;
+      await refresh();
+      _actions.add('draft-save:${event.id.value}');
+      notifyListeners();
+      return true;
+    } catch (_) {
+      draftIssue = CircalogStrings.changeNotSaved;
+      notifyListeners();
+      return false;
+    }
   }
 
   @override

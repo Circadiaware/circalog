@@ -37,8 +37,12 @@ class EventEditor extends StatefulWidget {
 
 class _EventEditorState extends State<EventEditor> {
   late final TextEditingController _startField;
+  late final TextEditingController _startDateField;
+  late final TextEditingController _startTimeField;
   late final TextEditingController _tagSearch;
   final FocusNode _startFocus = FocusNode(debugLabel: 'editor-start');
+  final FocusNode _startDateFocus = FocusNode(debugLabel: 'editor-start-date');
+  final FocusNode _startTimeFocus = FocusNode(debugLabel: 'editor-start-time');
   final FocusNode _cancelFocus = FocusNode(debugLabel: 'editor-cancel');
   final FocusNode _saveFocus = FocusNode(debugLabel: 'editor-save');
   String _tagQuery = '';
@@ -55,8 +59,14 @@ class _EventEditorState extends State<EventEditor> {
     _startField = TextEditingController(
       text: dateTimeLabel(widget.controller.start),
     );
+    _startDateField = TextEditingController(
+      text: dateOnlyLabel(widget.controller.start),
+    );
+    _startTimeField = TextEditingController(
+      text: timeOnlyLabel(widget.controller.start),
+    );
     _tagSearch = TextEditingController();
-    widget.controller.addListener(_syncStartField);
+    widget.controller.addListener(_onControllerChanged);
     unawaited(widget.controller.loadDetails());
   }
 
@@ -64,34 +74,60 @@ class _EventEditorState extends State<EventEditor> {
   void didUpdateWidget(covariant EventEditor oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
-      oldWidget.controller.removeListener(_syncStartField);
-      widget.controller.addListener(_syncStartField);
-      _syncStartField();
+      oldWidget.controller.removeListener(_onControllerChanged);
+      widget.controller.addListener(_onControllerChanged);
+      _syncStartField(force: true);
     }
   }
 
   @override
   void dispose() {
-    widget.controller.removeListener(_syncStartField);
+    widget.controller.removeListener(_onControllerChanged);
     _startField.dispose();
+    _startDateField.dispose();
+    _startTimeField.dispose();
     _tagSearch.dispose();
     _startFocus.dispose();
+    _startDateFocus.dispose();
+    _startTimeFocus.dispose();
     _cancelFocus.dispose();
     _saveFocus.dispose();
     super.dispose();
   }
 
-  /// Keeps the visible start field in step with external draft changes such as
+  /// Keeps the visible start fields in step with external draft changes such as
   /// a graph nudge or editor Undo/Redo, while leaving a focused field alone so
   /// incomplete typing is never overwritten.
-  void _syncStartField() {
-    if (!mounted || _startFocus.hasFocus) {
+  void _syncStartField({bool force = false}) {
+    if (!mounted) {
       return;
     }
-    final next = dateTimeLabel(widget.controller.start);
-    if (_startField.text != next) {
-      _startField.text = next;
+    final start = widget.controller.start;
+    final combined = dateTimeLabel(start);
+    final dateText = dateOnlyLabel(start);
+    final timeText = timeOnlyLabel(start);
+    if (force || !_startFocus.hasFocus) {
+      if (_startField.text != combined) {
+        _startField.text = combined;
+      }
     }
+    if (force || !_startDateFocus.hasFocus) {
+      if (_startDateField.text != dateText) {
+        _startDateField.text = dateText;
+      }
+    }
+    if (force || !_startTimeFocus.hasFocus) {
+      if (_startTimeField.text != timeText) {
+        _startTimeField.text = timeText;
+      }
+    }
+  }
+
+  /// Listener wrapper for controller notifications; [_syncStartField] takes
+  /// optional named arguments and cannot be registered directly as a
+  /// VoidCallback.
+  void _onControllerChanged() {
+    _syncStartField();
   }
 
   @override
@@ -118,15 +154,44 @@ class _EventEditorState extends State<EventEditor> {
             },
             child: Scaffold(
           appBar: AppBar(title: const Text(CircalogStrings.editEntry)),
-          body: ListView(
+          body: SingleChildScrollView(
             padding: const EdgeInsets.all(16),
-            children: <Widget>[
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
               Text(
                 CircalogStrings.personLabel(controller.person.displayName),
                 key: const Key('editor-person'),
                 style: Theme.of(context).textTheme.titleSmall,
               ),
               const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: <Widget>[
+                  OutlinedButton(
+                    key: const Key('editor-undo'),
+                    onPressed: controller.canUndo
+                        ? () {
+                            controller.undo();
+                            _syncStartField(force: true);
+                          }
+                        : null,
+                    child: const Text(CircalogStrings.undo),
+                  ),
+                  OutlinedButton(
+                    key: const Key('editor-redo'),
+                    onPressed: controller.canRedo
+                        ? () {
+                            controller.redo();
+                            _syncStartField(force: true);
+                          }
+                        : null,
+                    child: const Text(CircalogStrings.redo),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
               TextField(
                 key: const Key('editor-start'),
                 controller: _startField,
@@ -145,6 +210,80 @@ class _EventEditorState extends State<EventEditor> {
                     controller.setStartWallClock(parsed);
                   }
                 },
+              ),
+              const SizedBox(height: 12),
+              Text(
+                CircalogStrings.dateAndTime,
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                children: <Widget>[
+                  SizedBox(
+                    width: 220,
+                    child: TextField(
+                      key: const Key('editor-start-date'),
+                      controller: _startDateField,
+                      focusNode: _startDateFocus,
+                      decoration: InputDecoration(
+                        labelText: CircalogStrings.startDate,
+                        border: const OutlineInputBorder(),
+                        helperText: CircalogStrings.invalidDate,
+                        suffixIcon: IconButton(
+                          key: const Key('editor-start-date-now'),
+                          tooltip: CircalogStrings.now,
+                          icon: const Icon(Icons.today),
+                          onPressed: () {
+                            controller.nowDateField();
+                            _syncStartField(force: true);
+                          },
+                        ),
+                      ),
+                      onChanged: (value) {
+                        _startTextTouched = true;
+                        final parsed = parseDateOnly(value);
+                        if (parsed == null) {
+                          controller.setParseIssue(CircalogStrings.invalidDate);
+                        } else {
+                          controller.setStartWallDate(parsed);
+                        }
+                      },
+                    ),
+                  ),
+                  SizedBox(
+                    width: 180,
+                    child: TextField(
+                      key: const Key('editor-start-time'),
+                      controller: _startTimeField,
+                      focusNode: _startTimeFocus,
+                      decoration: InputDecoration(
+                        labelText: CircalogStrings.startTime,
+                        border: const OutlineInputBorder(),
+                        helperText: CircalogStrings.invalidTime,
+                        suffixIcon: IconButton(
+                          key: const Key('editor-start-time-now'),
+                          tooltip: CircalogStrings.now,
+                          icon: const Icon(Icons.schedule),
+                          onPressed: () {
+                            controller.nowTimeField();
+                            _syncStartField(force: true);
+                          },
+                        ),
+                      ),
+                      onChanged: (value) {
+                        _startTextTouched = true;
+                        final parsed = parseTimeOnly(value);
+                        if (parsed == null) {
+                          controller.setParseIssue(CircalogStrings.invalidTime);
+                        } else {
+                          controller.setStartWallTime(parsed.hour, parsed.minute);
+                        }
+                      },
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 16),
               TextFormField(
@@ -267,7 +406,8 @@ class _EventEditorState extends State<EventEditor> {
                   Text(controller.detailsError!),
                 ],
               ],
-            ],
+              ],
+            ),
           ),
           bottomNavigationBar: SafeArea(
             minimum: const EdgeInsets.all(16),

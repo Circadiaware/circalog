@@ -309,13 +309,17 @@ final class GraphGeometry {
       if (point.dx >= rect.left && point.dx <= rect.right) {
         final fraction = ((point.dy - plotRect.top) / plotRect.height).clamp(
           0.0,
-          0.999,
+          0.9999,
         );
-        final totalMinutes = (24 * 60 * fraction).floor();
+        final row = model.rows[index];
+        final rowMillis = row.endUtc.difference(row.startUtc).inMilliseconds;
+        final elapsed = (rowMillis * fraction).round();
+        final utc = row.startUtc.add(Duration(milliseconds: elapsed));
+        final local = model.window.zone.localAt(utc);
         return (
           rowIndex: index,
-          hour: (totalMinutes ~/ 60).clamp(0, 23),
-          minute: totalMinutes % 60,
+          hour: local.hour.clamp(0, 23),
+          minute: local.minute,
         );
       }
     }

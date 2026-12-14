@@ -137,24 +137,30 @@ class EditorController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Moves only the start draft by [minutes] while preserving its offset and
-  /// zone. The end is never touched. Invalid order is flagged by [_validate]
-  /// and disables Save instead of silently changing another endpoint.
-  void nudgeStart(int minutes) {
-    final next = Instant(
-      utc: start.utc.add(Duration(minutes: minutes)),
-      offsetMinutes: start.offsetMinutes,
-      zoneName: start.zoneName,
-    );
+  final List<Instant> _undoStack = <Instant>[];
+  final List<Instant> _redoStack = <Instant>[];
+  bool get canUndo => _undoStack.isNotEmpty;
+  bool get canRedo => _redoStack.isNotEmpty;
+
+  void _setStart(Instant next, {bool recordHistory = true}) {
+    if (next == start) {
+      // Revalidate so a previously flagged parse or order issue clears when the
+      // person returns to the committed value.
+      _validate();
+      notifyListeners();
+      return;
+    }
+    if (recordHistory) {
+      _undoStack.add(start);
+      _redoStack.clear();
+    }
     start = next;
     _validate();
     notifyListeners();
   }
 
-  /// [wallClock] carries the intended local reading in its year, month, day,
-  /// hour and minute fields. The recorded offset and zone are preserved.
-  void setStartWallClock(DateTime wallClock) {
-    start = Instant(
+  Instant _instantFromWall(DateTime wallClock) {
+    return Instant(
       utc: DateTime.utc(
         wallClock.year,
         wallClock.month,
@@ -165,8 +171,81 @@ class EditorController extends ChangeNotifier {
       offsetMinutes: event.start.offsetMinutes,
       zoneName: event.start.zoneName,
     );
+  }
+
+  /// Moves only the start draft by [minutes] while preserving its offset and
+  /// zone. The end is never touched. Invalid order is flagged by [_validate]
+  /// and disables Save instead of silently changing another endpoint.
+  void nudgeStart(int minutes) {
+    _setStart(
+      Instant(
+        utc: start.utc.add(Duration(minutes: minutes)),
+        offsetMinutes: start.offsetMinutes,
+        zoneName: start.zoneName,
+      ),
+    );
+  }
+
+  void undo() {
+    if (_undoStack.isEmpty) {
+      return;
+    }
+    final previous = _undoStack.removeLast();
+    _redoStack.add(start);
+    start = previous;
     _validate();
     notifyListeners();
+  }
+
+  void redo() {
+    if (_redoStack.isEmpty) {
+      return;
+    }
+    final next = _redoStack.removeLast();
+    _undoStack.add(start);
+    start = next;
+    _validate();
+    notifyListeners();
+  }
+
+  /// Changes only the draft's local date, preserving its time and the fixed
+  /// end. An invalid resulting order is flagged, never silently repaired.
+  void setStartWallDate(DateTime date) {
+    final local = start.local;
+    _setStart(
+      _instantFromWall(
+        DateTime.utc(date.year, date.month, date.day, local.hour, local.minute),
+      ),
+    );
+  }
+
+  /// Changes only the draft's local time, preserving its date and the fixed
+  /// end.
+  void setStartWallTime(int hour, int minute) {
+    final local = start.local;
+    _setStart(
+      _instantFromWall(
+        DateTime.utc(local.year, local.month, local.day, hour, minute),
+      ),
+    );
+  }
+
+  /// Sets only the date field to the clock's local date.
+  void nowDateField() {
+    final local = clock.now().local;
+    setStartWallDate(DateTime.utc(local.year, local.month, local.day));
+  }
+
+  /// Sets only the time field to the clock's local time.
+  void nowTimeField() {
+    final local = clock.now().local;
+    setStartWallTime(local.hour, local.minute);
+  }
+
+  /// [wallClock] carries the intended local reading in its year, month, day,
+  /// hour and minute fields. The recorded offset and zone are preserved.
+  void setStartWallClock(DateTime wallClock) {
+    _setStart(_instantFromWall(wallClock));
   }
 
   void setParseIssue(String message) {
@@ -402,6 +481,8 @@ class EditorController extends ChangeNotifier {
       }
       updatedEvent = currentEvent;
       _initialStart = start;
+      _undoStack.clear();
+      _redoStack.clear();
       _initialNote = note;
       _initialStageInstants = <StageKind, Instant>{
         ..._initialStageInstants,

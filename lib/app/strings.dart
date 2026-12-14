@@ -91,6 +91,9 @@ abstract final class CircalogStrings {
   static const String end = 'End';
   static const String open = 'Open';
   static const String endStaysFixed = 'The end stays fixed.';
+  static const String endDate = 'End date';
+  static const String endTime = 'End time';
+  static const String noMatchingEntries = 'No entries match.';
   static const String draftFormat = 'Use YYYY-MM-DD HH:MM.';
   static const String startBeforeEnd =
       'The start must be before the end.';
