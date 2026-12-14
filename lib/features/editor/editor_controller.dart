@@ -137,6 +137,20 @@ class EditorController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Moves only the start draft by [minutes] while preserving its offset and
+  /// zone. The end is never touched. Invalid order is flagged by [_validate]
+  /// and disables Save instead of silently changing another endpoint.
+  void nudgeStart(int minutes) {
+    final next = Instant(
+      utc: start.utc.add(Duration(minutes: minutes)),
+      offsetMinutes: start.offsetMinutes,
+      zoneName: start.zoneName,
+    );
+    start = next;
+    _validate();
+    notifyListeners();
+  }
+
   /// [wallClock] carries the intended local reading in its year, month, day,
   /// hour and minute fields. The recorded offset and zone are preserved.
   void setStartWallClock(DateTime wallClock) {

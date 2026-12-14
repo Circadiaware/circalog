@@ -14,9 +14,22 @@ import 'editor_controller.dart';
 /// links and ordered answers are saved after the entry itself. Save and Cancel
 /// stay in the bottom bar above the keyboard.
 class EventEditor extends StatefulWidget {
-  const EventEditor({super.key, required this.controller});
+  const EventEditor({
+    super.key,
+    required this.controller,
+    this.onSave,
+    this.onSaved,
+    this.onCancelled,
+  });
 
   final EditorController controller;
+
+  /// Optional embedded callbacks used by Graphs. When [onCancelled] is null
+  /// the editor pops its route (the shared History and Log path). When [onSave]
+  /// is null the editor calls the controller's own save.
+  final Future<bool> Function()? onSave;
+  final VoidCallback? onSaved;
+  final VoidCallback? onCancelled;
 
   @override
   State<EventEditor> createState() => _EventEditorState();
@@ -25,6 +38,7 @@ class EventEditor extends StatefulWidget {
 class _EventEditorState extends State<EventEditor> {
   late final TextEditingController _startField;
   late final TextEditingController _tagSearch;
+  final FocusNode _startFocus = FocusNode(debugLabel: 'editor-start');
   final FocusNode _cancelFocus = FocusNode(debugLabel: 'editor-cancel');
   final FocusNode _saveFocus = FocusNode(debugLabel: 'editor-save');
   String _tagQuery = '';
@@ -42,16 +56,42 @@ class _EventEditorState extends State<EventEditor> {
       text: dateTimeLabel(widget.controller.start),
     );
     _tagSearch = TextEditingController();
+    widget.controller.addListener(_syncStartField);
     unawaited(widget.controller.loadDetails());
   }
 
   @override
+  void didUpdateWidget(covariant EventEditor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_syncStartField);
+      widget.controller.addListener(_syncStartField);
+      _syncStartField();
+    }
+  }
+
+  @override
   void dispose() {
+    widget.controller.removeListener(_syncStartField);
     _startField.dispose();
     _tagSearch.dispose();
+    _startFocus.dispose();
     _cancelFocus.dispose();
     _saveFocus.dispose();
     super.dispose();
+  }
+
+  /// Keeps the visible start field in step with external draft changes such as
+  /// a graph nudge or editor Undo/Redo, while leaving a focused field alone so
+  /// incomplete typing is never overwritten.
+  void _syncStartField() {
+    if (!mounted || _startFocus.hasFocus) {
+      return;
+    }
+    final next = dateTimeLabel(widget.controller.start);
+    if (_startField.text != next) {
+      _startField.text = next;
+    }
   }
 
   @override
@@ -90,6 +130,7 @@ class _EventEditorState extends State<EventEditor> {
               TextField(
                 key: const Key('editor-start'),
                 controller: _startField,
+                focusNode: _startFocus,
                 decoration: const InputDecoration(
                   labelText: CircalogStrings.start,
                   border: OutlineInputBorder(),
@@ -276,7 +317,11 @@ class _EventEditorState extends State<EventEditor> {
       return;
     }
     if (!_hasDraft) {
-      Navigator.of(context).pop(false);
+      if (widget.onCancelled != null) {
+        widget.onCancelled!();
+      } else {
+        Navigator.of(context).pop(false);
+      }
       return;
     }
     final discard = await showDialog<bool>(
@@ -300,7 +345,11 @@ class _EventEditorState extends State<EventEditor> {
       ),
     );
     if (discard == true && mounted) {
-      Navigator.of(context).pop(false);
+      if (widget.onCancelled != null) {
+        widget.onCancelled!();
+      } else {
+        Navigator.of(context).pop(false);
+      }
     }
   }
 
@@ -516,9 +565,13 @@ class _EventEditorState extends State<EventEditor> {
   }
 
   Future<void> _save() async {
-    final saved = await widget.controller.save();
+    final saved = await (widget.onSave ?? widget.controller.save)();
     if (saved && mounted) {
-      Navigator.of(context).pop(true);
+      if (widget.onSaved != null) {
+        widget.onSaved!();
+      } else {
+        Navigator.of(context).pop(true);
+      }
     }
   }
 

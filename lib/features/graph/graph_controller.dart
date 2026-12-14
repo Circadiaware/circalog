@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
@@ -12,6 +13,7 @@ import '../../domain/ids.dart';
 import '../../domain/interruption.dart';
 import '../../domain/person.dart';
 import '../../domain/stage.dart';
+import '../editor/editor_controller.dart';
 import 'graph_painter.dart';
 
 /// Owns the graph's range, filters, selection, zoom, pan and saved personal
@@ -67,6 +69,8 @@ class GraphController extends ChangeNotifier {
   GraphView view = const GraphView();
   EventId? selectedId;
   GraphModel? _model;
+  EditorController? _editor;
+  EditorController? get editor => _editor;
 
   final List<String> _actions = <String>[];
   List<String> get actionLog => List<String>.unmodifiable(_actions);
@@ -195,7 +199,7 @@ class GraphController extends ChangeNotifier {
       final currentSelection = selectedId;
       if (currentSelection != null &&
           !model.eventIds.contains(currentSelection)) {
-        selectedId = null;
+        selectEvent(null);
       }
       loading = false;
       notifyListeners();
@@ -417,16 +421,103 @@ class GraphController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _setEditor(EditorController? next) {
+    if (identical(_editor, next)) {
+      return;
+    }
+    _editor?.removeListener(_onEditorChanged);
+    _editor?.dispose();
+    _editor = next;
+    _editor?.addListener(_onEditorChanged);
+  }
+
+  bool _editorNotifyScheduled = false;
+  bool _disposed = false;
+
+  void _onEditorChanged() {
+    // EventEditor starts loading details during its first build; deferring the
+    // forwarded notification avoids marking an ancestor dirty mid-build.
+    if (_editorNotifyScheduled || _disposed) {
+      return;
+    }
+    _editorNotifyScheduled = true;
+    scheduleMicrotask(() {
+      _editorNotifyScheduled = false;
+      if (!_disposed) {
+        notifyListeners();
+      }
+    });
+  }
+
   void selectEvent(EventId? id, {bool record = true}) {
     if (id != null && record) {
       _actions.add('select');
     }
-    if (selectedId == id) {
-      notifyListeners();
+    final previousId = selectedId;
+    selectedId = id;
+    if (id == null) {
+      _setEditor(null);
+    } else if (previousId != id ||
+        _editor == null ||
+        _editor!.event.id != id) {
+      final record = model.recordFor(id);
+      final type = record == null ? null : typeFor(record.typeId);
+      if (record != null && type != null) {
+        _setEditor(
+          EditorController(
+            store: store,
+            event: record,
+            type: type,
+            person: person,
+            clock: clock,
+          ),
+        );
+      } else {
+        _setEditor(null);
+      }
+    }
+    notifyListeners();
+  }
+
+  /// Nudges the selected record's editable start draft. The end is never part
+  /// of this operation; the store receives only CorrectStart on save.
+  void nudgeStart(int minutes) {
+    final active = _editor;
+    if (active == null || active.saving) {
       return;
     }
-    selectedId = id;
+    active.nudgeStart(minutes);
+    _actions.add('nudge $minutes');
     notifyListeners();
+  }
+
+  /// Saves the selected draft through the shared editor, refreshes committed
+  /// graph data and keeps selection and scale intact.
+  Future<bool> saveSelected() async {
+    final active = _editor;
+    if (active == null) {
+      return false;
+    }
+    _actions.add('save');
+    final saved = await active.save();
+    if (saved) {
+      await refresh();
+    }
+    notifyListeners();
+    return saved;
+  }
+
+  void cancelSelected() {
+    _setEditor(null);
+    selectedId = null;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _setEditor(null);
+    super.dispose();
   }
 
   /// Selects the front-most record at [position] in a geometry built for

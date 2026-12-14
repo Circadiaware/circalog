@@ -4,7 +4,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:circalog/app/theme.dart';
 import 'package:circalog/data/sqlite_store.dart';
 import 'package:circalog/domain/event.dart';
-import 'package:circalog/domain/event_type.dart';
 import 'package:circalog/domain/ids.dart';
 import 'package:circalog/domain/operation.dart';
 import 'package:circalog/features/graph/graph_screen.dart';
