@@ -327,44 +327,154 @@ final class GraphGeometry {
   }
 }
 
-/// Paints only from [geometry]. The screen never computes a second position and
-/// the hit tester never maintains another copy of the rectangles.
+/// Colours derived from the active Material theme so the plot stays readable
+/// in day paper and Night ink modes without a second hard-coded palette.
+final class GraphPalette {
+  const GraphPalette({
+    required this.background,
+    required this.text,
+    required this.grid,
+    required this.card,
+    required this.cutFill,
+    required this.sleepFill,
+    required this.intervalFill,
+    required this.lightFill,
+    required this.accent,
+    required this.error,
+    required this.night,
+  });
+
+  factory GraphPalette.fromThemeData(ThemeData theme) {
+    final scheme = theme.colorScheme;
+    final night = theme.brightness == Brightness.dark;
+    return GraphPalette(
+      background: scheme.surface,
+      text: scheme.onSurface,
+      grid: scheme.onSurface.withValues(alpha: night ? 0.24 : 0.14),
+      card: scheme.onSurface.withValues(alpha: night ? 0.08 : 0.04),
+      cutFill: scheme.surface,
+      sleepFill: night
+          ? const Color(0xFF8B87E6)
+          : CircalogColors.indigo,
+      intervalFill: night
+          ? const Color(0xFF9AA7FF)
+          : const Color(0xFF5C6BC0),
+      lightFill: night
+          ? const Color(0xFFE6A84A)
+          : CircalogColors.amber,
+      accent: night ? const Color(0xFFE6A84A) : CircalogColors.amber,
+      error: scheme.error,
+      night: night,
+    );
+  }
+
+  factory GraphPalette.fromContext(BuildContext context) =>
+      GraphPalette.fromThemeData(Theme.of(context));
+
+  final Color background;
+  final Color text;
+  final Color grid;
+  final Color card;
+  final Color cutFill;
+  final Color sleepFill;
+  final Color intervalFill;
+  final Color lightFill;
+  final Color accent;
+  final Color error;
+  final bool night;
+
+  Color labelOn(Color fill) {
+    return fill.computeLuminance() > 0.28 ? CircalogColors.ink : Colors.white;
+  }
+}
+
+final class GraphAxisTick {
+  const GraphAxisTick({
+    required this.fraction,
+    required this.label,
+    required this.isBoundary,
+    required this.repeated,
+  });
+
+  final double fraction;
+  final String label;
+  final bool isBoundary;
+  final bool repeated;
+}
+
+/// Axis ticks and boundary labels from the row's actual duration and local
+/// labels. A 23/25-hour DST row is scaled by its own duration, not a fixed 24.
+List<GraphAxisTick> graphAxisTicks(GraphRow row) {
+  final duration = row.durationHours;
+  if (duration <= 0) {
+    return const <GraphAxisTick>[];
+  }
+  return <GraphAxisTick>[
+    for (final tick in row.labeledTicks)
+      GraphAxisTick(
+        fraction: (tick.positionHours / duration).clamp(0.0, 1.0),
+        label: tick.label,
+        isBoundary: tick.isBoundary,
+        repeated: tick.repeated,
+      ),
+  ];
+}
+
+String? graphAnomalyLabel(GraphRow row) {
+  if (row.skippedHours.isNotEmpty) {
+    return '${row.skippedHours.first} skipped · ${row.zoneLabel}';
+  }
+  if (row.repeatedHours.isNotEmpty) {
+    return '${row.repeatedHours.first} repeated · ${row.zoneLabel}';
+  }
+  return null;
+}
+
+/// Paints only from [geometry] and [palette]. The screen never computes a
+/// second position and the hit tester never maintains another copy of the
+/// rectangles.
 class GraphPainter extends CustomPainter {
-  const GraphPainter({required this.geometry});
+  const GraphPainter({required this.geometry, required this.palette});
 
   final GraphGeometry geometry;
+  final GraphPalette palette;
 
   @override
   void paint(Canvas canvas, Size size) {
     final model = geometry.model;
     final plot = geometry.plotRect;
-    final scheme = ThemeData(
-      brightness: Brightness.light,
-    ).colorScheme;
-    final textColor = CircalogColors.ink;
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()..color = palette.background,
+    );
     final gridPaint = Paint()
-      ..color = textColor.withValues(alpha: 0.12)
+      ..color = palette.grid
       ..strokeWidth = 1;
 
-    // Time grid and left axis labels from the first row's zone.
-    final firstRow = model.rows.isEmpty ? null : model.rows.first;
-    if (firstRow != null) {
-      for (var hour = 0; hour <= 24; hour += 3) {
-        final y = plot.top + (hour / 24) * plot.height;
+    // Choose the selected row's axis when one is selected, otherwise the first
+    // row. Ticks and boundary labels come from that row's local zone rules and
+    // actual duration.
+    GraphRow? axisRow = model.rows.isEmpty ? null : model.rows.first;
+    final selectedId = geometry.selectedId;
+    if (selectedId != null) {
+      for (final segment in geometry.segments) {
+        if (segment.mark.eventId == selectedId) {
+          axisRow = model.rows[segment.mark.rowIndex];
+          break;
+        }
+      }
+    }
+    if (axisRow != null) {
+      for (final tick in graphAxisTicks(axisRow)) {
+        final y = plot.top + tick.fraction * plot.height;
         canvas.drawLine(Offset(plot.left, y), Offset(plot.right, y), gridPaint);
-        final localHour = hour == 24
-            ? firstRow.hourTicks.isEmpty
-                ? '00:00'
-                : firstRow.hourTicks.first.label
-            : firstRow.hourTicks.length > hour
-            ? firstRow.hourTicks[hour].label
-            : '${hour.toString().padLeft(2, '0')}:00';
         _paintText(
           canvas,
-          hour == 24 ? '24:00' : localHour,
-          Offset(4, y - 7),
+          tick.label,
+          Offset(4, (y - 7).clamp(0, size.height - 14)),
           fontSize: 11,
-          color: textColor,
+          color: palette.text,
+          bold: tick.isBoundary,
         );
       }
     }
@@ -377,11 +487,7 @@ class GraphPainter extends CustomPainter {
       if (!visible) {
         continue;
       }
-      final columnPaint = Paint()
-        ..color = CircalogColors.paper == scheme.surface
-            ? textColor.withValues(alpha: 0.03)
-            : Colors.white.withValues(alpha: 0.03);
-      canvas.drawRect(rect, columnPaint);
+      canvas.drawRect(rect, Paint()..color = palette.card);
       canvas.drawLine(
         Offset(rect.left, plot.top),
         Offset(rect.left, plot.bottom),
@@ -392,41 +498,34 @@ class GraphPainter extends CustomPainter {
         row.label,
         Offset(rect.left + 4, 8),
         fontSize: 12,
-        color: textColor,
+        color: palette.text,
         bold: true,
       );
-      if (row.skippedHours.isNotEmpty) {
+      final anomaly = graphAnomalyLabel(row);
+      if (anomaly != null) {
         _paintText(
           canvas,
-          '${row.skippedHours.first} skipped',
+          anomaly,
           Offset(rect.left + 4, 20),
           fontSize: 9,
-          color: scheme.error,
-        );
-      } else if (row.repeatedHours.isNotEmpty) {
-        _paintText(
-          canvas,
-          '${row.repeatedHours.first} repeated',
-          Offset(rect.left + 4, 20),
-          fontSize: 9,
-          color: CircalogColors.amber,
+          color: row.skippedHours.isNotEmpty ? palette.error : palette.accent,
         );
       }
     }
 
     canvas.save();
     canvas.clipRect(plot);
-    final selected = geometry.selectedId;
     for (final segment in geometry.segments) {
       final mark = segment.mark;
-      final isSelected = mark.eventId == selected;
-      final baseColour = _markColour(mark, geometry.view);
+      final isSelected = mark.eventId == selectedId;
+      final baseColour = _markColour(mark, geometry.view, palette);
+      final onFill = palette.labelOn(baseColour);
       if (segment.isPoint) {
         final fill = Paint()
           ..color = baseColour
           ..style = PaintingStyle.fill;
         final stroke = Paint()
-          ..color = isSelected ? CircalogColors.amber : CircalogColors.ink
+          ..color = isSelected ? palette.accent : palette.text
           ..style = PaintingStyle.stroke
           ..strokeWidth = isSelected ? 3 : 1.5;
         canvas.drawRect(segment.rect, fill);
@@ -437,36 +536,31 @@ class GraphPainter extends CustomPainter {
             mark.label,
             Offset(segment.rect.right + 2, segment.rect.top - 2),
             fontSize: 10,
-            color: textColor,
+            color: palette.text,
             bold: true,
           );
         }
       } else {
         if (segment.outlineRect != null) {
           final outline = Paint()
-            ..color = baseColour.withValues(alpha: 0.8)
+            ..color = baseColour.withValues(alpha: 0.85)
             ..style = PaintingStyle.stroke
             ..strokeWidth = 1.5;
           canvas.drawRect(segment.outlineRect!, outline);
         }
         final fill = Paint()
           ..color = baseColour.withValues(
-            alpha: geometry.view.points || mark.highlighted ? 0.92 : 0.72,
+            alpha: geometry.view.points || mark.highlighted ? 0.96 : 0.78,
           )
           ..style = PaintingStyle.fill;
         for (final fillRect in segment.fillRects) {
           final radius = Radius.circular(fillRect.width >= 14 ? 4 : 2);
           canvas.drawRRect(RRect.fromRectAndRadius(fillRect, radius), fill);
         }
-        // Known interruptions are explicit blanks, outlined with words later in
-        // the List; they are never bridged by the fill.
+        // Known interruptions are explicit blanks in the active surface colour
+        // (dark in Night), never a hard-coded light patch.
         for (final cut in segment.cutRects) {
-          final cutPaint = Paint()
-            ..color = ThemeData(brightness: Brightness.light)
-                .colorScheme
-                .surface
-            ..style = PaintingStyle.fill;
-          canvas.drawRect(cut, cutPaint);
+          canvas.drawRect(cut, Paint()..color = palette.cutFill);
           canvas.drawLine(
             Offset(cut.left, cut.center.dy),
             Offset(cut.right, cut.center.dy),
@@ -487,21 +581,25 @@ class GraphPainter extends CustomPainter {
         }
         if (mark.highlighted) {
           final highlight = Paint()
-            ..color = CircalogColors.amber
+            ..color = palette.accent
             ..style = PaintingStyle.stroke
             ..strokeWidth = 3;
           canvas.drawRect(segment.rect.inflate(1), highlight);
         }
         if (isSelected) {
           final selectedPaint = Paint()
-            ..color = CircalogColors.amber
+            ..color = palette.accent
             ..style = PaintingStyle.stroke
             ..strokeWidth = 3;
           canvas.drawRect(segment.rect.inflate(2), selectedPaint);
         }
         if (geometry.view.endpointMarkers) {
           final dot = Paint()..color = baseColour;
-          canvas.drawCircle(Offset(segment.rect.center.dx, segment.rect.top), 3, dot);
+          canvas.drawCircle(
+            Offset(segment.rect.center.dx, segment.rect.top),
+            3,
+            dot,
+          );
           canvas.drawCircle(
             Offset(segment.rect.center.dx, segment.rect.bottom),
             3,
@@ -514,7 +612,7 @@ class GraphPainter extends CustomPainter {
             mark.label,
             SegmentLabel(segment).anchor,
             fontSize: 10,
-            color: Colors.white,
+            color: onFill,
             bold: true,
             center: true,
           );
@@ -525,7 +623,7 @@ class GraphPainter extends CustomPainter {
             _compactDuration(mark),
             Offset(segment.rect.center.dx, segment.rect.bottom - 12),
             fontSize: 9,
-            color: Colors.white,
+            color: onFill,
             center: true,
           );
         }
@@ -536,7 +634,9 @@ class GraphPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant GraphPainter oldDelegate) {
-    return !identical(oldDelegate.geometry, geometry);
+    return !identical(oldDelegate.geometry, geometry) ||
+        !identical(oldDelegate.palette, palette) ||
+        oldDelegate.palette.night != palette.night;
   }
 }
 
@@ -553,20 +653,22 @@ String _compactDuration(GraphMark mark) {
   return rest == 0 ? '${hours}h' : '${hours}h${rest.toString().padLeft(2, '0')}';
 }
 
-Color _markColour(GraphMark mark, GraphView view) {
+Color _markColour(GraphMark mark, GraphView view, GraphPalette palette) {
   switch (view.colour) {
     case 'amber':
-      return CircalogColors.amber;
+      return palette.lightFill;
     case 'teal':
-      return const Color(0xFF2F6F6A);
+      return palette.night
+          ? const Color(0xFF6FC7C0)
+          : const Color(0xFF2F6F6A);
     case 'ink':
-      return CircalogColors.ink;
+      return palette.night ? palette.text : CircalogColors.ink;
     default:
       return mark.isSleep
-          ? CircalogColors.indigo
+          ? palette.sleepFill
           : mark.typeId.value == 't-light-therapy'
-          ? CircalogColors.amber
-          : const Color(0xFF5C6BC0);
+          ? palette.lightFill
+          : palette.intervalFill;
   }
 }
 

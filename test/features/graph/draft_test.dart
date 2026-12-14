@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -450,6 +452,83 @@ void main() {
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
+  });
+
+  test('saved highlight view applies on reopen and Show all persists the reset', () async {
+    final path = await tempDatabasePath();
+    final store = await SqliteStore.open(path);
+    addTearDown(() async {
+      await store.close();
+      await removeDatabaseFiles(path);
+    });
+    final person = await store.ensureDefaultPerson();
+    await store.ensureDefaultTypes();
+    final coffee = (await store.apply(
+      StartEvent(
+        operationId: const OperationId('op-highlight-coffee'),
+        personId: person.id,
+        requestedAt: DateTime.utc(2026, 12, 11, 15, 5),
+        typeId: const EventTypeId('t-coffee'),
+        start: atUtc(2026, 12, 11, 16, 5, 60),
+      ),
+    ) as Committed).event;
+    await store.apply(
+      SetEventTags(
+        operationId: const OperationId('op-highlight-tag'),
+        personId: person.id,
+        requestedAt: DateTime.utc(2026, 12, 11, 16, 10),
+        eventId: coffee.id,
+        tagNames: const <String>['Study'],
+        expectedRevision: coffee.revisionId,
+      ),
+    );
+    final types = await store.types();
+    final controller = GraphController(
+      store: store,
+      person: person,
+      types: types,
+      clock: clock,
+    );
+    addTearDown(controller.dispose);
+    await controller.load();
+    await controller.savePersonalView(
+      const GraphView(name: 'Wake time + light', highlightTag: 'Study'),
+    );
+    expect(
+      controller.model.marksFor(coffee.id).single.highlighted,
+      isTrue,
+    );
+
+    final reopened = GraphController(
+      store: store,
+      person: person,
+      types: types,
+      clock: clock,
+    );
+    addTearDown(reopened.dispose);
+    await reopened.load();
+    expect(reopened.view.highlightTag, 'Study');
+    expect(reopened.model.marksFor(coffee.id).single.highlighted, isTrue);
+
+    reopened.showAll();
+    expect(reopened.view.highlightTag, isEmpty);
+    expect(reopened.filters.isActive, isFalse);
+    expect(reopened.model.marksFor(coffee.id).single.highlighted, isFalse);
+    final rawSetting = store.settings.read(reopened.viewSettingKey);
+    expect(rawSetting, isNotNull);
+    final decoded = jsonDecode(rawSetting!) as Map<String, dynamic>;
+    expect(decoded['highlightTag'], '');
+
+    final afterReset = GraphController(
+      store: store,
+      person: person,
+      types: types,
+      clock: clock,
+    );
+    addTearDown(afterReset.dispose);
+    await afterReset.load();
+    expect(afterReset.view.highlightTag, isEmpty);
+    expect(afterReset.model.marksFor(coffee.id).single.highlighted, isFalse);
   });
 }
 

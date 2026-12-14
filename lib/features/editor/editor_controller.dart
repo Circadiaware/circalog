@@ -7,6 +7,7 @@ import '../../domain/clock.dart';
 import '../../domain/correction.dart';
 import '../../domain/event.dart';
 import '../../domain/event_type.dart';
+import '../../domain/graph_model.dart';
 import '../../domain/ids.dart';
 import '../../domain/instant.dart';
 import '../../domain/interruption.dart';
@@ -26,7 +27,9 @@ class EditorController extends ChangeNotifier {
     required this.type,
     required this.person,
     required this.clock,
-  }) : start = event.start,
+    GraphZone? zone,
+  }) : zone = zone ?? _defaultEditorZone(clock, event),
+       start = event.start,
        end = event.end,
        note = event.note,
        _initialNote = event.note,
@@ -38,11 +41,32 @@ class EditorController extends ChangeNotifier {
   final Person person;
   final Clock clock;
 
+  /// The local zone rules used to resolve edited wall-clock readings. System
+  /// clocks derive real platform DST transitions; deterministic test clocks
+  /// keep a fixed offset unless a zone is injected.
+  final GraphZone zone;
+
+  static GraphZone _defaultEditorZone(Clock clock, EventRecord event) {
+    if (clock is SystemClock) {
+      return platformLocalZone(aroundUtc: event.start.utc);
+    }
+    return GraphZone(
+      offsetMinutes: event.start.offsetMinutes,
+      zoneName: event.start.zoneName,
+    );
+  }
+
   Instant start;
   final Instant? end;
   DiaryIssue? issue;
   bool saving = false;
   EventRecord? updatedEvent;
+
+  /// Occurrences waiting for an explicit first/second choice after a repeated
+  /// local wall-clock reading was entered.
+  List<LocalOccurrence> pendingStartOccurrences = const <LocalOccurrence>[];
+  DateTime? pendingStartWallClock;
+  bool _missingLocalTimeBlocked = false;
 
   String note;
   List<Tag> allTags = const <Tag>[];
@@ -143,6 +167,9 @@ class EditorController extends ChangeNotifier {
   bool get canRedo => _redoStack.isNotEmpty;
 
   void _setStart(Instant next, {bool recordHistory = true}) {
+    pendingStartOccurrences = const <LocalOccurrence>[];
+    pendingStartWallClock = null;
+    _missingLocalTimeBlocked = false;
     if (next == start) {
       // Revalidate so a previously flagged parse or order issue clears when the
       // person returns to the committed value.
@@ -159,18 +186,63 @@ class EditorController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Instant _instantFromWall(DateTime wallClock) {
-    return Instant(
-      utc: DateTime.utc(
-        wallClock.year,
-        wallClock.month,
-        wallClock.day,
-        wallClock.hour,
-        wallClock.minute,
-      ).subtract(Duration(minutes: event.start.offsetMinutes)),
-      offsetMinutes: event.start.offsetMinutes,
-      zoneName: event.start.zoneName,
+  /// Resolves an edited wall-clock reading with the real zone rules. A
+  /// repeated local time waits for an explicit occurrence choice; a
+  /// nonexistent local time is flagged and blocked without moving the draft.
+  bool _applyWallStart(
+    DateTime wallClock, {
+    int? occurrence,
+    bool recordHistory = true,
+  }) {
+    final wall = DateTime.utc(
+      wallClock.year,
+      wallClock.month,
+      wallClock.day,
+      wallClock.hour,
+      wallClock.minute,
     );
+    final resolution = resolveLocalWallClock(wall, zone);
+    if (resolution.nonexistent) {
+      pendingStartOccurrences = const <LocalOccurrence>[];
+      pendingStartWallClock = null;
+      _missingLocalTimeBlocked = true;
+      issue = const DiaryIssue('start', CircalogStrings.missingLocalTime);
+      correctionPreview = null;
+      notifyListeners();
+      return false;
+    }
+    if (resolution.ambiguous && occurrence == null) {
+      pendingStartOccurrences = resolution.occurrences;
+      pendingStartWallClock = wall;
+      _missingLocalTimeBlocked = false;
+      issue = const DiaryIssue('start', CircalogStrings.chooseOccurrence);
+      correctionPreview = null;
+      notifyListeners();
+      return false;
+    }
+    final resolved = resolution.resolve(occurrence: occurrence);
+    if (resolved == null) {
+      issue = const DiaryIssue('start', CircalogStrings.chooseOccurrence);
+      correctionPreview = null;
+      notifyListeners();
+      return false;
+    }
+    pendingStartOccurrences = const <LocalOccurrence>[];
+    pendingStartWallClock = null;
+    _missingLocalTimeBlocked = false;
+    _setStart(resolved, recordHistory: recordHistory);
+    return true;
+  }
+
+  void chooseStartOccurrence(int index) {
+    final wall = pendingStartWallClock;
+    if (wall == null) {
+      return;
+    }
+    if (index < 0 || index >= pendingStartOccurrences.length) {
+      return;
+    }
+    _applyWallStart(wall, occurrence: index);
   }
 
   /// Moves only the start draft by [minutes] while preserving its offset and
@@ -193,6 +265,9 @@ class EditorController extends ChangeNotifier {
     final previous = _undoStack.removeLast();
     _redoStack.add(start);
     start = previous;
+    pendingStartOccurrences = const <LocalOccurrence>[];
+    pendingStartWallClock = null;
+    _missingLocalTimeBlocked = false;
     _validate();
     notifyListeners();
   }
@@ -204,6 +279,9 @@ class EditorController extends ChangeNotifier {
     final next = _redoStack.removeLast();
     _undoStack.add(start);
     start = next;
+    pendingStartOccurrences = const <LocalOccurrence>[];
+    pendingStartWallClock = null;
+    _missingLocalTimeBlocked = false;
     _validate();
     notifyListeners();
   }
@@ -212,10 +290,8 @@ class EditorController extends ChangeNotifier {
   /// end. An invalid resulting order is flagged, never silently repaired.
   void setStartWallDate(DateTime date) {
     final local = start.local;
-    _setStart(
-      _instantFromWall(
-        DateTime.utc(date.year, date.month, date.day, local.hour, local.minute),
-      ),
+    _applyWallStart(
+      DateTime.utc(date.year, date.month, date.day, local.hour, local.minute),
     );
   }
 
@@ -223,10 +299,8 @@ class EditorController extends ChangeNotifier {
   /// end.
   void setStartWallTime(int hour, int minute) {
     final local = start.local;
-    _setStart(
-      _instantFromWall(
-        DateTime.utc(local.year, local.month, local.day, hour, minute),
-      ),
+    _applyWallStart(
+      DateTime.utc(local.year, local.month, local.day, hour, minute),
     );
   }
 
@@ -243,12 +317,15 @@ class EditorController extends ChangeNotifier {
   }
 
   /// [wallClock] carries the intended local reading in its year, month, day,
-  /// hour and minute fields. The recorded offset and zone are preserved.
-  void setStartWallClock(DateTime wallClock) {
-    _setStart(_instantFromWall(wallClock));
+  /// hour and minute fields, resolved with the real zone rules.
+  void setStartWallClock(DateTime wallClock, {int? occurrence}) {
+    _applyWallStart(wallClock, occurrence: occurrence);
   }
 
   void setParseIssue(String message) {
+    pendingStartOccurrences = const <LocalOccurrence>[];
+    pendingStartWallClock = null;
+    _missingLocalTimeBlocked = false;
     issue = DiaryIssue('start', message);
     notifyListeners();
   }
@@ -591,6 +668,16 @@ class EditorController extends ChangeNotifier {
   }
 
   void _validate() {
+    if (pendingStartOccurrences.isNotEmpty) {
+      issue = const DiaryIssue('start', CircalogStrings.chooseOccurrence);
+      correctionPreview = null;
+      return;
+    }
+    if (_missingLocalTimeBlocked) {
+      issue = const DiaryIssue('start', CircalogStrings.missingLocalTime);
+      correctionPreview = null;
+      return;
+    }
     final fixedEnd = end;
     if (fixedEnd != null && !fixedEnd.utc.isAfter(start.utc)) {
       issue = const DiaryIssue('start', CircalogStrings.startBeforeEnd);

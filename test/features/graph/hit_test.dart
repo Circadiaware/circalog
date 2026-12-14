@@ -276,4 +276,49 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
   });
+
+  testWidgets('multi-step horizontal drag pan accumulates both deltas', (
+    tester,
+  ) async {
+    final data = await seedNight();
+    final state = await pumpGraph(tester, data.store);
+    final controller = state.controller;
+    controller.zoomIn();
+    await tester.pumpAndSettle();
+    final paintSize = tester.getSize(find.byKey(const Key('graph-paint')));
+    final geometry = controller.geometryFor(paintSize);
+    final span = geometry.plotRect.width * (controller.zoom - 1);
+    expect(span, greaterThan(0));
+    final origin = tester.getTopLeft(find.byKey(const Key('graph-paint')));
+    final start = origin + geometry.plotRect.center;
+
+    final gesture = await tester.startGesture(start);
+    // First movement crosses the gesture recognizer's touch slop.
+    await gesture.moveBy(const Offset(-30, 0));
+    await tester.pump();
+    await gesture.moveBy(const Offset(-20, 0));
+    await tester.pump();
+    var afterFirst = controller.pan;
+    if (afterFirst == 0) {
+      await gesture.moveBy(const Offset(-20, 0));
+      await tester.pump();
+      afterFirst = controller.pan;
+    }
+    expect(afterFirst, greaterThan(0));
+    await gesture.moveBy(const Offset(-20, 0));
+    await tester.pump();
+    final afterSecond = controller.pan;
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(
+      afterSecond - afterFirst,
+      closeTo(20 / span, 0.03),
+      reason: 'each drag step must add to the accumulated pan, not replace it',
+    );
+    expect(afterSecond, greaterThan(afterFirst));
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
 }

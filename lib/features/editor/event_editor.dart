@@ -338,6 +338,31 @@ class _EventEditorState extends State<EventEditor> {
                   ),
                 ),
               ],
+              if (controller.pendingStartOccurrences.length > 1) ...<Widget>[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: <Widget>[
+                    FilledButton(
+                      key: const Key('editor-occurrence-first'),
+                      onPressed: () {
+                        controller.chooseStartOccurrence(0);
+                        _syncStartField(force: true);
+                      },
+                      child: const Text(CircalogStrings.firstOccurrence),
+                    ),
+                    OutlinedButton(
+                      key: const Key('editor-occurrence-second'),
+                      onPressed: () {
+                        controller.chooseStartOccurrence(1);
+                        _syncStartField(force: true);
+                      },
+                      child: const Text(CircalogStrings.secondOccurrence),
+                    ),
+                  ],
+                ),
+              ],
               if (controller.correctionFlags.isNotEmpty) ...<Widget>[
                 const SizedBox(height: 12),
                 Card(

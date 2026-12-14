@@ -11,7 +11,6 @@ import '../../domain/clock.dart';
 import '../../domain/event_type.dart';
 import '../../domain/graph_model.dart';
 import '../../domain/ids.dart';
-import '../../domain/instant.dart';
 import '../../domain/person.dart';
 import '../editor/event_editor.dart';
 import 'graph_controller.dart';
@@ -28,6 +27,7 @@ class GraphScreen extends StatefulWidget {
     required this.types,
     required this.clock,
     this.onChanged,
+    this.zone,
   });
 
   final LocalStore store;
@@ -35,6 +35,10 @@ class GraphScreen extends StatefulWidget {
   final List<EventType> types;
   final Clock clock;
   final VoidCallback? onChanged;
+
+  /// Injectable local zone for deterministic DST tests; production derives the
+  /// real platform transitions from the system clock.
+  final GraphZone? zone;
 
   @override
   State<GraphScreen> createState() => GraphScreenState();
@@ -45,6 +49,7 @@ class GraphScreenState extends State<GraphScreen> {
   double _gestureStartZoom = 1;
   double _gestureStartPan = 0;
   double _gestureWidth = 1;
+  double _gesturePanDelta = 0;
   final FocusNode _nudgeMinusFocus = FocusNode(
     debugLabel: 'graph-nudge-minus',
   );
@@ -71,6 +76,7 @@ class GraphScreenState extends State<GraphScreen> {
       person: widget.person,
       types: widget.types,
       clock: widget.clock,
+      zone: widget.zone,
     );
   }
 
@@ -78,7 +84,8 @@ class GraphScreenState extends State<GraphScreen> {
   void didUpdateWidget(covariant GraphScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.person.id != widget.person.id ||
-        oldWidget.store != widget.store) {
+        oldWidget.store != widget.store ||
+        oldWidget.zone != widget.zone) {
       _controller.dispose();
       _controller = _createController();
       unawaited(_controller.load());
@@ -301,22 +308,18 @@ class GraphScreenState extends State<GraphScreen> {
                   _gestureStartZoom = controller.zoom;
                   _gestureStartPan = controller.pan;
                   _gestureWidth = geometry.plotRect.width;
+                  _gesturePanDelta = 0;
                 },
                 onScaleUpdate: (details) {
+                  _gesturePanDelta += details.focalPointDelta.dx;
                   if (details.scale != 1.0 && _gestureWidth > 0) {
                     controller.setZoom(_gestureStartZoom * details.scale);
-                    if (controller.zoom > 1.0001 && _gestureWidth > 0) {
-                      final span = _gestureWidth * (controller.zoom - 1);
-                      final delta = span <= 0
-                          ? 0.0
-                          : -details.focalPointDelta.dx / span;
-                      controller.setPan(controller.pan + delta);
-                    }
-                  } else if (controller.zoom > 1.0001 && _gestureWidth > 0) {
+                  }
+                  if (controller.zoom > 1.0001 && _gestureWidth > 0) {
                     final span = _gestureWidth * (controller.zoom - 1);
                     if (span > 0) {
                       controller.setPan(
-                        _gestureStartPan - details.focalPointDelta.dx / span,
+                        _gestureStartPan - _gesturePanDelta / span,
                       );
                     }
                   }
@@ -327,7 +330,10 @@ class GraphScreenState extends State<GraphScreen> {
                   ),
                   child: CustomPaint(
                     key: const Key('graph-paint'),
-                    painter: GraphPainter(geometry: geometry),
+                    painter: GraphPainter(
+                      geometry: geometry,
+                      palette: GraphPalette.fromContext(context),
+                    ),
                     size: size,
                   ),
                 ),
@@ -763,22 +769,29 @@ class _GraphDraftPaneState extends State<GraphDraftPane> {
     if (!mounted) {
       return;
     }
-    final draft = widget.controller.draft;
-    if (draft != null) {
-      _syncField(_date, dateOnlyLabel(draft.start), _dateFocus);
-      _syncField(_time, timeOnlyLabel(draft.start), _timeFocus);
-      _syncField(
-        _endDate,
-        draft.end == null ? '' : dateOnlyLabel(draft.end!),
-        _endDateFocus,
-      );
-      _syncField(
-        _endTime,
-        draft.end == null ? '' : timeOnlyLabel(draft.end!),
-        _endTimeFocus,
-      );
-    }
+    _syncFromController();
     setState(() {});
+  }
+
+  void _syncFromController({bool force = false}) {
+    final draft = widget.controller.draft;
+    if (draft == null) {
+      return;
+    }
+    _syncField(_date, dateOnlyLabel(draft.start), _dateFocus, force: force);
+    _syncField(_time, timeOnlyLabel(draft.start), _timeFocus, force: force);
+    _syncField(
+      _endDate,
+      draft.end == null ? '' : dateOnlyLabel(draft.end!),
+      _endDateFocus,
+      force: force,
+    );
+    _syncField(
+      _endTime,
+      draft.end == null ? '' : timeOnlyLabel(draft.end!),
+      _endTimeFocus,
+      force: force,
+    );
   }
 
   void _syncField(
@@ -790,20 +803,6 @@ class _GraphDraftPaneState extends State<GraphDraftPane> {
     if ((force || !focus.hasFocus) && field.text != value) {
       field.text = value;
     }
-  }
-
-  Instant? _resolveWall(DateTime wall) {
-    final resolution = resolveLocalWallClock(wall, widget.controller.zone);
-    final instant = resolution.resolve();
-    if (instant == null) {
-      widget.controller.setDraftIssue(
-        resolution.ambiguous
-            ? CircalogStrings.chooseOccurrence
-            : CircalogStrings.missingLocalTime,
-      );
-      return null;
-    }
-    return instant;
   }
 
   void _applyDate(bool isEnd, String text) {
@@ -818,16 +817,18 @@ class _GraphDraftPaneState extends State<GraphDraftPane> {
     }
     final reference = isEnd ? draft.end ?? draft.start : draft.start;
     final local = reference.local;
-    final resolved = _resolveWall(
-      DateTime.utc(parsed.year, parsed.month, parsed.day, local.hour, local.minute),
+    final applied = widget.controller.applyDraftWall(
+      isEnd: isEnd,
+      wall: DateTime.utc(
+        parsed.year,
+        parsed.month,
+        parsed.day,
+        local.hour,
+        local.minute,
+      ),
     );
-    if (resolved == null) {
-      return;
-    }
-    if (isEnd) {
-      widget.controller.setDraftEnd(resolved);
-    } else {
-      widget.controller.setDraftStart(resolved);
+    if (applied) {
+      _syncFromController(force: true);
     }
   }
 
@@ -843,8 +844,9 @@ class _GraphDraftPaneState extends State<GraphDraftPane> {
     }
     final reference = isEnd ? draft.end ?? draft.start : draft.start;
     final local = reference.local;
-    final resolved = _resolveWall(
-      DateTime.utc(
+    final applied = widget.controller.applyDraftWall(
+      isEnd: isEnd,
+      wall: DateTime.utc(
         local.year,
         local.month,
         local.day,
@@ -852,13 +854,8 @@ class _GraphDraftPaneState extends State<GraphDraftPane> {
         parsed.minute,
       ),
     );
-    if (resolved == null) {
-      return;
-    }
-    if (isEnd) {
-      widget.controller.setDraftEnd(resolved);
-    } else {
-      widget.controller.setDraftStart(resolved);
+    if (applied) {
+      _syncFromController(force: true);
     }
   }
 
@@ -885,41 +882,9 @@ class _GraphDraftPaneState extends State<GraphDraftPane> {
             nowLocal.hour,
             nowLocal.minute,
           );
-    final resolved = _resolveWall(wall);
-    if (resolved == null) {
-      return;
-    }
-    if (isEnd) {
-      widget.controller.setDraftEnd(resolved);
-    } else {
-      widget.controller.setDraftStart(resolved);
-    }
-    final updated = widget.controller.draft;
-    if (updated != null) {
-      _syncField(
-        _date,
-        dateOnlyLabel(updated.start),
-        _dateFocus,
-        force: true,
-      );
-      _syncField(
-        _time,
-        timeOnlyLabel(updated.start),
-        _timeFocus,
-        force: true,
-      );
-      _syncField(
-        _endDate,
-        updated.end == null ? '' : dateOnlyLabel(updated.end!),
-        _endDateFocus,
-        force: true,
-      );
-      _syncField(
-        _endTime,
-        updated.end == null ? '' : timeOnlyLabel(updated.end!),
-        _endTimeFocus,
-        force: true,
-      );
+    final applied = widget.controller.applyDraftWall(isEnd: isEnd, wall: wall);
+    if (applied) {
+      _syncFromController(force: true);
     }
   }
 
@@ -1042,6 +1007,31 @@ class _GraphDraftPaneState extends State<GraphDraftPane> {
                 ),
               ),
               onChanged: (value) => _applyTime(true, value),
+            ),
+          ],
+          if (controller.pendingDraftOccurrence != null) ...<Widget>[
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: <Widget>[
+                FilledButton(
+                  key: const Key('draft-occurrence-first'),
+                  onPressed: () {
+                    controller.chooseDraftOccurrence(0);
+                    _syncFromController(force: true);
+                  },
+                  child: const Text(CircalogStrings.firstOccurrence),
+                ),
+                OutlinedButton(
+                  key: const Key('draft-occurrence-second'),
+                  onPressed: () {
+                    controller.chooseDraftOccurrence(1);
+                    _syncFromController(force: true);
+                  },
+                  child: const Text(CircalogStrings.secondOccurrence),
+                ),
+              ],
             ),
           ],
           if (controller.draftIssue != null) ...<Widget>[

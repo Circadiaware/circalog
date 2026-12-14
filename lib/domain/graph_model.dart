@@ -99,6 +99,52 @@ final class GraphZone {
   }
 }
 
+/// Derives the platform's real local-zone transitions from Dart's local
+/// [DateTime] conversions. No IANA name is invented: the zone label uses the
+/// numeric offset unless a caller injects a named zone (for tests or import).
+GraphZone platformLocalZone({DateTime? aroundUtc}) {
+  final reference = (aroundUtc ?? DateTime.now().toUtc()).toUtc();
+  final start = reference.subtract(const Duration(days: 400));
+  final end = reference.add(const Duration(days: 400));
+  final initialOffset = start.toLocal().timeZoneOffset.inMinutes;
+  final transitions = <ZoneTransition>[];
+  const step = Duration(hours: 6);
+  var previousTime = start;
+  var previousOffset = initialOffset;
+  var cursor = start.add(step);
+  while (!cursor.isAfter(end)) {
+    final offset = cursor.toLocal().timeZoneOffset.inMinutes;
+    if (offset != previousOffset) {
+      var low = previousTime;
+      var high = cursor;
+      while (high.difference(low) > const Duration(milliseconds: 1)) {
+        final midMs =
+            low.millisecondsSinceEpoch +
+            (high.millisecondsSinceEpoch - low.millisecondsSinceEpoch) ~/ 2;
+        final mid = DateTime.fromMillisecondsSinceEpoch(midMs, isUtc: true);
+        if (mid.toLocal().timeZoneOffset.inMinutes == previousOffset) {
+          low = mid;
+        } else {
+          high = mid;
+        }
+      }
+      final after = high.toLocal().timeZoneOffset.inMinutes;
+      if (after != previousOffset) {
+        transitions.add(
+          ZoneTransition(utc: high, offsetMinutesAfter: after),
+        );
+        previousOffset = after;
+      }
+    }
+    previousTime = cursor;
+    cursor = cursor.add(step);
+  }
+  return GraphZone(
+    offsetMinutes: initialOffset,
+    transitions: List<ZoneTransition>.unmodifiable(transitions),
+  );
+}
+
 final class LocalOccurrence {
   const LocalOccurrence({required this.utc, required this.offsetMinutes});
 
@@ -468,12 +514,21 @@ final class GraphHourTick {
     required this.utc,
     required this.label,
     required this.repeated,
+    required this.isBoundary,
+    required this.showLabel,
   });
 
+  /// Elapsed hours from the row start; divide by [GraphRow.durationHours] for
+  /// the vertical fraction. This stays truthful for 23- and 25-hour DST rows.
   final double positionHours;
   final DateTime utc;
   final String label;
   final bool repeated;
+  final bool isBoundary;
+
+  /// Boundary labels and aligned local labels are painted; the full hourly
+  /// tick list still drives hit-testing, anomaly checks and tests.
+  final bool showLabel;
 }
 
 final class GraphRow {
@@ -500,6 +555,16 @@ final class GraphRow {
   final List<GraphHourTick> hourTicks;
   final List<String> skippedHours;
   final List<String> repeatedHours;
+
+  /// Exact elapsed duration of this local date row (23, 24 or 25 hours around
+  /// daylight-saving transitions, or 24 hours for a fixed-offset window).
+  double get durationHours =>
+      endUtc.difference(startUtc).inMinutes / 60.0;
+
+  List<GraphHourTick> get labeledTicks => <GraphHourTick>[
+    for (final tick in hourTicks)
+      if (tick.showLabel) tick,
+  ];
 }
 
 final class GraphModel {
@@ -618,7 +683,7 @@ GraphModel buildGraph(
     final rowEnd = window.rowEndUtc(rowIndex);
     final date = window.dateAt(rowIndex);
     final anomalies = _zoneAnomalies(window.zone, rowStart, rowEnd);
-    final hourTicks = _hourTicks(window.zone, rowStart);
+    final hourTicks = _hourTicks(window.zone, rowStart, rowEnd);
 
     final candidates = <GraphMark>[];
     for (final event in kept) {
@@ -913,24 +978,86 @@ void _collectHourLabels(DateTime start, DateTime end, List<String> target) {
   }
 }
 
-List<GraphHourTick> _hourTicks(GraphZone zone, DateTime rowStartUtc) {
-  final ticks = <GraphHourTick>[];
-  final seen = <String>{};
-  for (var hour = 0; hour < 24; hour++) {
-    final utc = rowStartUtc.add(Duration(hours: hour));
-    final local = zone.localAt(utc);
-    final label =
-        '${local.hour.toString().padLeft(2, '0')}:'
-        '${local.minute.toString().padLeft(2, '0')}';
-    ticks.add(
-      GraphHourTick(
-        positionHours: hour.toDouble(),
-        utc: utc,
-        label: label,
-        repeated: !seen.add(label),
-      ),
-    );
+List<GraphHourTick> _hourTicks(
+  GraphZone zone,
+  DateTime rowStartUtc,
+  DateTime rowEndUtc,
+) {
+  final durationMinutes = rowEndUtc.difference(rowStartUtc).inMinutes;
+  final durationHours = durationMinutes / 60.0;
+  String labelOf(DateTime wall) {
+    return '${wall.hour.toString().padLeft(2, '0')}:'
+        '${wall.minute.toString().padLeft(2, '0')}';
   }
+
+  final startLocal = zone.localAt(rowStartUtc);
+  final endLocal = zone.localAt(rowEndUtc);
+  final ticks = <GraphHourTick>[
+    GraphHourTick(
+      positionHours: 0,
+      utc: rowStartUtc,
+      label: labelOf(startLocal),
+      repeated: false,
+      isBoundary: true,
+      showLabel: true,
+    ),
+  ];
+  final seenLabels = <String, int>{labelOf(startLocal): 1};
+  var wall = DateTime.utc(
+    startLocal.year,
+    startLocal.month,
+    startLocal.day,
+    startLocal.hour,
+  );
+  if (!wall.isAfter(startLocal)) {
+    wall = wall.add(const Duration(hours: 1));
+  }
+  final limit = endLocal.add(const Duration(hours: 1));
+  while (wall.isBefore(limit)) {
+    final resolution = resolveLocalWallClock(wall, zone);
+    for (final occurrence in resolution.occurrences) {
+      if (!occurrence.utc.isAfter(rowStartUtc) ||
+          !occurrence.utc.isBefore(rowEndUtc)) {
+        continue;
+      }
+      final minutes = occurrence.utc.difference(rowStartUtc).inMinutes;
+      if (minutes <= 0 || minutes >= durationMinutes) {
+        continue;
+      }
+      final label = labelOf(wall);
+      final alreadySeen = seenLabels.containsKey(label);
+      seenLabels[label] = (seenLabels[label] ?? 0) + 1;
+      ticks.add(
+        GraphHourTick(
+          positionHours: minutes / 60.0,
+          utc: occurrence.utc,
+          label: label,
+          repeated: alreadySeen,
+          isBoundary: false,
+          showLabel: alreadySeen || wall.hour % 3 == 0,
+        ),
+      );
+    }
+    wall = wall.add(const Duration(hours: 1));
+  }
+  ticks.sort((a, b) {
+    final byPosition = a.positionHours.compareTo(b.positionHours);
+    return byPosition != 0 ? byPosition : a.utc.compareTo(b.utc);
+  });
+  // Guard against an interior local time resolving exactly to the row end.
+  while (ticks.isNotEmpty && ticks.last.positionHours >= durationHours - 1e-9) {
+    ticks.removeLast();
+  }
+  ticks.add(
+    GraphHourTick(
+      positionHours: durationHours,
+      utc: rowEndUtc,
+      label: labelOf(endLocal),
+      repeated: false,
+      isBoundary: true,
+      showLabel: true,
+    ),
+  );
   return List<GraphHourTick>.unmodifiable(ticks);
 }
 

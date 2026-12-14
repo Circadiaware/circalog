@@ -22,6 +22,18 @@ import 'graph_painter.dart';
 
 /// A dated draft opened on the plot or through + Add. An interval starts with a
 /// one-hour suggestion; an instant has no end.
+final class PendingDraftOccurrence {
+  const PendingDraftOccurrence({
+    required this.wallClock,
+    required this.isEnd,
+    required this.occurrences,
+  });
+
+  final DateTime wallClock;
+  final bool isEnd;
+  final List<LocalOccurrence> occurrences;
+}
+
 final class GraphDraft {
   const GraphDraft({
     required this.operationId,
@@ -65,16 +77,21 @@ class GraphController extends ChangeNotifier {
     required this.person,
     required this.types,
     required this.clock,
+    GraphZone? zone,
     int dayCount = 7,
     GraphWindowMode initialMode = GraphWindowMode.noon,
   }) : _dayCount = dayCount < 1 ? 1 : dayCount {
     final now = clock.now();
     final local = now.local;
     final today = DateTime.utc(local.year, local.month, local.day);
-    _zone = GraphZone(
-      offsetMinutes: now.offsetMinutes,
-      zoneName: now.zoneName,
-    );
+    _zone =
+        zone ??
+        (clock is SystemClock
+            ? platformLocalZone(aroundUtc: now.utc)
+            : GraphZone(
+                offsetMinutes: now.offsetMinutes,
+                zoneName: now.zoneName,
+              ));
     _window = _makeWindow(
       startDate: DateTime.utc(
         today.year,
@@ -114,6 +131,8 @@ class GraphController extends ChangeNotifier {
   EditorController? get editor => _editor;
   GraphDraft? draft;
   String? draftIssue;
+  PendingDraftOccurrence? pendingDraftOccurrence;
+  bool _draftMissingLocalTimeBlocked = false;
   DateTime? selectedDate;
   int? selectedHour;
   int? selectedMinute;
@@ -241,8 +260,8 @@ class GraphController extends ChangeNotifier {
         _tags[event.id] = <String>{for (final tag in details.tags) tag.name};
         _answers[event.id] = <QuestionId, String>{...details.answers};
       }
-      _rebuildModel();
       _loadView();
+      _rebuildModel();
       final currentSelection = selectedId;
       if (currentSelection != null &&
           !model.eventIds.contains(currentSelection)) {
@@ -366,6 +385,7 @@ class GraphController extends ChangeNotifier {
     filters = const GraphFilters();
     if (view.highlightTag.isNotEmpty) {
       view = view.copyWith(highlightTag: '');
+      store.settings.write(viewSettingKey, jsonEncode(view.toJson()));
     }
     _rebuildModel();
     notifyListeners();
@@ -532,6 +552,7 @@ class GraphController extends ChangeNotifier {
             type: type,
             person: person,
             clock: clock,
+            zone: _zone,
           ),
         );
       } else {
@@ -598,24 +619,20 @@ class GraphController extends ChangeNotifier {
     return types.first.id;
   }
 
-  Instant _instantFromWall(DateTime wall, {int? occurrence}) {
-    final resolution = resolveLocalWallClock(wall, _zone);
-    final resolved = resolution.resolve(occurrence: occurrence);
-    if (resolved != null) {
-      return resolved;
-    }
-    // Skipped local time: keep the wall-clock date and time with the graph
-    // zone offset; no date is shifted silently.
+  Instant _instantWithZoneOffset(DateTime wall) {
+    final offset = _zone.offsetAt(wall.subtract(const Duration(hours: 2)));
     return Instant(
-      utc: wall.subtract(Duration(minutes: _zone.offsetAt(wall))),
-      offsetMinutes: _zone.offsetAt(wall),
+      utc: wall.subtract(Duration(minutes: offset)),
+      offsetMinutes: offset,
       zoneName: _zone.zoneName,
     );
   }
 
   /// Opens a dated draft at the selected hour, or at today's date and current
   /// local hour when no date is selected. Intervals receive a one-hour end
-  /// suggestion; the person can change or save it.
+  /// suggestion; the person can change or save it. Ambiguous repeated local
+  /// times require an explicit occurrence choice and nonexistent local times
+  /// are blocked instead of shifting silently.
   GraphDraft openDraft({
     DateTime? date,
     int? hour,
@@ -636,15 +653,37 @@ class GraphController extends ChangeNotifier {
       targetHour,
       targetMinute,
     );
-    final start = _instantFromWall(wall);
+    final resolution = resolveLocalWallClock(wall, _zone);
+    Instant start;
+    if (resolution.nonexistent) {
+      start = _instantWithZoneOffset(wall);
+      draftIssue = CircalogStrings.missingLocalTime;
+      pendingDraftOccurrence = null;
+      _draftMissingLocalTimeBlocked = true;
+    } else if (resolution.ambiguous) {
+      start = resolution.resolve(occurrence: 0)!;
+      pendingDraftOccurrence = PendingDraftOccurrence(
+        wallClock: wall,
+        isEnd: false,
+        occurrences: resolution.occurrences,
+      );
+      draftIssue = CircalogStrings.chooseOccurrence;
+      _draftMissingLocalTimeBlocked = false;
+    } else {
+      start = resolution.resolve()!;
+      pendingDraftOccurrence = null;
+      draftIssue = null;
+      _draftMissingLocalTimeBlocked = false;
+    }
     final typeIdValue = typeId ?? _defaultDraftTypeId();
     final type = typeFor(typeIdValue);
     final isInterval = type?.isInterval ?? true;
+    final endUtc = start.utc.add(const Duration(hours: 1));
     final end = isInterval
         ? Instant(
-            utc: start.utc.add(const Duration(hours: 1)),
-            offsetMinutes: start.offsetMinutes,
-            zoneName: start.zoneName,
+            utc: endUtc,
+            offsetMinutes: _zone.offsetAt(endUtc),
+            zoneName: _zone.zoneName,
           )
         : null;
     selectedDate = targetDate;
@@ -659,7 +698,6 @@ class GraphController extends ChangeNotifier {
       start: start,
       end: end,
     );
-    draftIssue = null;
     notifyListeners();
     return draft!;
   }
@@ -670,7 +708,68 @@ class GraphController extends ChangeNotifier {
     }
     draft = null;
     draftIssue = null;
+    pendingDraftOccurrence = null;
+    _draftMissingLocalTimeBlocked = false;
     notifyListeners();
+  }
+
+  /// Applies an edited wall-clock reading to the draft start or end. Returns
+  /// false and records an issue for a nonexistent local time, or waits for an
+  /// explicit occurrence choice for a repeated local time.
+  bool applyDraftWall({
+    required bool isEnd,
+    required DateTime wall,
+    int? occurrence,
+  }) {
+    final current = draft;
+    if (current == null) {
+      return false;
+    }
+    final resolution = resolveLocalWallClock(wall, _zone);
+    if (resolution.nonexistent) {
+      pendingDraftOccurrence = null;
+      _draftMissingLocalTimeBlocked = true;
+      draftIssue = CircalogStrings.missingLocalTime;
+      notifyListeners();
+      return false;
+    }
+    if (resolution.ambiguous && occurrence == null) {
+      pendingDraftOccurrence = PendingDraftOccurrence(
+        wallClock: wall,
+        isEnd: isEnd,
+        occurrences: resolution.occurrences,
+      );
+      _draftMissingLocalTimeBlocked = false;
+      draftIssue = CircalogStrings.chooseOccurrence;
+      notifyListeners();
+      return false;
+    }
+    final resolved = resolution.resolve(occurrence: occurrence);
+    if (resolved == null) {
+      draftIssue = CircalogStrings.chooseOccurrence;
+      notifyListeners();
+      return false;
+    }
+    pendingDraftOccurrence = null;
+    _draftMissingLocalTimeBlocked = false;
+    if (isEnd) {
+      setDraftEnd(resolved);
+    } else {
+      setDraftStart(resolved);
+    }
+    return draftIssue == null;
+  }
+
+  void chooseDraftOccurrence(int index) {
+    final pending = pendingDraftOccurrence;
+    if (pending == null) {
+      return;
+    }
+    applyDraftWall(
+      isEnd: pending.isEnd,
+      wall: pending.wallClock,
+      occurrence: index,
+    );
   }
 
   void setDraftType(EventTypeId typeId) {
@@ -697,6 +796,8 @@ class GraphController extends ChangeNotifier {
       end: nextEnd,
       clearEnd: !type.isInterval,
     );
+    pendingDraftOccurrence = null;
+    _draftMissingLocalTimeBlocked = false;
     _validateDraft();
     notifyListeners();
   }
@@ -711,18 +812,17 @@ class GraphController extends ChangeNotifier {
     Instant? nextEnd;
     if (isInterval) {
       final duration = current.end?.utc.difference(current.start.utc);
-      nextEnd = duration == null
-          ? Instant(
-              utc: next.utc.add(const Duration(hours: 1)),
-              offsetMinutes: next.offsetMinutes,
-              zoneName: next.zoneName,
-            )
-          : Instant(
-              utc: next.utc.add(duration),
-              offsetMinutes: next.offsetMinutes,
-              zoneName: next.zoneName,
-            );
+      final endUtc = duration == null
+          ? next.utc.add(const Duration(hours: 1))
+          : next.utc.add(duration);
+      nextEnd = Instant(
+        utc: endUtc,
+        offsetMinutes: _zone.offsetAt(endUtc),
+        zoneName: _zone.zoneName,
+      );
     }
+    pendingDraftOccurrence = null;
+    _draftMissingLocalTimeBlocked = false;
     draft = current.copyWith(start: next, end: nextEnd, clearEnd: !isInterval);
     _validateDraft();
     notifyListeners();
@@ -733,6 +833,8 @@ class GraphController extends ChangeNotifier {
     if (current == null) {
       return;
     }
+    pendingDraftOccurrence = null;
+    _draftMissingLocalTimeBlocked = false;
     draft = current.copyWith(end: next, clearEnd: next == null);
     _validateDraft();
     notifyListeners();
@@ -740,6 +842,10 @@ class GraphController extends ChangeNotifier {
 
   void setDraftIssue(String? issue) {
     draftIssue = issue;
+    if (issue != CircalogStrings.chooseOccurrence) {
+      pendingDraftOccurrence = null;
+    }
+    _draftMissingLocalTimeBlocked = issue == CircalogStrings.missingLocalTime;
     notifyListeners();
   }
 
@@ -747,6 +853,14 @@ class GraphController extends ChangeNotifier {
     final current = draft;
     if (current == null) {
       draftIssue = null;
+      return;
+    }
+    if (pendingDraftOccurrence != null) {
+      draftIssue = CircalogStrings.chooseOccurrence;
+      return;
+    }
+    if (_draftMissingLocalTimeBlocked) {
+      draftIssue = CircalogStrings.missingLocalTime;
       return;
     }
     final type = typeFor(current.typeId);
@@ -765,6 +879,11 @@ class GraphController extends ChangeNotifier {
     if (current == null) {
       return false;
     }
+    if (pendingDraftOccurrence != null) {
+      draftIssue = CircalogStrings.chooseOccurrence;
+      notifyListeners();
+      return false;
+    }
     _validateDraft();
     if (draftIssue != null) {
       notifyListeners();
@@ -773,6 +892,11 @@ class GraphController extends ChangeNotifier {
     final type = typeFor(current.typeId);
     if (type == null) {
       draftIssue = CircalogStrings.changeNotSaved;
+      notifyListeners();
+      return false;
+    }
+    if (pendingDraftOccurrence != null) {
+      draftIssue = CircalogStrings.chooseOccurrence;
       notifyListeners();
       return false;
     }
@@ -801,6 +925,8 @@ class GraphController extends ChangeNotifier {
           : (result as AlreadyApplied).event;
       draft = null;
       draftIssue = null;
+      pendingDraftOccurrence = null;
+      _draftMissingLocalTimeBlocked = false;
       await refresh();
       _actions.add('draft-save:${event.id.value}');
       notifyListeners();

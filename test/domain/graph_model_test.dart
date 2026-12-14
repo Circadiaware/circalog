@@ -334,4 +334,161 @@ void main() {
     expect(custom.rowStartUtc(0), DateTime.utc(2026, 12, 11, 20, 30));
     expect(custom.zone.label, 'Europe/Paris');
   });
+
+  test('ticks and boundary labels follow noon, midnight and custom 21:30 windows', () {
+    final noon = buildGraph(
+      const <EventRecord>[],
+      GraphWindow.noon(
+        startDate: DateTime.utc(2026, 12, 11),
+        dayCount: 1,
+        zone: paris(),
+      ),
+      const GraphFilters(),
+    ).rows.single;
+    expect(noon.durationHours, 24);
+    expect(noon.hourTicks.first.positionHours, 0);
+    expect(noon.hourTicks.first.label, '12:00');
+    expect(noon.hourTicks.first.isBoundary, isTrue);
+    expect(noon.hourTicks.last.positionHours, 24);
+    expect(noon.hourTicks.last.label, '12:00');
+    expect(noon.hourTicks.last.isBoundary, isTrue);
+    expect(noon.hourTicks.map((tick) => tick.label), containsAll(<String>['15:00', '00:00', '09:00']));
+    expect(noon.hourTicks.map((tick) => tick.label), isNot(contains('24:00')));
+
+    final midnight = buildGraph(
+      const <EventRecord>[],
+      GraphWindow.midnight(
+        startDate: DateTime.utc(2026, 12, 11),
+        dayCount: 1,
+        zone: paris(),
+      ),
+      const GraphFilters(),
+    ).rows.single;
+    expect(midnight.durationHours, 24);
+    expect(midnight.hourTicks.first.label, '00:00');
+    expect(midnight.hourTicks.last.label, '00:00');
+    expect(midnight.hourTicks.last.positionHours, 24);
+    expect(midnight.hourTicks.map((tick) => tick.label), containsAll(<String>['03:00', '12:00', '21:00']));
+
+    final custom = buildGraph(
+      const <EventRecord>[],
+      GraphWindow.custom(
+        startDate: DateTime.utc(2026, 12, 11),
+        dayCount: 1,
+        boundaryHour: 21,
+        boundaryMinute: 30,
+        zone: paris(),
+      ),
+      const GraphFilters(),
+    ).rows.single;
+    expect(custom.durationHours, 24);
+    expect(custom.hourTicks.first.label, '21:30');
+    expect(custom.hourTicks.last.label, '21:30');
+    expect(custom.hourTicks.last.positionHours, 24);
+    expect(custom.hourTicks.map((tick) => tick.label), containsAll(<String>['22:00', '00:00', '21:00']));
+    expect(custom.hourTicks.map((tick) => tick.label), isNot(contains('24:00')));
+  });
+
+  test('DST rows have 23/25-hour ticks, local boundary labels and zone anomaly markers', () {
+    final springZone = GraphZone(
+      offsetMinutes: 60,
+      zoneName: 'Europe/Paris',
+      transitions: <ZoneTransition>[
+        ZoneTransition(
+          utc: DateTime.utc(2026, 3, 29, 1, 0),
+          offsetMinutesAfter: 120,
+        ),
+      ],
+    );
+    final spring = buildGraph(
+      const <EventRecord>[],
+      GraphWindow.noon(
+        startDate: DateTime.utc(2026, 3, 28),
+        dayCount: 1,
+        zone: springZone,
+      ),
+      const GraphFilters(),
+    ).rows.single;
+    expect(spring.label, '28 Mar');
+    expect(spring.zoneLabel, 'Europe/Paris');
+    expect(spring.durationHours, 23);
+    expect(spring.skippedHours, contains('02:00'));
+    expect(spring.repeatedHours, isEmpty);
+    expect(spring.hourTicks.first.label, '12:00');
+    expect(spring.hourTicks.first.positionHours, 0);
+    expect(spring.hourTicks.last.label, '12:00');
+    expect(spring.hourTicks.last.positionHours, 23);
+    expect(spring.hourTicks.map((tick) => tick.label), isNot(contains('02:00')));
+    expect(spring.hourTicks.map((tick) => tick.label), contains('03:00'));
+    expect(spring.hourTicks.every((tick) => tick.positionHours <= 23), isTrue);
+
+    final autumnZone = GraphZone(
+      offsetMinutes: 120,
+      zoneName: 'Europe/Paris',
+      transitions: <ZoneTransition>[
+        ZoneTransition(
+          utc: DateTime.utc(2026, 10, 25, 1, 0),
+          offsetMinutesAfter: 60,
+        ),
+      ],
+    );
+    final autumn = buildGraph(
+      const <EventRecord>[],
+      GraphWindow.noon(
+        startDate: DateTime.utc(2026, 10, 24),
+        dayCount: 1,
+        zone: autumnZone,
+      ),
+      const GraphFilters(),
+    ).rows.single;
+    expect(autumn.label, '24 Oct');
+    expect(autumn.zoneLabel, 'Europe/Paris');
+    expect(autumn.durationHours, 25);
+    expect(autumn.repeatedHours, contains('02:00'));
+    expect(autumn.skippedHours, isEmpty);
+    expect(autumn.hourTicks.first.label, '12:00');
+    expect(autumn.hourTicks.last.label, '12:00');
+    expect(autumn.hourTicks.last.positionHours, 25);
+    final repeatedTicks = autumn.hourTicks.where((tick) => tick.label == '02:00').toList();
+    expect(repeatedTicks, hasLength(2));
+    expect(repeatedTicks.where((tick) => tick.repeated), hasLength(1));
+    expect(autumn.hourTicks.every((tick) => tick.positionHours <= 25), isTrue);
+  });
+
+  test('platform local zone derives transitions that match Dart local offsets', () {
+    final around = DateTime.utc(2026, 12, 14, 12, 0);
+    final zone = platformLocalZone(aroundUtc: around);
+    final samples = <DateTime>[
+      for (var month = 1; month <= 12; month++)
+        DateTime.utc(2026, month, 15, 12, 0),
+    ];
+    for (final sample in samples) {
+      expect(zone.offsetAt(sample), sample.toLocal().timeZoneOffset.inMinutes);
+    }
+    final winter = DateTime.utc(2026, 1, 15, 12).toLocal().timeZoneOffset;
+    final summer = DateTime.utc(2026, 7, 15, 12).toLocal().timeZoneOffset;
+    if (winter != summer) {
+      expect(
+        zone.transitions,
+        isNotEmpty,
+        reason: 'a host zone with DST must expose derived transitions',
+      );
+      for (final transition in zone.transitions) {
+        final before = transition.utc.subtract(const Duration(seconds: 1));
+        final after = transition.utc;
+        expect(
+          zone.offsetAt(before),
+          before.toLocal().timeZoneOffset.inMinutes,
+        );
+        expect(
+          zone.offsetAt(after),
+          after.toLocal().timeZoneOffset.inMinutes,
+        );
+        expect(
+          zone.offsetAt(after),
+          transition.offsetMinutesAfter,
+        );
+      }
+    }
+  });
 }
