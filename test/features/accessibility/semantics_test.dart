@@ -99,12 +99,20 @@ void main() {
     expect(switcher, findsOneWidget);
     final node = tester.getSemantics(switcher);
     expect(node.label, 'Inez, switch person.');
+    // The actionable button itself carries the label and the tap action; there
+    // is no unlabeled button plus a separate non-clickable label view.
+    expect(node.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
     // The bounded node is the switcher control, far smaller than the body and
     // not a container for the Night controls or the tiles.
     expect(node.rect.width, lessThan(250));
     expect(node.rect.height, lessThan(120));
     final buttonNode = tester.getSemantics(
       find.byKey(const Key('person-switcher')),
+    );
+    expect(buttonNode.label, 'Inez, switch person.');
+    expect(
+      buttonNode.getSemanticsData().hasAction(SemanticsAction.tap),
+      isTrue,
     );
     expect(buttonNode.rect.width, lessThan(250));
     expect(buttonNode.rect.height, lessThan(120));
@@ -127,6 +135,14 @@ void main() {
       find.bySemanticsLabel('Inez, Sleep, End sleep.'),
       findsOneWidget,
     );
+    // The visible Night badge is excluded from semantics, so no "Night" label
+    // (and therefore no body-sized Night node) remains, and the body sentence
+    // never absorbs the badge.
+    expect(find.byKey(const Key('night-badge')), findsOneWidget);
+    expect(find.bySemanticsLabel('Night'), findsNothing);
+    expect(find.bySemanticsLabel(RegExp('Night')), findsNothing);
+    final bodyNode = tester.getSemantics(find.byType(LogScreen));
+    expect(bodyNode.label.contains('Night'), isFalse);
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump();

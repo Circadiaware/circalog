@@ -206,12 +206,10 @@ class _PersonHeader extends StatelessWidget {
                 ),
                 onPressed: () => _openPersonMenu(buttonContext, person),
                 // The visible name and arrow are replaced by one complete
-                // spoken label, so a screen reader says whose diary is open and
-                // what the control does instead of reading an unexplained
-                // name. The button owns the tap action and is bounded to the
-                // switcher; the label container never absorbs the Night badge.
+                // spoken label. Keep the label on the bounded button node
+                // itself: a container here would split it into an unlabeled
+                // button plus a non-clickable child view.
                 child: Semantics(
-                  container: true,
                   label: formatSemanticsLabel(<String>[
                     person.displayName,
                     CircalogStrings.switchPersonSpoken,
@@ -247,19 +245,24 @@ class _PersonHeader extends StatelessWidget {
           ),
           if (night != null) ...<Widget>[
             if (night.enabled)
-              Container(
-                key: const Key('night-badge'),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 4,
-                ),
-                decoration: BoxDecoration(
-                  border: Border.all(
-                    color: Theme.of(context).colorScheme.primary,
+              // The badge is visual only. The Night toggle already exposes the
+              // mode and its state; a separate semantics node here merged into
+              // a body-sized label on Android.
+              ExcludeSemantics(
+                child: Container(
+                  key: const Key('night-badge'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
                   ),
-                  borderRadius: BorderRadius.circular(12),
+                  decoration: BoxDecoration(
+                    border: Border.all(
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Text(CircalogStrings.night),
                 ),
-                child: const Text(CircalogStrings.night),
               ),
             IconButton(
               key: const Key('night-toggle'),
