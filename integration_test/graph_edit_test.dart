@@ -317,14 +317,57 @@ void main() {
       typeId: const EventTypeId('t-sleep'),
     );
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('draft-occurrence-first')), findsOneWidget);
-    expect(find.byKey(const Key('draft-occurrence-second')), findsOneWidget);
+    expect(
+      find.byKey(const Key('draft-start-occurrence-section')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('draft-end-occurrence-section')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('draft-start-occurrence-first')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('draft-start-occurrence-second')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('draft-end-occurrence-first')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('draft-end-occurrence-second')),
+      findsOneWidget,
+    );
     expect(
       tester.widget<FilledButton>(find.byKey(const Key('draft-save'))).onPressed,
       isNull,
     );
-    await tester.tap(find.byKey(const Key('draft-occurrence-second')));
+    // Editing the other endpoint with Now must not clear the start guard.
+    await tester.ensureVisible(find.byKey(const Key('draft-end-time-now')));
+    await tester.tap(find.byKey(const Key('draft-end-time-now')));
     await tester.pumpAndSettle();
+    expect(lightController.draftStartNeedsOccurrence, isTrue);
+    expect(
+      find.byKey(const Key('draft-start-occurrence-section')),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<FilledButton>(find.byKey(const Key('draft-save'))).onPressed,
+      isNull,
+    );
+    await tester.ensureVisible(
+      find.byKey(const Key('draft-start-occurrence-second')),
+    );
+    await tester.tap(find.byKey(const Key('draft-start-occurrence-second')));
+    await tester.pumpAndSettle();
+    expect(lightController.draftStartNeedsOccurrence, isFalse);
+    expect(
+      tester.widget<FilledButton>(find.byKey(const Key('draft-save'))).onPressed,
+      isNotNull,
+    );
     await tester.tap(find.byKey(const Key('draft-save')));
     await _pumpUntilCondition(
       tester,

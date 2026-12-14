@@ -899,9 +899,11 @@ class _GraphDraftPaneState extends State<GraphDraftPane> {
     final isInterval = type?.isInterval ?? true;
     return Container(
       key: const Key('draft-editor'),
-      child: ListView(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
-        children: <Widget>[
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
           Text(
             CircalogStrings.newEntry,
             style: Theme.of(context).textTheme.titleMedium,
@@ -1009,31 +1011,20 @@ class _GraphDraftPaneState extends State<GraphDraftPane> {
               onChanged: (value) => _applyTime(true, value),
             ),
           ],
-          if (controller.pendingDraftOccurrence != null) ...<Widget>[
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: <Widget>[
-                FilledButton(
-                  key: const Key('draft-occurrence-first'),
-                  onPressed: () {
-                    controller.chooseDraftOccurrence(0);
-                    _syncFromController(force: true);
-                  },
-                  child: const Text(CircalogStrings.firstOccurrence),
-                ),
-                OutlinedButton(
-                  key: const Key('draft-occurrence-second'),
-                  onPressed: () {
-                    controller.chooseDraftOccurrence(1);
-                    _syncFromController(force: true);
-                  },
-                  child: const Text(CircalogStrings.secondOccurrence),
-                ),
-              ],
+          if (controller.draftStartNeedsOccurrence)
+            _occurrenceSection(
+              context,
+              controller,
+              isEnd: false,
+              label: CircalogStrings.start,
             ),
-          ],
+          if (controller.draftEndNeedsOccurrence)
+            _occurrenceSection(
+              context,
+              controller,
+              isEnd: true,
+              label: CircalogStrings.end,
+            ),
           if (controller.draftIssue != null) ...<Widget>[
             const SizedBox(height: 12),
             Text(
@@ -1049,7 +1040,11 @@ class _GraphDraftPaneState extends State<GraphDraftPane> {
             children: <Widget>[
               FilledButton(
                 key: const Key('draft-save'),
-                onPressed: _saving || controller.draftIssue != null
+                onPressed: _saving ||
+                        controller.draftIssue != null ||
+                        controller.draftStartMissing ||
+                        controller.draftEndMissing ||
+                        controller.draftHasUnresolvedOccurrence
                     ? null
                     : () async {
                         setState(() => _saving = true);
@@ -1067,6 +1062,58 @@ class _GraphDraftPaneState extends State<GraphDraftPane> {
                 key: const Key('draft-cancel'),
                 onPressed: _saving ? null : controller.cancelDraft,
                 child: const Text(CircalogStrings.cancel),
+              ),
+            ],
+          ),
+        ],
+        ),
+      ),
+    );
+  }
+
+  Widget _occurrenceSection(
+    BuildContext context,
+    GraphController controller, {
+    required bool isEnd,
+    required String label,
+  }) {
+    final prefix = isEnd
+        ? 'draft-end-occurrence'
+        : 'draft-start-occurrence';
+    return Padding(
+      key: Key('$prefix-section'),
+      padding: const EdgeInsets.only(top: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            label,
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: <Widget>[
+              FilledButton(
+                key: Key('$prefix-first'),
+                onPressed: () {
+                  isEnd
+                      ? controller.chooseDraftEndOccurrence(0)
+                      : controller.chooseDraftStartOccurrence(0);
+                  _syncFromController(force: true);
+                },
+                child: const Text(CircalogStrings.firstOccurrence),
+              ),
+              OutlinedButton(
+                key: Key('$prefix-second'),
+                onPressed: () {
+                  isEnd
+                      ? controller.chooseDraftEndOccurrence(1)
+                      : controller.chooseDraftStartOccurrence(1);
+                  _syncFromController(force: true);
+                },
+                child: const Text(CircalogStrings.secondOccurrence),
               ),
             ],
           ),

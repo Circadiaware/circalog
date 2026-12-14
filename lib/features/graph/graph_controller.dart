@@ -22,16 +22,23 @@ import 'graph_painter.dart';
 
 /// A dated draft opened on the plot or through + Add. An interval starts with a
 /// one-hour suggestion; an instant has no end.
-final class PendingDraftOccurrence {
-  const PendingDraftOccurrence({
-    required this.wallClock,
+/// Occurrence guard for one draft endpoint. `chosenIndex == null` means the
+/// repeated local wall time is still unresolved and blocks saving; a chosen
+/// index is valid only for this endpoint while its wall value is unchanged.
+final class DraftOccurrenceState {
+  const DraftOccurrenceState({
     required this.isEnd,
+    required this.wallClock,
     required this.occurrences,
+    this.chosenIndex,
   });
 
-  final DateTime wallClock;
   final bool isEnd;
+  final DateTime wallClock;
   final List<LocalOccurrence> occurrences;
+  final int? chosenIndex;
+
+  bool get unresolved => chosenIndex == null;
 }
 
 final class GraphDraft {
@@ -131,8 +138,16 @@ class GraphController extends ChangeNotifier {
   EditorController? get editor => _editor;
   GraphDraft? draft;
   String? draftIssue;
-  PendingDraftOccurrence? pendingDraftOccurrence;
-  bool _draftMissingLocalTimeBlocked = false;
+  DraftOccurrenceState? draftStartOccurrence;
+  DraftOccurrenceState? draftEndOccurrence;
+  bool draftStartMissing = false;
+  bool draftEndMissing = false;
+  bool get draftStartNeedsOccurrence =>
+      draftStartOccurrence != null && draftStartOccurrence!.unresolved;
+  bool get draftEndNeedsOccurrence =>
+      draftEndOccurrence != null && draftEndOccurrence!.unresolved;
+  bool get draftHasUnresolvedOccurrence =>
+      draftStartNeedsOccurrence || draftEndNeedsOccurrence;
   DateTime? selectedDate;
   int? selectedHour;
   int? selectedMinute;
@@ -654,26 +669,23 @@ class GraphController extends ChangeNotifier {
       targetMinute,
     );
     final resolution = resolveLocalWallClock(wall, _zone);
+    draftStartOccurrence = null;
+    draftEndOccurrence = null;
+    draftStartMissing = false;
+    draftEndMissing = false;
     Instant start;
     if (resolution.nonexistent) {
       start = _instantWithZoneOffset(wall);
-      draftIssue = CircalogStrings.missingLocalTime;
-      pendingDraftOccurrence = null;
-      _draftMissingLocalTimeBlocked = true;
+      draftStartMissing = true;
     } else if (resolution.ambiguous) {
       start = resolution.resolve(occurrence: 0)!;
-      pendingDraftOccurrence = PendingDraftOccurrence(
-        wallClock: wall,
+      draftStartOccurrence = DraftOccurrenceState(
         isEnd: false,
+        wallClock: wall,
         occurrences: resolution.occurrences,
       );
-      draftIssue = CircalogStrings.chooseOccurrence;
-      _draftMissingLocalTimeBlocked = false;
     } else {
       start = resolution.resolve()!;
-      pendingDraftOccurrence = null;
-      draftIssue = null;
-      _draftMissingLocalTimeBlocked = false;
     }
     final typeIdValue = typeId ?? _defaultDraftTypeId();
     final type = typeFor(typeIdValue);
@@ -698,6 +710,7 @@ class GraphController extends ChangeNotifier {
       start: start,
       end: end,
     );
+    _validateDraft();
     notifyListeners();
     return draft!;
   }
@@ -708,101 +721,85 @@ class GraphController extends ChangeNotifier {
     }
     draft = null;
     draftIssue = null;
-    pendingDraftOccurrence = null;
-    _draftMissingLocalTimeBlocked = false;
+    draftStartOccurrence = null;
+    draftEndOccurrence = null;
+    draftStartMissing = false;
+    draftEndMissing = false;
     notifyListeners();
   }
 
-  /// Applies an edited wall-clock reading to the draft start or end. Returns
-  /// false and records an issue for a nonexistent local time, or waits for an
-  /// explicit occurrence choice for a repeated local time.
-  bool applyDraftWall({
+  DateTime _draftWallOf(Instant instant) {
+    final local = instant.local;
+    return DateTime.utc(
+      local.year,
+      local.month,
+      local.day,
+      local.hour,
+      local.minute,
+    );
+  }
+
+  DraftOccurrenceState? _reconcileOccurrenceFor(
+    Instant instant, {
     required bool isEnd,
-    required DateTime wall,
-    int? occurrence,
   }) {
-    final current = draft;
-    if (current == null) {
-      return false;
-    }
+    final wall = _draftWallOf(instant);
     final resolution = resolveLocalWallClock(wall, _zone);
-    if (resolution.nonexistent) {
-      pendingDraftOccurrence = null;
-      _draftMissingLocalTimeBlocked = true;
-      draftIssue = CircalogStrings.missingLocalTime;
-      notifyListeners();
-      return false;
+    if (!resolution.ambiguous) {
+      return null;
     }
-    if (resolution.ambiguous && occurrence == null) {
-      pendingDraftOccurrence = PendingDraftOccurrence(
-        wallClock: wall,
-        isEnd: isEnd,
-        occurrences: resolution.occurrences,
-      );
-      _draftMissingLocalTimeBlocked = false;
-      draftIssue = CircalogStrings.chooseOccurrence;
-      notifyListeners();
-      return false;
+    final existing = isEnd ? draftEndOccurrence : draftStartOccurrence;
+    if (existing != null && existing.wallClock == wall) {
+      final chosen = existing.chosenIndex;
+      if (chosen == null) {
+        // Keep the same unresolved wall value until the person chooses.
+        return existing;
+      }
+      if (chosen >= 0 && chosen < resolution.occurrences.length) {
+        final occurrence = resolution.occurrences[chosen];
+        if (occurrence.utc == instant.utc &&
+            occurrence.offsetMinutes == instant.offsetMinutes) {
+          return existing;
+        }
+      }
     }
-    final resolved = resolution.resolve(occurrence: occurrence);
-    if (resolved == null) {
-      draftIssue = CircalogStrings.chooseOccurrence;
-      notifyListeners();
-      return false;
-    }
-    pendingDraftOccurrence = null;
-    _draftMissingLocalTimeBlocked = false;
-    if (isEnd) {
-      setDraftEnd(resolved);
-    } else {
-      setDraftStart(resolved);
-    }
-    return draftIssue == null;
-  }
-
-  void chooseDraftOccurrence(int index) {
-    final pending = pendingDraftOccurrence;
-    if (pending == null) {
-      return;
-    }
-    applyDraftWall(
-      isEnd: pending.isEnd,
-      wall: pending.wallClock,
-      occurrence: index,
+    return DraftOccurrenceState(
+      isEnd: isEnd,
+      wallClock: wall,
+      occurrences: resolution.occurrences,
     );
   }
 
-  void setDraftType(EventTypeId typeId) {
+  /// Re-derives both endpoint guards from the current local wall values, so an
+  /// edit to the other endpoint, the draft type or any unrelated action cannot
+  /// drop an unresolved occurrence choice or a nonexistent-time block.
+  void _reconcileDraftOccurrenceGuards() {
     final current = draft;
     if (current == null) {
+      draftStartOccurrence = null;
+      draftEndOccurrence = null;
+      draftStartMissing = false;
+      draftEndMissing = false;
       return;
     }
-    final type = typeFor(typeId);
-    if (type == null) {
-      return;
-    }
-    Instant? nextEnd;
-    if (type.isInterval) {
-      nextEnd =
-          current.end ??
-          Instant(
-            utc: current.start.utc.add(const Duration(hours: 1)),
-            offsetMinutes: current.start.offsetMinutes,
-            zoneName: current.start.zoneName,
-          );
-    }
-    draft = current.copyWith(
-      typeId: typeId,
-      end: nextEnd,
-      clearEnd: !type.isInterval,
+    final type = typeFor(current.typeId);
+    final isInterval = type?.isInterval ?? true;
+    draftStartOccurrence = _reconcileOccurrenceFor(
+      current.start,
+      isEnd: false,
     );
-    pendingDraftOccurrence = null;
-    _draftMissingLocalTimeBlocked = false;
-    _validateDraft();
-    notifyListeners();
+    if (isInterval && current.end != null) {
+      draftEndOccurrence = _reconcileOccurrenceFor(
+        current.end!,
+        isEnd: true,
+      );
+    } else {
+      draftEndOccurrence = null;
+      draftEndMissing = false;
+    }
   }
 
-  void setDraftStart(Instant next) {
+  void _setDraftStartInstant(Instant next) {
     final current = draft;
     if (current == null) {
       return;
@@ -821,9 +818,196 @@ class GraphController extends ChangeNotifier {
         zoneName: _zone.zoneName,
       );
     }
-    pendingDraftOccurrence = null;
-    _draftMissingLocalTimeBlocked = false;
-    draft = current.copyWith(start: next, end: nextEnd, clearEnd: !isInterval);
+    draft = current.copyWith(
+      start: next,
+      end: nextEnd,
+      clearEnd: !isInterval,
+    );
+  }
+
+  void _setDraftEndInstant(Instant? next) {
+    final current = draft;
+    if (current == null) {
+      return;
+    }
+    draft = current.copyWith(end: next, clearEnd: next == null);
+  }
+
+  /// Applies an edited wall-clock reading to the draft start or end. Returns
+  /// false and records an issue for a nonexistent local time, or waits for an
+  /// explicit occurrence choice for that endpoint's repeated local time. The
+  /// other endpoint's guard is never cleared by this edit.
+  bool applyDraftWall({
+    required bool isEnd,
+    required DateTime wall,
+    int? occurrence,
+  }) {
+    final current = draft;
+    if (current == null) {
+      return false;
+    }
+    final normalized = DateTime.utc(
+      wall.year,
+      wall.month,
+      wall.day,
+      wall.hour,
+      wall.minute,
+    );
+    final resolution = resolveLocalWallClock(normalized, _zone);
+    if (resolution.nonexistent) {
+      if (isEnd) {
+        draftEndOccurrence = null;
+        draftEndMissing = true;
+      } else {
+        draftStartOccurrence = null;
+        draftStartMissing = true;
+      }
+      _validateDraft();
+      notifyListeners();
+      return false;
+    }
+    if (resolution.ambiguous && occurrence == null) {
+      final existing = isEnd ? draftEndOccurrence : draftStartOccurrence;
+      if (existing != null && existing.wallClock == normalized) {
+        if (existing.unresolved) {
+          _validateDraft();
+          notifyListeners();
+          return false;
+        }
+        final chosen = existing.chosenIndex!;
+        final target = isEnd ? current.end : current.start;
+        if (chosen >= 0 &&
+            chosen < resolution.occurrences.length &&
+            target != null &&
+            target.utc == resolution.occurrences[chosen].utc &&
+            target.offsetMinutes == resolution.occurrences[chosen].offsetMinutes) {
+          // The wall value is unchanged and its explicit choice remains valid.
+          _validateDraft();
+          notifyListeners();
+          return draftIssue == null;
+        }
+      }
+      // A different ambiguous wall value requires a fresh choice for this
+      // endpoint only.
+      final placeholder = resolution.resolve(occurrence: 0)!;
+      final guard = DraftOccurrenceState(
+        isEnd: isEnd,
+        wallClock: normalized,
+        occurrences: resolution.occurrences,
+      );
+      if (isEnd) {
+        draftEndMissing = false;
+        draftEndOccurrence = guard;
+        _setDraftEndInstant(placeholder);
+      } else {
+        draftStartMissing = false;
+        draftStartOccurrence = guard;
+        _setDraftStartInstant(placeholder);
+      }
+      _validateDraft();
+      notifyListeners();
+      return false;
+    }
+    final resolved = resolution.resolve(occurrence: occurrence);
+    if (resolved == null) {
+      _validateDraft();
+      notifyListeners();
+      return false;
+    }
+    if (isEnd) {
+      draftEndMissing = false;
+      draftEndOccurrence = resolution.ambiguous
+          ? DraftOccurrenceState(
+              isEnd: true,
+              wallClock: normalized,
+              occurrences: resolution.occurrences,
+              chosenIndex: occurrence,
+            )
+          : null;
+      _setDraftEndInstant(resolved);
+    } else {
+      draftStartMissing = false;
+      draftStartOccurrence = resolution.ambiguous
+          ? DraftOccurrenceState(
+              isEnd: false,
+              wallClock: normalized,
+              occurrences: resolution.occurrences,
+              chosenIndex: occurrence,
+            )
+          : null;
+      _setDraftStartInstant(resolved);
+    }
+    _validateDraft();
+    notifyListeners();
+    return draftIssue == null;
+  }
+
+  bool chooseDraftStartOccurrence(int index) {
+    final pending = draftStartOccurrence;
+    if (pending == null) {
+      return false;
+    }
+    return applyDraftWall(
+      isEnd: false,
+      wall: pending.wallClock,
+      occurrence: index,
+    );
+  }
+
+  bool chooseDraftEndOccurrence(int index) {
+    final pending = draftEndOccurrence;
+    if (pending == null) {
+      return false;
+    }
+    return applyDraftWall(
+      isEnd: true,
+      wall: pending.wallClock,
+      occurrence: index,
+    );
+  }
+
+  void setDraftType(EventTypeId typeId) {
+    final current = draft;
+    if (current == null) {
+      return;
+    }
+    final type = typeFor(typeId);
+    if (type == null) {
+      return;
+    }
+    Instant? nextEnd;
+    if (type.isInterval) {
+      final endUtc = current.start.utc.add(const Duration(hours: 1));
+      nextEnd =
+          current.end ??
+          Instant(
+            utc: endUtc,
+            offsetMinutes: _zone.offsetAt(endUtc),
+            zoneName: _zone.zoneName,
+          );
+    } else {
+      draftEndOccurrence = null;
+      draftEndMissing = false;
+    }
+    draft = current.copyWith(
+      typeId: typeId,
+      end: nextEnd,
+      clearEnd: !type.isInterval,
+    );
+    // Start and retained end guards are re-derived and preserved by
+    // _validateDraft; changing type never silently chooses an occurrence.
+    _validateDraft();
+    notifyListeners();
+  }
+
+  void setDraftStart(Instant next) {
+    final current = draft;
+    if (current == null) {
+      return;
+    }
+    draftStartMissing = false;
+    draftStartOccurrence = null;
+    _setDraftStartInstant(next);
     _validateDraft();
     notifyListeners();
   }
@@ -833,19 +1017,15 @@ class GraphController extends ChangeNotifier {
     if (current == null) {
       return;
     }
-    pendingDraftOccurrence = null;
-    _draftMissingLocalTimeBlocked = false;
-    draft = current.copyWith(end: next, clearEnd: next == null);
+    draftEndMissing = false;
+    draftEndOccurrence = null;
+    _setDraftEndInstant(next);
     _validateDraft();
     notifyListeners();
   }
 
   void setDraftIssue(String? issue) {
     draftIssue = issue;
-    if (issue != CircalogStrings.chooseOccurrence) {
-      pendingDraftOccurrence = null;
-    }
-    _draftMissingLocalTimeBlocked = issue == CircalogStrings.missingLocalTime;
     notifyListeners();
   }
 
@@ -853,14 +1033,19 @@ class GraphController extends ChangeNotifier {
     final current = draft;
     if (current == null) {
       draftIssue = null;
+      draftStartOccurrence = null;
+      draftEndOccurrence = null;
+      draftStartMissing = false;
+      draftEndMissing = false;
       return;
     }
-    if (pendingDraftOccurrence != null) {
-      draftIssue = CircalogStrings.chooseOccurrence;
-      return;
-    }
-    if (_draftMissingLocalTimeBlocked) {
+    _reconcileDraftOccurrenceGuards();
+    if (draftStartMissing || draftEndMissing) {
       draftIssue = CircalogStrings.missingLocalTime;
+      return;
+    }
+    if (draftStartNeedsOccurrence || draftEndNeedsOccurrence) {
+      draftIssue = CircalogStrings.chooseOccurrence;
       return;
     }
     final type = typeFor(current.typeId);
@@ -875,28 +1060,28 @@ class GraphController extends ChangeNotifier {
   }
 
   Future<bool> saveDraft() async {
-    final current = draft;
-    if (current == null) {
+    if (draft == null) {
       return false;
     }
-    if (pendingDraftOccurrence != null) {
-      draftIssue = CircalogStrings.chooseOccurrence;
+    // Re-derive every endpoint guard from the current wall values immediately
+    // before saving so no UI edit sequence can commit an implicit occurrence.
+    _validateDraft();
+    if (draftStartMissing ||
+        draftEndMissing ||
+        draftStartNeedsOccurrence ||
+        draftEndNeedsOccurrence) {
+      _validateDraft();
       notifyListeners();
       return false;
     }
-    _validateDraft();
     if (draftIssue != null) {
       notifyListeners();
       return false;
     }
+    final current = draft!;
     final type = typeFor(current.typeId);
     if (type == null) {
       draftIssue = CircalogStrings.changeNotSaved;
-      notifyListeners();
-      return false;
-    }
-    if (pendingDraftOccurrence != null) {
-      draftIssue = CircalogStrings.chooseOccurrence;
       notifyListeners();
       return false;
     }
@@ -925,8 +1110,10 @@ class GraphController extends ChangeNotifier {
           : (result as AlreadyApplied).event;
       draft = null;
       draftIssue = null;
-      pendingDraftOccurrence = null;
-      _draftMissingLocalTimeBlocked = false;
+      draftStartOccurrence = null;
+      draftEndOccurrence = null;
+      draftStartMissing = false;
+      draftEndMissing = false;
       await refresh();
       _actions.add('draft-save:${event.id.value}');
       notifyListeners();

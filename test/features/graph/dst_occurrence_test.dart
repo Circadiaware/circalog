@@ -67,7 +67,7 @@ void main() {
     return (raw: raw, controller: controller, personId: person.id);
   }
 
-  test('repeated local time requires a choice and both occurrences save distinctly', () async {
+  test('both repeated endpoints require explicit choices and both occurrence pairs save distinctly', () async {
     final data = await draftController(autumnZone());
     final controller = data.controller;
     final firstDraft = controller.openDraft(
@@ -77,22 +77,31 @@ void main() {
       typeId: const EventTypeId('t-sleep'),
     );
     expect(controller.draftIssue, CircalogStrings.chooseOccurrence);
-    expect(controller.pendingDraftOccurrence, isNotNull);
-    expect(controller.pendingDraftOccurrence!.occurrences, hasLength(2));
+    expect(controller.draftStartNeedsOccurrence, isTrue);
+    expect(controller.draftEndNeedsOccurrence, isTrue);
+    expect(controller.draftStartOccurrence!.occurrences, hasLength(2));
+    expect(controller.draftEndOccurrence!.occurrences, hasLength(2));
     expect(await controller.saveDraft(), isFalse);
     expect(await data.raw.countEvents(data.personId), 0);
 
-    controller.chooseDraftOccurrence(0);
-    expect(controller.draftIssue, isNull);
-    expect(controller.pendingDraftOccurrence, isNull);
+    controller.chooseDraftStartOccurrence(0);
+    expect(controller.draftStartNeedsOccurrence, isFalse);
+    expect(controller.draftEndNeedsOccurrence, isTrue);
+    expect(controller.draftIssue, CircalogStrings.chooseOccurrence);
+    expect(await controller.saveDraft(), isFalse);
+    expect(await data.raw.countEvents(data.personId), 0);
     expect(firstDraft.operationId, controller.draft!.operationId);
     expect(controller.draft!.start.utc, DateTime.utc(2026, 10, 25, 0, 30));
     expect(controller.draft!.start.offsetMinutes, 120);
+    expect(controller.draft!.start.zoneName, 'Europe/Paris');
+
+    controller.chooseDraftEndOccurrence(1);
+    expect(controller.draftEndNeedsOccurrence, isFalse);
+    expect(controller.draftIssue, isNull);
     expect(controller.draft!.end!.utc, DateTime.utc(2026, 10, 25, 1, 30));
     expect(controller.draft!.end!.offsetMinutes, 60);
     expect(controller.draft!.end!.local.hour, 2);
     expect(controller.draft!.end!.local.minute, 30);
-    expect(controller.draft!.start.zoneName, 'Europe/Paris');
     expect(await controller.saveDraft(), isTrue);
 
     controller.openDraft(
@@ -101,8 +110,12 @@ void main() {
       minute: 30,
       typeId: const EventTypeId('t-sleep'),
     );
-    expect(controller.draftIssue, CircalogStrings.chooseOccurrence);
-    controller.chooseDraftOccurrence(1);
+    expect(controller.draftStartNeedsOccurrence, isTrue);
+    expect(controller.draftEndNeedsOccurrence, isTrue);
+    controller.chooseDraftStartOccurrence(1);
+    expect(controller.draftStartNeedsOccurrence, isFalse);
+    expect(controller.draftEndNeedsOccurrence, isFalse);
+    expect(controller.draftEndOccurrence, isNull);
     expect(controller.draftIssue, isNull);
     expect(controller.draft!.start.utc, DateTime.utc(2026, 10, 25, 1, 30));
     expect(controller.draft!.start.offsetMinutes, 60);
@@ -122,7 +135,151 @@ void main() {
     expect(events.every((event) => event.end != null), isTrue);
   });
 
-  test('nonexistent spring-forward local time is blocked and writes nothing', () async {
+  test('editing the other endpoint or Now while start is ambiguous preserves the start guard and blocks Save', () async {
+    final data = await draftController(autumnZone());
+    final controller = data.controller;
+    controller.openDraft(
+      date: DateTime.utc(2026, 10, 25),
+      hour: 2,
+      minute: 30,
+      typeId: const EventTypeId('t-sleep'),
+    );
+    controller.chooseDraftEndOccurrence(1);
+    expect(controller.draftStartNeedsOccurrence, isTrue);
+    expect(controller.draftIssue, CircalogStrings.chooseOccurrence);
+
+    controller.applyDraftWall(
+      isEnd: true,
+      wall: DateTime.utc(2026, 10, 25, 4, 0),
+    );
+    expect(controller.draftEndNeedsOccurrence, isFalse);
+    expect(controller.draftEndOccurrence, isNull);
+    expect(controller.draftStartNeedsOccurrence, isTrue);
+    expect(controller.draftIssue, CircalogStrings.chooseOccurrence);
+    expect(await controller.saveDraft(), isFalse);
+    expect(await data.raw.countEvents(data.personId), 0);
+
+    // "Now" on the end time field resolves its wall value similarly.
+    controller.applyDraftWall(
+      isEnd: true,
+      wall: DateTime.utc(2026, 10, 25, 10, 0),
+    );
+    expect(controller.draft!.end!.utc, DateTime.utc(2026, 10, 25, 9, 0));
+    expect(controller.draftStartNeedsOccurrence, isTrue);
+    expect(controller.draftIssue, CircalogStrings.chooseOccurrence);
+    expect(await controller.saveDraft(), isFalse);
+    expect(await data.raw.countEvents(data.personId), 0);
+
+    expect(controller.chooseDraftStartOccurrence(1), isTrue);
+    expect(controller.draftStartNeedsOccurrence, isFalse);
+    expect(controller.draft!.start.utc, DateTime.utc(2026, 10, 25, 1, 30));
+    expect(controller.draft!.start.offsetMinutes, 60);
+    expect(controller.draftIssue, isNull);
+    expect(await controller.saveDraft(), isTrue);
+    final stored = await data.raw.history(data.personId);
+    expect(stored, hasLength(1));
+    expect(stored.single.start.utc, DateTime.utc(2026, 10, 25, 1, 30));
+    expect(stored.single.start.offsetMinutes, 60);
+  });
+
+  test('changing draft type preserves ambiguous guards and ambiguous-to-ambiguous edits require fresh choices', () async {
+    final data = await draftController(autumnZone());
+    final controller = data.controller;
+    controller.openDraft(
+      date: DateTime.utc(2026, 10, 25),
+      hour: 2,
+      minute: 30,
+      typeId: const EventTypeId('t-sleep'),
+    );
+    controller.chooseDraftEndOccurrence(1);
+    expect(controller.draftStartNeedsOccurrence, isTrue);
+
+    controller.setDraftType(const EventTypeId('t-coffee'));
+    expect(controller.draft!.typeId, const EventTypeId('t-coffee'));
+    expect(controller.draft!.end, isNull);
+    expect(controller.draftEndNeedsOccurrence, isFalse);
+    expect(controller.draftStartNeedsOccurrence, isTrue);
+    expect(controller.draftIssue, CircalogStrings.chooseOccurrence);
+    expect(await controller.saveDraft(), isFalse);
+    expect(await data.raw.countEvents(data.personId), 0);
+
+    controller.setDraftType(const EventTypeId('t-sleep'));
+    expect(controller.draftStartNeedsOccurrence, isTrue);
+    expect(controller.draftEndNeedsOccurrence, isTrue);
+    expect(controller.draftIssue, CircalogStrings.chooseOccurrence);
+    expect(await controller.saveDraft(), isFalse);
+
+    controller.chooseDraftStartOccurrence(1);
+    expect(controller.draftStartNeedsOccurrence, isFalse);
+    expect(controller.draftEndNeedsOccurrence, isFalse);
+    expect(controller.draftEndOccurrence, isNull);
+    expect(controller.draftIssue, isNull);
+    expect(await controller.saveDraft(), isTrue);
+    final stored = (await data.raw.history(data.personId)).single;
+    expect(stored.start.utc, DateTime.utc(2026, 10, 25, 1, 30));
+    expect(stored.start.offsetMinutes, 60);
+    expect(stored.end!.utc, DateTime.utc(2026, 10, 25, 2, 30));
+
+    // A fresh draft resolves both endpoints, then changing start to another
+    // ambiguous wall value must require fresh choices.
+    controller.openDraft(
+      date: DateTime.utc(2026, 10, 25),
+      hour: 2,
+      minute: 30,
+      typeId: const EventTypeId('t-sleep'),
+    );
+    controller.chooseDraftStartOccurrence(0);
+    controller.chooseDraftEndOccurrence(1);
+    expect(controller.draftIssue, isNull);
+    expect(
+      controller.applyDraftWall(
+        isEnd: false,
+        wall: DateTime.utc(2026, 10, 25, 2, 45),
+      ),
+      isFalse,
+    );
+    expect(controller.draftStartNeedsOccurrence, isTrue);
+    expect(controller.draftStartOccurrence!.wallClock, DateTime.utc(2026, 10, 25, 2, 45));
+    expect(controller.draftStartOccurrence!.chosenIndex, isNull);
+    expect(controller.draftIssue, CircalogStrings.chooseOccurrence);
+    expect(await controller.saveDraft(), isFalse);
+
+    // Editing an ambiguous endpoint to a non-ambiguous value clears only its
+    // own guard and leaves the resolved choice valid.
+    controller.openDraft(
+      date: DateTime.utc(2026, 10, 25),
+      hour: 2,
+      minute: 30,
+      typeId: const EventTypeId('t-sleep'),
+    );
+    controller.chooseDraftStartOccurrence(0);
+    controller.chooseDraftEndOccurrence(1);
+    expect(controller.draftIssue, isNull);
+    expect(
+      controller.applyDraftWall(
+        isEnd: true,
+        wall: DateTime.utc(2026, 10, 25, 4, 0),
+      ),
+      isTrue,
+    );
+    expect(controller.draftEndNeedsOccurrence, isFalse);
+    expect(controller.draftEndOccurrence, isNull);
+    expect(controller.draftStartNeedsOccurrence, isFalse);
+    expect(controller.draftStartOccurrence!.chosenIndex, 0);
+    expect(
+      controller.applyDraftWall(
+        isEnd: false,
+        wall: DateTime.utc(2026, 10, 25, 3, 30),
+      ),
+      isTrue,
+    );
+    expect(controller.draftStartOccurrence, isNull);
+    expect(controller.draftStartNeedsOccurrence, isFalse);
+    expect(controller.draftIssue, isNull);
+    expect(await controller.saveDraft(), isTrue);
+  });
+
+  test('nonexistent spring-forward local time stays blocked while editing the other endpoint', () async {
     final data = await draftController(springZone());
     final controller = data.controller;
     controller.openDraft(
@@ -132,11 +289,27 @@ void main() {
       typeId: const EventTypeId('t-sleep'),
     );
     expect(controller.draftIssue, CircalogStrings.missingLocalTime);
-    expect(controller.pendingDraftOccurrence, isNull);
+    expect(controller.draftStartMissing, isTrue);
+    expect(controller.draftStartOccurrence, isNull);
     expect(await controller.saveDraft(), isFalse);
     expect(await data.raw.countEvents(data.personId), 0);
 
-    // Editing to a valid post-transition local time clears the issue.
+    // Editing end must not clear the start's nonexistent-time block.
+    controller.setDraftType(const EventTypeId('t-sleep'));
+    expect(controller.draftStartMissing, isTrue);
+    expect(controller.draftIssue, CircalogStrings.missingLocalTime);
+    expect(await controller.saveDraft(), isFalse);
+
+    controller.applyDraftWall(
+      isEnd: true,
+      wall: DateTime.utc(2026, 3, 29, 5, 0),
+    );
+    expect(controller.draftStartMissing, isTrue);
+    expect(controller.draftIssue, CircalogStrings.missingLocalTime);
+    expect(await controller.saveDraft(), isFalse);
+    expect(await data.raw.countEvents(data.personId), 0);
+
+    // Editing the start to a valid post-transition local time clears the block.
     expect(
       controller.applyDraftWall(
         isEnd: false,
@@ -144,6 +317,7 @@ void main() {
       ),
       isTrue,
     );
+    expect(controller.draftStartMissing, isFalse);
     expect(controller.draftIssue, isNull);
     expect(controller.draft!.start.utc, DateTime.utc(2026, 3, 29, 1, 30));
     expect(controller.draft!.start.offsetMinutes, 120);
@@ -151,11 +325,11 @@ void main() {
     expect(await data.raw.countEvents(data.personId), 1);
   });
 
-  testWidgets('draft UI offers first/second occurrence buttons and blocks Save until chosen', (
+  testWidgets('draft UI identifies each ambiguous endpoint and blocks Save until each choice is made', (
     tester,
   ) async {
     final data = await draftController(autumnZone());
-    await tester.binding.setSurfaceSize(const Size(1200, 800));
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final person = await data.raw.ensureDefaultPerson();
     await tester.pumpWidget(
@@ -182,16 +356,34 @@ void main() {
       typeId: const EventTypeId('t-sleep'),
     );
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('draft-occurrence-first')), findsOneWidget);
-    expect(find.byKey(const Key('draft-occurrence-second')), findsOneWidget);
-    expect(find.text(CircalogStrings.chooseOccurrence), findsWidgets);
+    expect(find.byKey(const Key('draft-start-occurrence-section')), findsOneWidget);
+    expect(find.byKey(const Key('draft-end-occurrence-section')), findsOneWidget);
+    expect(find.byKey(const Key('draft-start-occurrence-first')), findsOneWidget);
+    expect(find.byKey(const Key('draft-start-occurrence-second')), findsOneWidget);
+    expect(find.byKey(const Key('draft-end-occurrence-first')), findsOneWidget);
+    expect(find.byKey(const Key('draft-end-occurrence-second')), findsOneWidget);
+    expect(find.text(CircalogStrings.chooseOccurrence), findsOneWidget);
     expect(
       tester.widget<FilledButton>(find.byKey(const Key('draft-save'))).onPressed,
       isNull,
     );
-    await tester.tap(find.byKey(const Key('draft-occurrence-second')));
+    await tester.ensureVisible(
+      find.byKey(const Key('draft-end-occurrence-second')),
+    );
+    await tester.tap(find.byKey(const Key('draft-end-occurrence-second')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('draft-occurrence-second')), findsNothing);
+    expect(find.byKey(const Key('draft-end-occurrence-section')), findsNothing);
+    expect(find.byKey(const Key('draft-start-occurrence-section')), findsOneWidget);
+    expect(
+      tester.widget<FilledButton>(find.byKey(const Key('draft-save'))).onPressed,
+      isNull,
+    );
+    await tester.ensureVisible(
+      find.byKey(const Key('draft-start-occurrence-second')),
+    );
+    await tester.tap(find.byKey(const Key('draft-start-occurrence-second')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('draft-start-occurrence-section')), findsNothing);
     expect(controller.draftIssue, isNull);
     expect(controller.draft!.start.offsetMinutes, 60);
     expect(
@@ -202,6 +394,100 @@ void main() {
     await tester.pumpAndSettle();
     final events = await data.raw.history(person.id);
     expect(events, hasLength(1));
+    expect(events.single.start.utc, DateTime.utc(2026, 10, 25, 1, 30));
+    expect(events.single.start.offsetMinutes, 60);
+    expect(events.single.end!.utc, DateTime.utc(2026, 10, 25, 2, 30));
+    expect(events.single.end!.offsetMinutes, 60);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
+  testWidgets('ambiguous start stays guarded through end Now edits and draft type changes in UI', (
+    tester,
+  ) async {
+    final data = await draftController(autumnZone());
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final person = await data.raw.ensureDefaultPerson();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: circalogTheme(),
+        home: Scaffold(
+          body: GraphScreen(
+            store: data.raw,
+            person: person,
+            types: await data.raw.types(),
+            clock: fakeClockAt(atUtc(2026, 10, 25, 10, 0, 60, 'Europe/Paris')),
+            zone: autumnZone(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final state = tester.state<GraphScreenState>(find.byType(GraphScreen));
+    final controller = state.controller;
+    controller.openDraft(
+      date: DateTime.utc(2026, 10, 25),
+      hour: 2,
+      minute: 30,
+      typeId: const EventTypeId('t-sleep'),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.byKey(const Key('draft-end-occurrence-second')),
+    );
+    await tester.tap(find.byKey(const Key('draft-end-occurrence-second')));
+    await tester.pumpAndSettle();
+    expect(controller.draftStartNeedsOccurrence, isTrue);
+    expect(
+      tester.widget<FilledButton>(find.byKey(const Key('draft-save'))).onPressed,
+      isNull,
+    );
+
+    await tester.ensureVisible(find.byKey(const Key('draft-end-time-now')));
+    await tester.tap(find.byKey(const Key('draft-end-time-now')));
+    await tester.pumpAndSettle();
+    expect(controller.draftStartNeedsOccurrence, isTrue);
+    expect(find.byKey(const Key('draft-start-occurrence-section')), findsOneWidget);
+    expect(controller.draftIssue, CircalogStrings.chooseOccurrence);
+    expect(await controller.saveDraft(), isFalse);
+    expect(await data.raw.countEvents(person.id), 0);
+
+    await tester.ensureVisible(find.byKey(const Key('draft-type')));
+    await tester.tap(find.byKey(const Key('draft-type')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Coffee').last);
+    await tester.pumpAndSettle();
+    expect(controller.draft!.typeId, const EventTypeId('t-coffee'));
+    expect(controller.draftStartNeedsOccurrence, isTrue);
+    expect(find.byKey(const Key('draft-start-occurrence-section')), findsOneWidget);
+    expect(find.byKey(const Key('draft-end-occurrence-section')), findsNothing);
+    expect(controller.draftIssue, CircalogStrings.chooseOccurrence);
+    expect(
+      tester.widget<FilledButton>(find.byKey(const Key('draft-save'))).onPressed,
+      isNull,
+    );
+    expect(await controller.saveDraft(), isFalse);
+    expect(await data.raw.countEvents(person.id), 0);
+
+    await tester.ensureVisible(
+      find.byKey(const Key('draft-start-occurrence-second')),
+    );
+    await tester.tap(find.byKey(const Key('draft-start-occurrence-second')));
+    await tester.pumpAndSettle();
+    expect(controller.draftStartNeedsOccurrence, isFalse);
+    expect(controller.draftIssue, isNull);
+    expect(
+      tester.widget<FilledButton>(find.byKey(const Key('draft-save'))).onPressed,
+      isNotNull,
+    );
+    await tester.tap(find.byKey(const Key('draft-save')));
+    await tester.pumpAndSettle();
+    final events = await data.raw.history(person.id);
+    expect(events, hasLength(1));
+    expect(events.single.typeId, const EventTypeId('t-coffee'));
+    expect(events.single.end, isNull);
     expect(events.single.start.utc, DateTime.utc(2026, 10, 25, 1, 30));
     expect(events.single.start.offsetMinutes, 60);
 
