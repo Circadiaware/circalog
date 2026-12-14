@@ -1,6 +1,6 @@
 # Decision 0006: M4 accessibility, Night and responsive evidence
 
-**Status:** Windows and widget-level behaviour verified before the review recheck; the Windows integration journeys are currently blocked by a host-level semantics-handle assertion and flutter_windows.dll crash that also reproduces on the unchanged baseline. Android recheck passed on API 28 through the existing LDPlayer 9 guest; API 29+, true rotation and a screen-reader pass remain unrun; milestone merge pending independent review.
+**Status:** Android recheck passed on API 28 through the existing LDPlayer 9 guest; the Windows integration journeys remain blocked by the Flutter 3.50.3 semantics-teardown assertion, which the requested `semanticsEnabled: false` workaround did not clear. API 29+, true rotation and a screen-reader pass remain unrun; milestone merge pending independent review and a working Windows gate.
 
 ## Candidate and environment
 
@@ -26,7 +26,9 @@
 | `5ef5107` | fix(a11y): host the person menu on a bounded button; second review-recheck fix |
 | `3f09851` | chore(release): compute and record the M4 bounded-menu version; superseded build 9 |
 | `afb3cbe` | chore(release): record the M4 bounded-menu build 10; final merge candidate |
-| this docs commit | docs(decisions): record the M4 review-recheck fixes and final evidence |
+| `fe84194` | docs(decisions): record the M4 review-recheck fixes and final evidence |
+| `4863b10` | test(integration): disable tester semantics for Windows teardown; did not clear the host assertion |
+| this docs commit | docs(decisions): record the Windows teardown finding and the ineffective workaround |
 
 The three features from main `172a102` (version 0.14.2+6) compute 0.17.0. The release sequence is: `d80d631` **0.17.0+7** (three features), `61354d4` **0.17.1+8** (Night fix for additional active starts), `eea3103` **0.17.2+9** (first person-switcher semantics fix), and the final `afb3cbe` **0.17.3+10** (second person-switcher fix, computed from the actual last-release base `eea3103` because build 9 was already consumed). `3f09851` wrote 0.17.3+9 by mistakenly using base `61354d4`, which precedes the third release; it is superseded by 0.17.3+10 and remains in history without rewrite. The build number increments on every version commit and is never derived from SemVer. The eventual milestone merge message must list all four release commits, note the superseded +9, and name **0.17.3+10** as the merge candidate.
 
@@ -50,6 +52,8 @@ The three features from main `172a102` (version 0.14.2+6) compute 0.17.0. The re
 The M4 journey and the M1, M2 and M3 Windows journeys in the table were rerun on the follow-up fix `97bc8e4`; the results are those reruns. The release build was produced on the same fix candidate.
 
 **Windows recheck on 2026-12-14:** `flutter analyze` is clean, `flutter test` passes 120 tests and `flutter build windows --release` builds, but every Windows integration journey now aborts before completion with `A SemanticsHandle was active at the end of the test` followed by a `flutter_windows.dll` access violation (exception `0xc0000005` at offset `0x3d116`). The same abort reproduces after temporarily restoring the unchanged `6ffdcab` version of `lib/features/log/log_screen.dart`, so it is a host or engine state problem, not a regression from the person-switcher fix. The Windows journey rows above are the last successful runs on `97bc8e4`; they are not claimed for the final HEAD. Task 10.2 owns rerunning the full matrix on a clean host.
+
+**Windows teardown workaround attempt `4863b10`:** the verifier traced the failure to Flutter 3.50.3 Windows integration teardown, where platform semantics flips true after the tester-owned `SemanticsHandle` is disposed; `flutter drive` fails identically and a bare probe with `semanticsEnabled: false` passed with no transition. `semanticsEnabled: false` was therefore applied to all six integration `testWidgets` calls (M1 start and end, M2 twice, M3, M4). No integration test uses semantics finders or APIs; assertions, steps and product code are unchanged; widget tests still cover semantics. The result is negative for this app: all five journey commands still fail with the same `SemanticsHandle` assertion (M2's first test passes, its second and the other journeys fail), so the flag alone does not prevent the platform transition in a semantics-rich app. No broader workaround was applied; the verifier/lead decides the next step. The change is test-only and does not qualify for SemVer; the version remains 0.17.3+10.
 
 ## Journeys proved
 
@@ -125,4 +129,4 @@ The independent live Android dump of 0.17.1+8 showed `android.widget.Button [Me,
 
 ## Stop point
 
-This record stops at the branch `milestone/m4-accessibility`, version **0.17.3+10**, final merge candidate `afb3cbe`. No merge, push or tag was performed. The Android SDK licenses were accepted on 2026-12-14 with the user's explicit authorization; the Android build, install, launch, M4/M2/M3 journeys, portrait-sized viewport, text scale, real adb key events and the final person-switcher accessibility dump are recorded above. The two review-recheck fixes are committed without rewriting `61354d4` or `6ffdcab`. Windows integration journeys are blocked by the host-level semantics-handle assertion and flutter_windows.dll crash recorded above; Windows widget tests, analyze and the release build pass. The M1 two-process Android journey, true framework rotation, API 29+ behaviour, TalkBack and Windows Narrator remain unrun for the named reasons. Task 10.2 remains the full matrix owner. Independent review and the classic two-parent merge remain with the lead.
+This record stops at the branch `milestone/m4-accessibility`, version **0.17.3+10**, final merge candidate `afb3cbe`. No merge, push or tag was performed. The Android SDK licenses were accepted on 2026-12-14 with the user's explicit authorization; the Android build, install, launch, M4/M2/M3 journeys, portrait-sized viewport, text scale, real adb key events and the final person-switcher accessibility dump are recorded above. The two review-recheck fixes are committed without rewriting `61354d4` or `6ffdcab`. The Windows integration gate remains blocked by the Flutter 3.50.3 teardown assertion; the requested `semanticsEnabled: false` workaround was applied in `4863b10` but did not clear it, and no broader workaround was applied. Windows widget tests, analyze and the release build pass. The M1 two-process Android journey, true framework rotation, API 29+ behaviour, TalkBack and Windows Narrator remain unrun for the named reasons. Task 10.2 remains the full matrix owner. Independent review and the classic two-parent merge remain with the lead.
