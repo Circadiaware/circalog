@@ -889,6 +889,8 @@ class LogController extends ChangeNotifier {
     EventTypeId? typeId;
     EventId? eventId;
     switch (operation) {
+      case CreateEvent():
+        typeId = operation.typeId;
       case StartEvent():
         typeId = operation.typeId;
       case EndEvent():
@@ -962,6 +964,7 @@ class LogController extends ChangeNotifier {
 
   String _operationTime(DiaryOperation operation) {
     final instant = switch (operation) {
+      CreateEvent() => operation.start,
       StartEvent() => operation.start,
       EndEvent() => operation.end,
       CorrectStart() => operation.start,
