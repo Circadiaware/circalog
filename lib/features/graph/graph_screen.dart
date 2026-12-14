@@ -1436,7 +1436,7 @@ class _GraphEditorPaneState extends State<GraphEditorPane> {
                 child: EventEditor(
                   controller: editor,
                   onSave: controller.saveSelected,
-                  onSaved: widget.onChanged,
+                  onSaved: widget.onChanged ?? () {},
                   onCancelled: controller.cancelSelected,
                 ),
               ),

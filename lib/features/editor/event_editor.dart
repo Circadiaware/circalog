@@ -746,7 +746,9 @@ class _EventEditorState extends State<EventEditor> {
     if (saved && mounted) {
       if (widget.onSaved != null) {
         widget.onSaved!();
-      } else {
+      } else if (widget.onCancelled == null) {
+        // Route-based editors pop on save; the embedded Graphs editor stays
+        // mounted even when its host supplied no refresh callback.
         Navigator.of(context).pop(true);
       }
     }
