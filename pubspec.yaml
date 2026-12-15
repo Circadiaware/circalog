@@ -4,7 +4,7 @@ publish_to: 'none'
 
 # The part after "+" is a build number. tool/semver.dart increments it once per
 # version commit and never derives it from SemVer.
-version: 0.24.10+17
+version: 0.27.0+18
 environment:
   sdk: ^3.14.3
 
