@@ -141,13 +141,24 @@ final class ImportService {
           '$deleted deletion markers in this file. Newer deletions can hide entries.',
         );
       }
-      for (final row in source.select('''
-        SELECT prior.snapshot_json FROM definition_revisions marker
-        JOIN definition_revisions prior ON prior.revision_id=marker.parent_revision_id
-        WHERE marker.family='questions' AND marker.state='head'
-          AND marker.snapshot_json IS NULL AND prior.snapshot_json IS NOT NULL
-      ''')) {
-        final prompt = jsonDecode(row['snapshot_json'] as String)['prompt'];
+      // Keeping a deletion can leave another deletion as the first parent. Name the nearest recorded prompt on either branch, without using an unrelated historical label.
+      final questions = source.select(
+        "SELECT * FROM definition_revisions WHERE family='questions'",
+      );
+      final graph = revisionGraph(questions, (row) => row['definition_id']);
+      final snapshots = {
+        for (final row in questions) row['revision_id']: row['snapshot_json'],
+      };
+      for (final row in questions) {
+        if (row['state'] != 'head' || row['snapshot_json'] != null) continue;
+        final prior = graph
+            .ancestry(row['revision_id'] as String)
+            .map((id) => snapshots[id])
+            .whereType<String>()
+            .firstOrNull;
+        final prompt = prior == null
+            ? row['definition_id']
+            : jsonDecode(prior)['prompt'];
         warnings.add('Question deleted in this file: $prompt');
       }
       return StagedImport._(

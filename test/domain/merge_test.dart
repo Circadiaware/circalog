@@ -374,7 +374,12 @@ void main() {
         });
         final c = await diary();
         previewFile(c, file, first: true).importApply();
-        previewFile(b, file).importApply();
+        final returned = previewFile(b, file);
+        final deletions = returned.stage.warnings.where(
+          (line) => line.contains('Mood?'),
+        );
+        expect(deletions, retired ? hasLength(1) : isEmpty);
+        returned.importApply();
         for (final db in [a, b, c]) {
           expect(db.imports.conflicts, isEmpty);
           expect(await db.questions(), hasLength(retired ? 0 : 1));

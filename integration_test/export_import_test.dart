@@ -577,6 +577,39 @@ void main() {
         (await journey.log.store.answersFor(night.id)).single.value,
         'Rested away',
       );
+
+      // A file confirming the deletion must still name the question before the other diary archives its live answer.
+      await journey.launch(journey.source);
+      await journey.data();
+      await journey.press('differences');
+      await journey.tab('Shared question · Mood?');
+      await journey.press('approve-shared');
+      await journey.press('keep-local');
+      await journey.save('export-person', approveHistory: true);
+      await journey.launch(journey.target);
+      final receiving = journey.log.store as SqliteStore;
+      final recovery = receiving.imports.recovery!.bytes;
+      await journey.data();
+      await preview();
+      expect(find.text('Question deleted in this file: Mood?'), findsOneWidget);
+      await journey.press('cancel-review');
+      expect(receiving.imports.recovery!.bytes, recovery);
+      expect(
+        (await receiving.answersFor(night.id)).single.value,
+        'Rested away',
+      );
+      await preview();
+      await journey.press('confirm-import');
+      await journey.launch(journey.target);
+      final archived = journey.log.store as SqliteStore;
+      expect(await archived.questions(), isEmpty);
+      expect(archived.imports.conflicts, isEmpty);
+      personFile(archived).read((db) {
+        expect(
+          db.select('SELECT value FROM held_answers').single['value'],
+          'Rested away',
+        );
+      });
     }),
     semanticsEnabled: false,
   );
