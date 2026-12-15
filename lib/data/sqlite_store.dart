@@ -17,6 +17,7 @@ import '../domain/question.dart';
 import '../domain/stage.dart';
 import 'export_service.dart';
 import 'import_service.dart';
+import 'legacy_import.dart';
 import 'local_store.dart';
 import 'mapping.dart';
 import 'schema.dart';
@@ -31,6 +32,7 @@ final class SqliteStore implements LocalStore {
   final Database _database;
   ExportService get exports => ExportService(_database);
   ImportService get imports => ImportService(_database);
+  LegacyImport get legacy => LegacyImport(_database);
   final _observedEntries = StreamController<(PersonId, EventId)>.broadcast();
   static const _writerLimit = Duration(seconds: 5);
 
