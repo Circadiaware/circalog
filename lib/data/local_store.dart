@@ -47,6 +47,9 @@ abstract interface class LocalStore {
 
   Future<void> saveObservation(Observation observation);
 
+  /// Invalidates this entry's snapshot only after a new observation is durable. Subscribe before taking the initial snapshot.
+  Stream<void> observationChanges(PersonId personId, EventId eventId);
+
   Future<List<Observation>> observationsFor(PersonId personId, {EventId? eventId});
 
   Future<EventRecord?> eventById(EventId eventId);

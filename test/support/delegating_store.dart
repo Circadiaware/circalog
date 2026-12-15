@@ -25,6 +25,10 @@ class DelegatingLocalStore implements LocalStore {
       delegate.saveObservation(observation);
 
   @override
+  Stream<void> observationChanges(PersonId personId, EventId eventId) =>
+      delegate.observationChanges(personId, eventId);
+
+  @override
   Future<List<Observation>> observationsFor(PersonId personId, {EventId? eventId}) =>
       delegate.observationsFor(personId, eventId: eventId);
 

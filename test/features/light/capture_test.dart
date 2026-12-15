@@ -7,6 +7,7 @@ import 'package:circalog/domain/clock.dart';
 import 'package:circalog/domain/instant.dart';
 import 'package:circalog/domain/light.dart';
 import 'package:circalog/domain/operation.dart';
+import 'package:circalog/features/editor/editor_controller.dart';
 import 'package:circalog/features/graph/graph_controller.dart';
 import 'package:circalog/features/log/log_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -51,6 +52,11 @@ final class _Faults extends DelegatingLocalStore {
 }
 
 void main() {
+  testWidgets(
+    'immediate Coffee edit keeps its draft as the reading arrives',
+    checkImmediateLightEdit,
+  );
+
   testWidgets(
     'a corrected night retains both original observations through History',
     checkLightJourney,
@@ -152,6 +158,47 @@ void main() {
       await store.close();
     });
     Future<void> flush() => Future<void>.delayed(Duration.zero);
+
+    test('a live editor ignores other events, switched profiles and disposal', () async {
+      await log.onTapType(sleepType().id);
+      final sleep = (log.receipt as Saved).event;
+      EditorController openEditor() => EditorController(
+        store: store,
+        event: sleep,
+        type: sleepType(),
+        person: inezPerson(),
+        clock: clock,
+      );
+      final closed = openEditor();
+      await closed.loadDetails();
+      closed.dispose();
+      final editor = openEditor();
+      addTearDown(editor.dispose);
+      await editor.loadDetails();
+      var updates = 0;
+      editor.addListener(() => updates++);
+      await log.onTapType(coffeeType().id);
+      sensors.last.result.complete(measured(11));
+      await flush();
+      expect(updates, 0);
+      expect(editor.observations, isEmpty);
+      sensors.first.result.complete(measured(0.6));
+      await flush();
+      expect(updates, 1);
+      expect(editor.observations.single.eventId, sleep.id);
+      expect(closed.observations, isEmpty);
+      clock.instant = atUtc(2026, 12, 12, 7, 10, 60);
+      await log.endActive(sleep.id);
+      await log.switchPerson(leoPerson().id);
+      sensors.last.result.complete(measured(12, at: clock.instant));
+      await flush();
+      expect(
+        await store.observationsFor(inezPerson().id, eventId: sleep.id),
+        hasLength(2),
+      );
+      expect(editor.observations.single.reading.lux, 0.6);
+      expect(updates, 1);
+    });
 
     test(
       'a delayed event acknowledgement cannot replace another profile receipt',

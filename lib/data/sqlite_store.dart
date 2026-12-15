@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -26,6 +27,7 @@ final class SqliteStore implements LocalStore {
   SqliteStore._(this._database);
 
   final Database _database;
+  final _observedEntries = StreamController<(PersonId, EventId)>.broadcast();
   static const _writerLimit = Duration(seconds: 5);
 
   static void _restoreWriterLimit(Database database) {
@@ -61,7 +63,12 @@ final class SqliteStore implements LocalStore {
   @override
   Future<void> close() async {
     _database.close();
+    await _observedEntries.close();
   }
+
+  @override
+  Stream<void> observationChanges(PersonId personId, EventId eventId) =>
+      _observedEntries.stream.where((entry) => entry == (personId, eventId));
 
   @override
   Future<void> saveObservation(Observation observation) async {
@@ -84,6 +91,10 @@ final class SqliteStore implements LocalStore {
         sampled?.utc.toIso8601String(), sampled?.offsetMinutes, sampled?.zoneName,
         received.utc.toIso8601String(), received.offsetMinutes, received.zoneName,
       ]);
+      final eventId = observation.eventId;
+      if (eventId != null && _database.updatedRows == 1) {
+        _observedEntries.add((observation.personId, eventId));
+      }
     } finally {
       _restoreWriterLimit(_database);
     }

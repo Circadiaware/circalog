@@ -122,6 +122,12 @@ void main() {
   }, semanticsEnabled: false);
 
   testWidgets(
+    'immediate Coffee edit keeps its draft as the controlled reading arrives',
+    checkImmediateLightEdit,
+    semanticsEnabled: false,
+  );
+
+  testWidgets(
     'controlled fractional and zero readings survive correction and reopen',
     checkLightJourney,
     semanticsEnabled: false,
