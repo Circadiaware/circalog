@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:circalog/domain/event.dart';
 import 'package:circalog/domain/graph_model.dart';
 import 'package:circalog/domain/ids.dart';
+import 'package:circalog/domain/interruption.dart';
+import 'package:circalog/domain/sleep_report.dart';
 import 'package:circalog/domain/wake_series.dart';
 import 'package:circalog/features/analysis/wake_chart.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -227,6 +229,118 @@ void main() {
                 ((args[2] as double) - math.pi / 24).abs() < 1e-10,
           ),
       );
+    },
+  );
+
+  Future<TestRecordingCanvas> paintDial(
+    WidgetTester tester,
+    SleepClockChart chart,
+  ) async {
+    await render(tester, chart);
+    final dial = find.byKey(const Key('sleep-clock-paint'));
+    final canvas = TestRecordingCanvas();
+    tester
+        .widget<CustomPaint>(dial)
+        .painter!
+        .paint(canvas, tester.getSize(dial));
+    return canvas;
+  }
+
+  testWidgets(
+    'sleep separated by a rollback gap paints two distinct half-hour arcs',
+    (tester) async {
+      final event = night(
+        atUtc(2026, 12, 11, 2, 15, 120),
+        atUtc(2026, 12, 11, 2, 45, 60),
+      );
+      final report = SleepReport.from(
+        event,
+        interruptions: [
+          Interruption.fromSleepSpans(
+            eventId: event.id,
+            sleepEnd: atUtc(2026, 12, 11, 2, 45, 120),
+            sleepStart: atUtc(2026, 12, 11, 2, 15, 60),
+          ),
+        ],
+      );
+      final chart = SleepClockChart(
+        events: [event],
+        types: [sleepType()],
+        sleepReports: {event.id: report},
+        disputedIds: const {},
+        zone: dstZone(),
+      );
+      expect(report.asleep, const Duration(hours: 1));
+      final canvas = await paintDial(tester, chart);
+      final arcs = [
+        for (final call in canvas.invocations)
+          if (call.invocation.memberName == #drawArc)
+            call.invocation.positionalArguments,
+      ];
+      expect(arcs, hasLength(2));
+      for (final arc in arcs) {
+        expect(arc[1], closeTo(-5 * math.pi / 16, 1e-10));
+        expect(arc[2], closeTo(math.pi / 24, 1e-10));
+      }
+      final outer = (arcs.first[0] as Rect).width / 2;
+      final inner = (arcs.last[0] as Rect).width / 2;
+      expect(outer - inner, greaterThan((arcs.first[4] as Paint).strokeWidth));
+      expect(chart.spans.map((s) => s.repeated), [false, true]);
+    },
+  );
+
+  test(
+    'sleep starting on the second 02:00 moves back to the normal lane at 03:00',
+    () {
+      final event = night(
+        atUtc(2026, 12, 11, 2, 0, 60),
+        atUtc(2026, 12, 11, 3, 15, 60),
+      );
+      final spans = buildSleepClockSpans(
+        events: [event],
+        types: [sleepType()],
+        disputedIds: {},
+        zone: dstZone(),
+      );
+      expect(
+        spans.map((s) => (s.startMinutes, s.durationMinutes, s.repeated)),
+        [(120.0, 60.0, true), (180.0, 15.0, false)],
+      );
+      expect(spans.map((s) => s.wakeMinutes), [null, 195.0]);
+    },
+  );
+
+  testWidgets(
+    'a wake at the exact end of the repeated hour is on the normal lane',
+    (tester) async {
+      final event = night(dstEarlyWake().end!, atUtc(2026, 12, 11, 3, 0, 60));
+      final canvas = await paintDial(
+        tester,
+        SleepClockChart(
+          events: [event],
+          types: [sleepType()],
+          disputedIds: const {},
+          zone: dstZone(),
+        ),
+      );
+      final calls = canvas.invocations.map((c) => c.invocation);
+      final outer =
+          calls
+                  .firstWhere((c) => c.memberName == #drawArc)
+                  .positionalArguments
+                  .first
+              as Rect;
+      final marker =
+          calls
+                  .firstWhere(
+                    (c) =>
+                        c.memberName == #drawCircle &&
+                        c.positionalArguments[1] == 3,
+                  )
+                  .positionalArguments
+                  .first
+              as Offset;
+      expect((marker - outer.center).distance, closeTo(outer.width / 2, 1e-6));
     },
   );
 }

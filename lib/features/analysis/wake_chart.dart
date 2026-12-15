@@ -66,6 +66,7 @@ final class SleepClockSpan {
     required this.durationMinutes,
     this.repeated = false,
     this.wakeMinutes,
+    this.wakeRepeated = false,
   });
 
   final EventId eventId;
@@ -77,6 +78,7 @@ final class SleepClockSpan {
   final double durationMinutes;
   final bool repeated;
   final double? wakeMinutes;
+  final bool wakeRepeated;
 }
 
 List<SleepClockSpan> buildSleepClockSpans({
@@ -93,6 +95,26 @@ List<SleepClockSpan> buildSleepClockSpans({
   final spans = <SleepClockSpan>[];
   final transitions = zone.transitions.toList()
     ..sort((a, b) => a.utc.compareTo(b.utc));
+  // The second pass is a half-open UTC range belonging to the zone, even when the sleeper was awake at the transition. Its length is the actual offset decrease.
+  final boundaries = <DateTime>{};
+  final repeats = <SleepRange>[];
+  var offset = zone.offsetMinutes;
+  for (final change in transitions) {
+    final start = change.utc.toUtc();
+    boundaries.add(start);
+    final rollback = offset - change.offsetMinutesAfter;
+    if (rollback > 0) {
+      final end = start.add(Duration(minutes: rollback));
+      repeats.add((start: start, end: end));
+      boundaries.add(end);
+    }
+    offset = change.offsetMinutesAfter;
+  }
+  final cuts = boundaries.toList()..sort();
+  bool repeatedAt(DateTime utc) => repeats.any(
+    (range) => !utc.isBefore(range.start) && utc.isBefore(range.end),
+  );
+
   final ordered = events.toList()
     ..sort((a, b) {
       final byStart = a.start.utc.compareTo(b.start.utc);
@@ -113,13 +135,12 @@ List<SleepClockSpan> buildSleepClockSpans({
     for (final span in report.spans) {
       // UTC and dial minutes advance together only within a constant-offset segment. Restart at the new wall reading, leaving skipped hours blank and moving a repeated pass inward.
       var start = span.start;
-      var repeated = false;
       for (final end in [
-        for (final change in transitions)
-          if (change.utc.isAfter(span.start) && change.utc.isBefore(span.end))
-            change.utc,
+        for (final cut in cuts)
+          if (cut.isAfter(span.start) && cut.isBefore(span.end)) cut,
         span.end,
       ]) {
+        final atWake = end == report.wake?.utc;
         spans.add(
           SleepClockSpan(
             eventId: event.id,
@@ -127,13 +148,11 @@ List<SleepClockSpan> buildSleepClockSpans({
             durationMinutes:
                 end.difference(start).inMicroseconds /
                 Duration.microsecondsPerMinute,
-            repeated: repeated,
-            wakeMinutes: end == report.wake?.utc
-                ? _minuteOfDay(zone.localAt(end))
-                : null,
+            repeated: repeatedAt(start),
+            wakeMinutes: atWake ? _minuteOfDay(zone.localAt(end)) : null,
+            wakeRepeated: atWake && repeatedAt(end),
           ),
         );
-        repeated = zone.offsetAt(end) < zone.offsetAt(start);
         start = end;
       }
     }
@@ -380,9 +399,9 @@ class _SleepClockPainter extends CustomPainter {
       ..strokeWidth = 8
       ..strokeCap = StrokeCap.butt
       ..color = primary;
+    double lane(bool repeated) => radius * (repeated ? 0.70 : 0.82);
     for (final span in spans) {
-      final lane = radius * (span.repeated ? 0.70 : 0.82);
-      final rect = Rect.fromCircle(center: center, radius: lane);
+      final rect = Rect.fromCircle(center: center, radius: lane(span.repeated));
       final startAngle = (span.startMinutes / 1440 * 2 * math.pi) - math.pi / 2;
       final sweep =
           (span.durationMinutes.clamp(0.0, 1440.0) / 1440 * 2 * math.pi)
@@ -395,7 +414,9 @@ class _SleepClockPainter extends CustomPainter {
       if (wake == null) continue;
       final endAngle = wake / 1440 * 2 * math.pi - math.pi / 2;
       final endPoint =
-          center + Offset(math.cos(endAngle), math.sin(endAngle)) * lane;
+          center +
+          Offset(math.cos(endAngle), math.sin(endAngle)) *
+              lane(span.wakeRepeated);
       canvas.drawCircle(endPoint, 4, Paint()..color = surface);
       canvas.drawCircle(endPoint, 3, Paint()..color = primary);
     }
