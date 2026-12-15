@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:circalog/data/export_service.dart';
 import 'package:circalog/data/import_service.dart';
 import 'package:circalog/data/sqlite_store.dart';
+import 'package:circalog/domain/event_type.dart';
 import 'package:circalog/domain/ids.dart';
 import 'package:circalog/domain/operation.dart';
 import 'package:circalog/domain/person.dart';
@@ -298,6 +299,29 @@ void main() {
       dst.imports.conflicts.single.incoming,
       contains('Changed elsewhere'),
     );
+  });
+
+  test('an open interval cannot be silently imported as an instant under a conflicting local type', () async {
+    final src = await diary();
+    await startNight(src);
+    final dst = await diary();
+    final sleep = (await dst.types()).firstWhere(
+      (type) => type.id == sleepType().id,
+    );
+    await dst.updateEventType(sleep.copyWith(kind: EventTypeKind.instant));
+    final file = snapshot(src);
+    final review = dst.imports.stage(file.bytes);
+    expect(
+      () => review.importPreview(separate),
+      throwsA(isA<ReviewRequired>()),
+    );
+    expect(await dst.countPersons(), 0);
+    expect(dst.imports.recovery, isNull);
+    expect(
+      (await dst.types()).firstWhere((t) => t.id == sleep.id).isInterval,
+      isFalse,
+    );
+    expect(file.counts['events'], 1);
   });
 
   test('definition successor applied only when it does not change another diary; isolated version survives repeat', () async {

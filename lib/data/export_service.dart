@@ -26,6 +26,14 @@ const portableTables = [
 typedef DataRow = Map<String, Object?>;
 typedef DefinitionKey = (String, String);
 
+/// Stage names are free text too. Include them whenever a person approves sharing or retaining a template.
+String definitionLabel(DataRow row) {
+  final name = (row['name'] ?? row['prompt']) as String;
+  if (row['stage_labels'] == null) return name;
+  final labels = eventTypeFromRow(row).stageLabels;
+  return labels.isEmpty ? name : '$name: ${labels.join(' → ')}';
+}
+
 /// All table and column names come from the local schema, never an input file.
 void insertRow(Database db, String table, DataRow row) {
   db.execute(

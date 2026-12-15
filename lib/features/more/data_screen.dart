@@ -449,9 +449,11 @@ class _DataScreenState extends State<DataScreen> {
       for (final row in db.select(
         'SELECT state,snapshot_json FROM definition_revisions WHERE snapshot_json IS NOT NULL',
       )) {
-        final value = jsonDecode(row['snapshot_json'] as String) as Map;
+        if (!preview && _csv && row['state'] != 'head') continue;
+        final value =
+            jsonDecode(row['snapshot_json'] as String) as Map<String, Object?>;
         labels.add(
-          '${value['name'] ?? value['prompt']}${row['state'] == 'head' ? '' : ' (other version)'}',
+          '${definitionLabel(value)}${row['state'] == 'head' ? '' : ' (other version)'}',
         );
       }
       _definitions = labels.isEmpty ? 'No definitions' : labels.join(' · ');

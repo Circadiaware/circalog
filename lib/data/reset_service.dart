@@ -43,7 +43,7 @@ final class ResetService {
         for (final row in _db.select('SELECT * FROM $family')) {
           final key = (family, row['id'] as String);
           if (!protected.contains(key)) {
-            optional[key] = (row['name'] ?? row['prompt']) as String;
+            optional[key] = definitionLabel(row);
           }
         }
       }

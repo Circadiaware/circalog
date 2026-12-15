@@ -81,6 +81,37 @@ void main() {
   }
 
   testWidgets(
+    'review includes stage labels before sharing or reusing a template',
+    (tester) async {
+      final db = await SqliteStore.open(path);
+      await db.ensureDefaultTypes();
+      await startNight(db);
+      final sleep = (await db.types()).firstWhere(
+        (type) => type.id == sleepType().id,
+      );
+      await db.updateEventType(
+        sleep.copyWith(stageLabels: ['Earlier private stage']),
+      );
+      await db.updateEventType(
+        sleep.copyWith(stageLabels: ['Current private stage']),
+      );
+      await db.close();
+      await start(
+        tester,
+        ExchangeFiles(choose: (_) => null),
+        const Size(360, 720),
+      );
+      await tap(tester, 'export-person');
+      expect(find.textContaining('Earlier private stage'), findsOneWidget);
+      expect(find.textContaining('Current private stage'), findsOneWidget);
+      await tap(tester, 'cancel-review');
+      await tap(tester, 'reset-person');
+      expect(find.textContaining('Earlier private stage'), findsNothing);
+      expect(find.textContaining('Current private stage'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'phone: separate backup, cancel, named confirmation and full reset are reachable at large text',
     (tester) async {
       final db = await SqliteStore.open(path);

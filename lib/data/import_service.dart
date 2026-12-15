@@ -437,6 +437,19 @@ class _Merge {
   }
 
   void _events() {
+    // A type can already be in local history without being the current definition. Reusing the ID alone could turn an open interval into a completed instant.
+    for (final type in source.select(
+      'SELECT id,kind FROM event_types WHERE id IN (SELECT type_id FROM events)',
+    )) {
+      final local = db.select('SELECT kind FROM event_types WHERE id=?', [
+        type['id'],
+      ]).firstOrNull;
+      if (local?['kind'] != type['kind']) {
+        throw const ReviewRequired(
+          'An entry type is an interval in one diary and an instant in the other. Check the type settings or import into a separate installation.',
+        );
+      }
+    }
     final revisions = source.select('SELECT * FROM event_revisions');
     final parents = {
       for (final row in revisions)
