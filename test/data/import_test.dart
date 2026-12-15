@@ -7,11 +7,13 @@ import 'package:circalog/domain/event_type.dart';
 import 'package:circalog/domain/ids.dart';
 import 'package:circalog/domain/operation.dart';
 import 'package:circalog/domain/person.dart';
+import 'package:circalog/domain/wake_series.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../support/exchange_fixture.dart';
 import '../support/fixtures.dart';
 import '../support/temp_database.dart';
+import '../support/wake_fixtures.dart';
 
 void main() {
   final owner = inezPerson().id;
@@ -19,6 +21,124 @@ void main() {
   final same = {owner: owner};
   PortableSnapshot snapshot(SqliteStore store) =>
       store.exports.exportSnapshot(ExportScope.person, personId: owner);
+
+  test(
+    'independent links converge without dropping receipts or another sleep',
+    () async {
+      final first = await diary();
+      await first.createPerson(inezPerson());
+      final a = await closedSleep(first, owner, 'early');
+      final b = await closedSleep(first, owner, 'late', hour: 6);
+      final second = await diary();
+      second.imports
+          .stage(snapshot(first).bytes)
+          .importPreview(separate)
+          .importApply();
+      LinkSessions link(String id, int minute) => LinkSessions(
+        operationId: OperationId(id),
+        personId: owner,
+        requestedAt: b.end!.utc.add(Duration(minutes: minute)),
+        earlierId: a.id,
+        laterId: b.id,
+        expectedEarlierRevision: a.revisionId,
+        expectedLaterRevision: b.revisionId,
+      );
+      final one = link('link-one', 1), two = link('link-two', 5);
+      expect(await first.apply(one), isA<Committed>());
+      expect(await second.apply(two), isA<Committed>());
+      final firstId = (await first.sessionLinksFor(a.id)).single.id;
+      final secondId = (await second.sessionLinksFor(a.id)).single.id;
+      expect(firstId, isNot(secondId));
+      final unrelated = await closedSleep(first, owner, 'next-day', hour: 27);
+      final file = snapshot(first);
+      final preview = second.imports.stage(file.bytes).importPreview(same);
+      expect(preview.counts.newLinks, 0);
+      expect(preview.counts.newEvents, 1);
+      expect(preview.counts.newOperations, 2);
+      expect(preview.counts.conflicts, 0);
+      preview.importApply();
+      final back = first.imports
+          .stage(snapshot(second).bytes)
+          .importPreview(same);
+      expect(back.counts.newOperations, 1);
+      expect(back.counts.newLinks, 0);
+      back.importApply();
+      for (final (db, peer, id) in [
+        (first, second, firstId),
+        (second, first, secondId),
+      ]) {
+        final history = await db.history(owner);
+        expect(
+          history.map((e) => e.id),
+          unorderedEquals([a.id, b.id, unrelated.id]),
+        );
+        final links = await db.sessionLinksFor(a.id);
+        expect(links.single.id, id);
+        expect(await db.sessionLinksFor(unrelated.id), isEmpty);
+        final daily = dailySeries(
+          person: owner,
+          events: history,
+          links: links,
+          zone: wakeZone(),
+        );
+        final wake = daily.samples.first;
+        expect(wake.kind, WakeKind.linked);
+        expect(wake.wake, b.end);
+        expect(wake.linkedEventIds, [a.id, b.id]);
+        expect(wake.clear, isTrue);
+        final exported = snapshot(db);
+        exported.read((raw) {
+          final receipts = raw.select(
+            "SELECT * FROM operations WHERE kind='session-link'",
+          );
+          expect(receipts, hasLength(2));
+          for (final op in [one, two]) {
+            final row = receipts.singleWhere(
+              (r) => r['operation_id'] == op.operationId.value,
+            );
+            expect(row['event_id'], a.id.value);
+            expect(row['requested_at_utc'], op.requestedAt.toIso8601String());
+          }
+        });
+        for (final op in [one, two]) {
+          expect((await db.apply(op) as AlreadyApplied).event.id, a.id);
+        }
+        final replay = peer.imports.stage(exported.bytes).importPreview(same);
+        expect(replay.counts.hasChanges, isFalse);
+        replay.importApply();
+      }
+      expect(
+        second.imports.stage(file.bytes).importPreview(same).counts.hasChanges,
+        isFalse,
+      );
+      // Sharing just one endpoint is not identity.
+      expect(
+        await first.apply(
+          LinkSessions(
+            operationId: const OperationId('different-link'),
+            personId: owner,
+            requestedAt: unrelated.end!.utc,
+            earlierId: b.id,
+            laterId: unrelated.id,
+            expectedEarlierRevision: b.revisionId,
+            expectedLaterRevision: unrelated.revisionId,
+          ),
+        ),
+        isA<Committed>(),
+      );
+      final other = first.sessionLinksFor(unrelated.id);
+      final distinct = second.imports
+          .stage(snapshot(first).bytes)
+          .importPreview(same);
+      expect(distinct.counts.newLinks, 1);
+      distinct.importApply();
+      expect(
+        (await second.sessionLinksFor(unrelated.id)).single.id,
+        (await other).single.id,
+      );
+      expect(await second.sessionLinksFor(b.id), hasLength(2));
+    },
+  );
 
   test('explicit same-name separation, immutable review, recovery, then replay after reopening', () async {
     final source = await diary();

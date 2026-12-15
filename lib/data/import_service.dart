@@ -532,6 +532,14 @@ class _Merge {
         row[key],
       ]).firstOrNull;
       if (old == null) {
+        // Two devices can link the same sessions independently. Keep the existing link ID and timestamp, as for a local retry. Each operation has its own receipt on the earlier event. A reused ID must still match exactly below.
+        if (table == 'event_session_links' &&
+            db.select(
+              'SELECT 1 FROM event_session_links WHERE earlier_event_id=? AND later_event_id=?',
+              [row['earlier_event_id'], row['later_event_id']],
+            ).isNotEmpty) {
+          continue;
+        }
         insertRow(db, table, data);
         count++;
       } else {
