@@ -287,22 +287,24 @@ class _Merge {
       newVersions = 0,
       newOperations = 0,
       conflicts = 0;
-  final _remove = <DefinitionKey>[];
+  final _remove = <({String table, String id, String head, String? prior})>[];
 
   ImportCounts run() {
     _people();
     _definitions();
     _events();
-    for (final (table, id) in _remove) {
-      // Deleting a question must never cascade into another entry's answers.
-      if (table == 'questions') {
-        _compatible(
+    for (final deletion in _remove) {
+      final (:table, :id, :head, :prior) = deletion;
+      // Only after merging entries do we know whether the deletion would cascade into a surviving answer. Retain the tombstone as a competing version in that case.
+      if (table == 'questions' &&
           db.select(
             'SELECT 1 FROM question_answers WHERE question_id=? LIMIT 1',
             [id],
-          ).isEmpty,
-        );
+          ).isNotEmpty) {
+        _conflict(head);
+        continue;
       }
+      _advanceDefinition(head, prior);
       db.execute('DELETE FROM $table WHERE id=?', [id]);
     }
     newOperations = _independent('operations', 'operation_id');
@@ -406,34 +408,45 @@ class _Merge {
               !_descends(head, old['revision_id'] as String, parents) ||
               (table == 'event_types' && next?['kind'] != local?['kind']) ||
               (local == null && next != null))) {
-        db.execute(
-          "UPDATE definition_revisions SET state='conflict' WHERE revision_id=?",
-          [head],
-        );
-        conflicts++;
+        _conflict(head);
         continue;
       }
-      if (old == null) {
-        newDefinitions++;
-      } else {
-        updatedDefinitions++;
-        db.execute(
-          "UPDATE definition_revisions SET state='history' WHERE revision_id=?",
-          [old['revision_id']],
-        );
-      }
+      final prior = old?['revision_id'] as String?;
       if (next == null) {
-        _remove.add((table, id));
-      } else if (local == null) {
+        _remove.add((table: table, id: id, head: head, prior: prior));
+        continue;
+      }
+      _advanceDefinition(head, prior);
+      if (local == null) {
         insertRow(db, table, next);
       } else {
         _replace(db, table, next);
       }
+    }
+  }
+
+  void _advanceDefinition(String head, String? prior) {
+    if (prior == null) {
+      newDefinitions++;
+    } else {
+      updatedDefinitions++;
       db.execute(
-        "UPDATE definition_revisions SET state='head' WHERE revision_id=?",
-        [head],
+        "UPDATE definition_revisions SET state='history' WHERE revision_id=?",
+        [prior],
       );
     }
+    db.execute(
+      "UPDATE definition_revisions SET state='head' WHERE revision_id=?",
+      [head],
+    );
+  }
+
+  void _conflict(String revision) {
+    db.execute(
+      "UPDATE definition_revisions SET state='conflict' WHERE revision_id=? AND state='history'",
+      [revision],
+    );
+    conflicts += db.updatedRows;
   }
 
   void _events() {
@@ -511,7 +524,25 @@ class _Merge {
         [row['event_id'], revision, row['created_at_utc']],
       );
       newVersions++;
-      if (leaves.contains(revision) && !current.contains(revision)) conflicts++;
+      if (leaves.contains(revision) && !current.contains(revision)) {
+        conflicts++;
+        // In the reverse direction the local tombstone stays in use. The question can already be in history, but a newly arrived competing answer makes that version relevant for review again.
+        final details = row['details_json'] as String?;
+        if (details == null) continue;
+        for (final answer in jsonDecode(details)['question_answers'] as List) {
+          final questionId = answer['question_id'];
+          if (db.select('SELECT 1 FROM questions WHERE id=?', [
+            questionId,
+          ]).isNotEmpty) {
+            continue;
+          }
+          final question = source.select(
+            "SELECT revision_id FROM definition_revisions WHERE family='questions' AND definition_id=? AND state='head' AND snapshot_json IS NOT NULL",
+            [questionId],
+          ).firstOrNull;
+          if (question != null) _conflict(question['revision_id'] as String);
+        }
+      }
     }
     for (final table in entryDetails) {
       for (final row in source.select('SELECT * FROM $table')) {
@@ -552,6 +583,10 @@ class _Merge {
 
 List<Difference> _differences(Database db) {
   final result = <Difference>[];
+  final prompts = {
+    for (final row in db.select('SELECT id,prompt FROM questions'))
+      row['id']: row['prompt'],
+  };
   for (final row in db.select('''
     SELECT p.display_name,t.name, live.snapshot_json AS saved,live.details_json AS details,
       fork.snapshot_json AS incoming,fork.details_json AS other
@@ -562,7 +597,21 @@ List<Difference> _differences(Database db) {
   ''')) {
     String describe(String snapshot, String details) {
       final event = jsonDecode(row[snapshot] as String);
-      return '${event['deletedAtUtc'] == null ? 'Entry' : 'deleted'} · ${event['start']['utc']} · ${event['note'] ?? ''}\n${row[snapshot]}\n${row[details] ?? ''}';
+      final raw = row[details] as String?;
+      final answers = raw == null
+          ? null
+          : jsonDecode(raw)['question_answers'] as List;
+      final summary = answers == null
+          ? 'Earlier answer details unavailable'
+          : answers.isEmpty
+          ? 'No answers'
+          : answers
+                .map(
+                  (a) =>
+                      '${prompts[a['question_id']] ?? a['question_id']} → ${a['value']}',
+                )
+                .join('\n');
+      return '${event['deletedAtUtc'] == null ? 'Entry' : 'deleted'} · ${event['start']['utc']} · ${event['note'] ?? ''}\n$summary\n${row[snapshot]}\n${raw ?? ''}';
     }
 
     result.add((
@@ -577,8 +626,11 @@ List<Difference> _differences(Database db) {
       ON a.family=b.family AND a.definition_id=b.definition_id
     WHERE a.state='head' AND b.state='conflict'
   ''')) {
+    final question = row['saved'] ?? row['incoming'];
     result.add((
-      title: 'Shared definition · ${row['family']}',
+      title: row['family'] == 'questions' && question != null
+          ? 'Shared question · ${jsonDecode(question as String)['prompt']}'
+          : 'Shared definition · ${row['family']}',
       local: row['saved'] as String? ?? 'deleted',
       incoming: row['incoming'] as String? ?? 'deleted',
     ));

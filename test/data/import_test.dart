@@ -22,6 +22,161 @@ void main() {
   PortableSnapshot snapshot(SqliteStore store) =>
       store.exports.exportSnapshot(ExportScope.person, personId: owner);
 
+  test('question deletion and divergent answer stay reviewable on both installations', () async {
+    final deleting = await diary();
+    final initial = await richNight(deleting);
+    final base = snapshot(deleting);
+    final path = await tempDatabasePath();
+    addTearDown(() => removeDatabaseFiles(path));
+    final editing = await SqliteStore.open(path);
+    addTearDown(editing.close);
+    editing.imports.stage(base.bytes).importPreview(separate).importApply();
+    final edited = (await editing.apply(
+      AnswerQuestion(
+        operationId: const OperationId('reanswer'),
+        personId: owner,
+        requestedAt: morning.utc.add(const Duration(seconds: 1)),
+        eventId: initial.id,
+        questionId: mood.id,
+        value: 'Local answer',
+      ),
+    ) as Committed).event;
+    await deleting.deleteQuestion(mood.id);
+    final removed = (await deleting.history(owner)).single;
+    final extra = await closedSleep(deleting, owner, 'extra-sleep');
+    final file = snapshot(deleting);
+    final tombstone = file.read(
+      (raw) => raw
+          .select(
+            "SELECT revision_id FROM definition_revisions WHERE family='questions' AND snapshot_json IS NULL",
+          )
+          .single['revision_id'],
+    );
+    expect(
+      deleting.imports.stage(base.bytes).importPreview(same).counts.hasChanges,
+      isFalse,
+    );
+    final review = editing.imports.stage(file.bytes).importPreview(same);
+    expect(review.counts.newEvents, 1);
+    expect(review.counts.updatedEvents, 0);
+    expect(review.counts.updatedDefinitions, 0);
+    expect(review.counts.conflicts, 2);
+    expect(review.differences, hasLength(2));
+    final entry = review.differences.singleWhere(
+      (d) => d.title.contains('Inez'),
+    );
+    expect(
+      entry.local.split('\n').take(2).join(),
+      contains('Mood? → Local answer'),
+    );
+    expect(entry.incoming.split('\n').take(2).join(), contains('No answers'));
+    expect(entry.local, contains('Local answer'));
+    expect(entry.incoming, contains(removed.revisionId.value));
+    final question = review.differences.singleWhere(
+      (d) => d.incoming == 'deleted',
+    );
+    expect(question.title, contains('Mood?'));
+    expect(question.local, contains('Mood?'));
+    expect(editing.imports.conflicts, isEmpty);
+    review.importApply();
+    await editing.close();
+    final reopened = await diary(path: path);
+    expect(reopened.imports.conflicts, unorderedEquals(review.differences));
+    expect(
+      (await reopened.answersFor(initial.id)).single.value,
+      'Local answer',
+    );
+    expect(
+      (await reopened.history(owner)).map((e) => e.id),
+      unorderedEquals([extra.id, initial.id]),
+    );
+    final saved = reopened.imports.recovery!.bytes;
+    final replay = reopened.imports.stage(file.bytes).importPreview(same);
+    expect(replay.counts.hasChanges, isFalse);
+    replay.importApply();
+    expect(reopened.imports.recovery!.bytes, saved);
+    final back = deleting.imports
+        .stage(snapshot(reopened).bytes)
+        .importPreview(same);
+    expect(back.counts.conflicts, 2);
+    expect(
+      back.differences.any(
+        (d) => d.local == 'deleted' && d.incoming.contains('Mood?'),
+      ),
+      isTrue,
+    );
+    expect(
+      back.differences.any((d) => d.incoming.contains('Local answer')),
+      isTrue,
+    );
+    back.importApply();
+    expect(await deleting.questions(), isEmpty);
+    expect(await deleting.answersFor(initial.id), isEmpty);
+    for (final (db, peer) in [(reopened, deleting), (deleting, reopened)]) {
+      final forwarded = snapshot(db);
+      forwarded.read((raw) {
+        expect(
+          raw.select(
+            'SELECT * FROM definition_revisions WHERE revision_id=? AND snapshot_json IS NULL',
+            [tombstone],
+          ),
+          hasLength(1),
+        );
+        final versions = raw.select(
+          'SELECT * FROM event_revisions WHERE parent_revision_id=?',
+          [initial.revisionId.value],
+        );
+        expect(
+          versions.map((r) => r['revision_id']),
+          unorderedEquals([removed.revisionId.value, edited.revisionId.value]),
+        );
+        expect(
+          versions.singleWhere(
+            (r) => r['revision_id'] == edited.revisionId.value,
+          )['details_json'],
+          contains('Local answer'),
+        );
+      });
+      expect(
+        peer.imports
+            .stage(forwarded.bytes)
+            .importPreview(same)
+            .counts
+            .hasChanges,
+        isFalse,
+      );
+      final third = await diary();
+      third.imports
+          .stage(forwarded.bytes)
+          .importPreview(separate)
+          .importApply();
+      expect(third.imports.conflicts, unorderedEquals(db.imports.conflicts));
+    }
+  });
+
+  test('uncontested question deletion advances the entry and removes its old answer once', () async {
+    final source = await diary();
+    final night = await richNight(source);
+    final target = await diary();
+    target.imports
+        .stage(snapshot(source).bytes)
+        .importPreview(separate)
+        .importApply();
+    await source.deleteQuestion(mood.id);
+    final file = snapshot(source);
+    final plan = target.imports.stage(file.bytes).importPreview(same);
+    expect(plan.counts.updatedEvents, 1);
+    expect(plan.counts.updatedDefinitions, 1);
+    expect(plan.counts.conflicts, 0);
+    plan.importApply();
+    expect(await target.questions(), isEmpty);
+    expect(await target.answersFor(night.id), isEmpty);
+    expect(
+      target.imports.stage(file.bytes).importPreview(same).counts.hasChanges,
+      isFalse,
+    );
+  });
+
   test(
     'independent links converge without dropping receipts or another sleep',
     () async {
