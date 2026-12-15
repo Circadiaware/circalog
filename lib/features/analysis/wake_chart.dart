@@ -1161,12 +1161,11 @@ List<LightPoint> buildLightPoints({
   return points;
 }
 
-/// Light-session duration against start time. It uses recorded light-therapy
-/// sessions only and never invents an ambient light reading; the reading empty
-/// state stays explicit until measured observations exist.
+/// The axes describe manual sessions only. Check for measurements before asserting that none exist; an unavailable check must not hide the duration chart.
 class LightSessionsChart extends StatelessWidget {
   const LightSessionsChart({
     super.key,
+    this.hasReading,
     required this.events,
     required this.types,
     required this.disputedIds,
@@ -1174,6 +1173,7 @@ class LightSessionsChart extends StatelessWidget {
     this.onOpenEntry,
   });
 
+  final Future<bool>? hasReading;
   final List<EventRecord> events;
   final List<EventType> types;
   final Set<EventId> disputedIds;
@@ -1278,10 +1278,17 @@ class LightSessionsChart extends StatelessWidget {
           ),
         ],
         const SizedBox(height: 6),
-        Text(
-          CircalogStrings.lightReadingEmpty,
-          key: const Key('light-reading-empty'),
-          style: theme.textTheme.bodySmall,
+        FutureBuilder<bool>(
+          future: hasReading,
+          builder: (context, snapshot) {
+            final empty = snapshot.connectionState == ConnectionState.done &&
+                snapshot.data == false;
+            return Text(
+              empty ? CircalogStrings.lightReadingEmpty : CircalogStrings.lightReadingHint,
+              key: Key(empty ? 'light-reading-empty' : 'light-reading-hint'),
+              style: theme.textTheme.bodySmall,
+            );
+          },
         ),
       ],
     );

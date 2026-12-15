@@ -413,8 +413,9 @@ abstract final class CircalogStrings {
   static const String lightSessionsOpenExcluded =
       'Open light session excluded — no completed duration.';
   static const String lightReadingEmpty =
-      'No light readings recorded — showing session duration against start '
-      'time only.';
+      'No light readings recorded for these sessions at last load. This chart shows duration against start time only.';
+  static const String lightReadingHint =
+      'This chart shows duration against start time only. Open an entry to check its ambient light readings.';
 
   static String sleepClockSemantics(int count) =>
       'Sleep clock, $count completed ${count == 1 ? 'session' : 'sessions'}';

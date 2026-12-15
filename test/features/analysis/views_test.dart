@@ -7,6 +7,7 @@ import 'package:circalog/app/theme.dart';
 import 'package:circalog/data/sqlite_store.dart';
 import 'package:circalog/domain/event.dart';
 import 'package:circalog/domain/ids.dart';
+import 'package:circalog/domain/light.dart';
 import 'package:circalog/domain/operation.dart';
 import 'package:circalog/domain/wake_series.dart';
 import 'package:circalog/features/analysis/analysis_controller.dart';
@@ -364,6 +365,37 @@ void main() {
     );
     expect(find.textContaining('+240 min local'), findsOneWidget);
     expect(await eventSnapshot(seeded.store), storedBefore);
+  });
+
+  testWidgets('a measured zero belongs to the entry, not an empty reading state or the duration axis', (tester) async {
+    final seeded = await seedLightSessions();
+    final event = seeded.lightEvents.first;
+    await seeded.store.saveObservation(
+      Observation(
+        id: const ObservationId('morning-light'),
+        eventId: event.id,
+        personId: event.personId,
+        operationId: const OperationId('op-light-e-light-morning'),
+        reading: LightReading.measured(
+          source: 'phone sensor',
+          lux: 0,
+          sampled: event.start,
+          received: event.start,
+        ),
+      ),
+    );
+    await pumpScreen(tester, seeded.store);
+    await tester.tap(find.byKey(const Key('analysis-view-light-sessions')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('No light readings recorded'), findsNothing);
+    expect(find.text('Hours'), findsWidgets);
+    expect(find.textContaining('lx'), findsNothing);
+    final entry = find.byKey(Key('light-session-${event.id.value}'));
+    await tester.ensureVisible(entry);
+    await tester.pumpAndSettle();
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('0 lx · phone sensor'), findsOneWidget);
   });
 
   testWidgets('light sessions plot duration against start time and keep the reading state empty', (
