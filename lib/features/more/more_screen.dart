@@ -59,13 +59,14 @@ class _MoreScreenState extends State<MoreScreen> {
           title: const Text(CircalogStrings.questionsTitle),
           subtitle: const Text(CircalogStrings.questionsSubtitle),
           trailing: const Icon(Icons.chevron_right),
-          onTap: () {
-            Navigator.of(context).push(
+          onTap: () async {
+            await Navigator.of(context).push(
               MaterialPageRoute<void>(
                 builder: (context) =>
                     QuestionsScreen(store: controller.store),
               ),
             );
+            if (mounted) await controller.load();
           },
         ),
         const Divider(),

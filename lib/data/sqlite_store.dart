@@ -15,6 +15,7 @@ import '../domain/operation.dart';
 import '../domain/person.dart';
 import '../domain/question.dart';
 import '../domain/stage.dart';
+import 'export_service.dart';
 import 'local_store.dart';
 import 'mapping.dart';
 import 'schema.dart';
@@ -27,6 +28,7 @@ final class SqliteStore implements LocalStore {
   SqliteStore._(this._database);
 
   final Database _database;
+  ExportService get exports => ExportService(_database);
   final _observedEntries = StreamController<(PersonId, EventId)>.broadcast();
   static const _writerLimit = Duration(seconds: 5);
 
@@ -483,6 +485,7 @@ final class SqliteStore implements LocalStore {
           type.id.value,
         ],
       );
+      recordDefinition(_database, 'event_types', type.id.value);
       _database.execute('COMMIT');
       return type;
     } catch (_) {
@@ -650,6 +653,7 @@ final class SqliteStore implements LocalStore {
           _nowUtc().toIso8601String(),
         ],
       );
+      recordDefinition(_database, 'questions', question.id.value);
       _database.execute('COMMIT');
       return question;
     } catch (_) {
@@ -660,10 +664,22 @@ final class SqliteStore implements LocalStore {
 
   @override
   Future<void> deleteQuestion(QuestionId questionId) async {
-    _database.execute(
-      'DELETE FROM questions WHERE id = ?',
-      <Object?>[questionId.value],
-    );
+    _database.execute('BEGIN IMMEDIATE');
+    try {
+      final affected = _database.select(
+        'SELECT e.* FROM events e JOIN question_answers a ON a.event_id=e.id WHERE a.question_id=?',
+        [questionId.value],
+      );
+      _database.execute('DELETE FROM questions WHERE id = ?', [questionId.value]);
+      recordDefinition(_database, 'questions', questionId.value);
+      for (final row in affected) {
+        _reviseAnswers(eventFromRow(row), _nowUtc());
+      }
+      _database.execute('COMMIT');
+    } catch (_) {
+      _database.execute('ROLLBACK');
+      rethrow;
+    }
   }
 
   @override
@@ -1527,8 +1543,18 @@ final class SqliteStore implements LocalStore {
         ],
       );
     }
+    final updated = _reviseAnswers(event, operation.requestedAt);
     _insertOperation(operation, event.id, 'answer');
-    return Committed(event);
+    return Committed(updated);
+  }
+
+  EventRecord _reviseAnswers(EventRecord event, DateTime at) {
+    final updated = event.withChildChange(
+      modifiedAtUtc: at, revisionId: RevisionId(newId()), parentRevisionId: event.revisionId,
+    );
+    _updateEventColumns(updated, ['modified_at_utc', 'revision_id', 'parent_revision_id']);
+    _insertRevision(updated, 'answer');
+    return updated;
   }
 
   CommitResult _applyUndoEnd(UndoEnd operation) {
@@ -1821,6 +1847,7 @@ final class SqliteStore implements LocalStore {
         _nowUtc().toIso8601String(),
       ],
     );
+    recordDefinition(_database, 'event_types', type.id.value);
   }
 
   void _insertEvent(EventRecord event) {
@@ -1849,13 +1876,14 @@ final class SqliteStore implements LocalStore {
     _database.execute(
       'INSERT INTO event_revisions '
       '(revision_id, event_id, parent_revision_id, snapshot_json, '
-      'created_at_utc) VALUES (?, ?, ?, ?, ?)',
+      'created_at_utc, details_json) VALUES (?, ?, ?, ?, ?, ?)',
       <Object?>[
         event.revisionId.value,
         event.id.value,
         event.parentRevisionId?.value,
         jsonEncode(event.toJson()),
         event.modifiedAtUtc.toIso8601String(),
+        revisionDetails(_database, event.id.value),
       ],
     );
     _database.execute(
@@ -1922,6 +1950,7 @@ final class SqliteStore implements LocalStore {
         _nowUtc().toIso8601String(),
       ],
     );
+    recordDefinition(_database, 'tags', tag.id.value);
     return tag;
   }
 

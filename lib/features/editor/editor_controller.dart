@@ -587,9 +587,11 @@ class EditorController extends ChangeNotifier {
             value: value,
           ),
         );
-        if (result is! Committed && result is! AlreadyApplied) {
+        final updated = _committedEvent(result);
+        if (updated == null) {
           return _stopAfterFailure(result);
         }
+        currentEvent = updated;
       }
       updatedEvent = currentEvent;
       _initialStart = start;

@@ -661,6 +661,12 @@ class LogController extends ChangeNotifier {
       }
     }
     activeEvents = active;
+    // An answer advances the revision just like an edit. Both Edit on the receipt and End on the tile must use the committed version.
+    final saved = _receipt;
+    if (saved is Saved) {
+      final current = records.where((row) => row.id == saved.eventId).firstOrNull;
+      _receipt = current == null ? null : Saved(event: current, text: saved.text);
+    }
     recentEvents = records.take(5).toList(growable: false);
     lastClosed = closed ?? lastClosed;
     final interruptions = <EventId, List<Interruption>>{};
@@ -760,7 +766,9 @@ class LogController extends ChangeNotifier {
         ),
       );
     }
+    if (pendingPrompt != prompt) return;
     _promptQueue.removeAt(0);
+    await _refreshFromStore();
     _notify();
   }
 

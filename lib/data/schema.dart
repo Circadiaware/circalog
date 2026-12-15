@@ -1,10 +1,13 @@
+import 'dart:convert';
+
 import 'package:sqlite3/sqlite3.dart';
 
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
+import 'mapping.dart';
 
-/// Version 8 adds independent observations. A migration never measures or backfills an existing entry.
-const int currentSchemaVersion = 8;
+/// Version 9 records child data with a revision and gives shared definitions their own ancestry.
+const int currentSchemaVersion = 9;
 
 /// Seed definitions. Markers live in schema_meta so a one-time seed is never
 /// repeated and deleted or renamed definitions are not resurrected.
@@ -72,6 +75,9 @@ void migrateToLatest(Database database, {int? targetVersion}) {
           break;
         case 8:
           _migrateTo8(database);
+          break;
+        case 9:
+          _migrateTo9(database);
           break;
         default:
           throw StateError('No migration is defined to version $next.');
@@ -201,9 +207,7 @@ void _migrateTo2(Database database) {
       created_at_utc TEXT NOT NULL
     ) STRICT
   ''');
-  database.execute(
-    'CREATE INDEX event_stages_event ON event_stages(event_id)',
-  );
+  database.execute('CREATE INDEX event_stages_event ON event_stages(event_id)');
 }
 
 void _migrateTo3(Database database) {
@@ -379,4 +383,86 @@ void _migrateTo8(Database database) {
   );
 }
 
+const definitionTables = ['event_types', 'questions', 'tags'];
+const entryDetails = [
+  'event_stages',
+  'event_interruptions',
+  'event_links',
+  'event_tag_links',
+  'question_answers',
+];
 
+void _migrateTo9(Database db) {
+  db.execute('''
+    ALTER TABLE events ADD COLUMN additional_data TEXT NOT NULL DEFAULT '{}';
+    ALTER TABLE event_revisions ADD COLUMN details_json TEXT;
+    CREATE TABLE definition_revisions (
+      revision_id TEXT PRIMARY KEY,
+      family TEXT NOT NULL CHECK (family IN ('event_types','questions','tags')),
+      definition_id TEXT NOT NULL,
+      parent_revision_id TEXT,
+      snapshot_json TEXT,
+      state TEXT NOT NULL CHECK (state IN ('head','history','conflict'))
+    ) STRICT;
+    CREATE UNIQUE INDEX current_definition ON definition_revisions(family, definition_id) WHERE state = 'head';
+    CREATE INDEX definition_history ON definition_revisions(family, definition_id);
+    CREATE INDEX answers_by_question ON question_answers(question_id);
+  ''');
+  for (final table in definitionTables) {
+    for (final row in db.select('SELECT id FROM $table')) {
+      recordDefinition(db, table, row['id'] as String);
+    }
+  }
+  // Only the current child rows survived in earlier files. Never attribute those rows to an earlier revision.
+  for (final row in db.select('SELECT id, revision_id FROM events')) {
+    db.execute(
+      'UPDATE event_revisions SET details_json = ? WHERE revision_id = ? AND event_id = ?',
+      [revisionDetails(db, row['id'] as String), row['revision_id'], row['id']],
+    );
+  }
+}
+
+String revisionDetails(Database db, String id) => jsonEncode({
+  for (final table in entryDetails)
+    table: db.select(
+      'SELECT * FROM $table WHERE event_id = ? ORDER BY ${table == 'event_tag_links' ? 'tag_id' : 'id'}',
+      [id],
+    ).toList(),
+  'additional_data': db.select(
+    'SELECT additional_data FROM events WHERE id=?',
+    [id],
+  ).single['additional_data'],
+});
+
+/// Called in the same transaction as the definition change. A null snapshot is a deletion, not an instruction to forget its identity.
+void recordDefinition(Database db, String family, String id) {
+  if (!definitionTables.contains(family)) throw ArgumentError.value(family);
+  final row = db.select('SELECT * FROM $family WHERE id=?', [id]).firstOrNull;
+  final previous = db.select(
+    "SELECT * FROM definition_revisions WHERE family=? AND definition_id=? AND state='head'",
+    [family, id],
+  ).firstOrNull;
+  final payload = row == null ? null : jsonEncode(row);
+  if (previous?['snapshot_json'] == payload) return;
+  // The two immutable seed templates have a common origin on independent installations. Custom definitions never share an origin by name.
+  final seed =
+      previous == null &&
+      family == 'event_types' &&
+      row != null &&
+      defaultEventTypes.any(
+        (type) =>
+            jsonEncode(type.toJson()) ==
+            jsonEncode(eventTypeFromRow(row).toJson()),
+      );
+  db.execute(
+    "UPDATE definition_revisions SET state='history' WHERE revision_id=?",
+    [previous?['revision_id']],
+  );
+  db.execute("INSERT INTO definition_revisions VALUES (?,?,?,?,?,'head')", [
+    seed ? 'seed-v1:$id' : newId(),
+    family,
+    id,
+    previous?['revision_id'],
+    payload,
+  ]);
+}

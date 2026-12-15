@@ -54,6 +54,14 @@ void main() {
     expect(controller.pendingPrompt, isNull);
     expect(await store.incompleteEventIds(person.id), isEmpty);
     expect((await store.answersFor(saved.id)).single.value, 'Inez');
+    final answered = (await store.eventById(saved.id))!;
+    expect(answered.parentRevisionId, saved.revisionId);
+    expect((controller.receipt as Saved).event.revisionId, answered.revisionId);
+
+    await controller.onTapType(sleepType().id);
+    await controller.submitPrompt({question.id: 'Alone'});
+    final active = controller.activeEventFor(sleepType().id)!;
+    expect(active.revisionId, (await store.eventById(active.id))!.revisionId);
   });
 
   test('a next-start question names and attaches to the previous entry', () async {
