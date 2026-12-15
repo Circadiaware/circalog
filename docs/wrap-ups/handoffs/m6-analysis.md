@@ -1,8 +1,10 @@
 # M6 — Wake views and analysis
 
-**Verdict, 2026-12-15:** corrective candidate `b9411f0b3f3741aeb113790972424c814f39d486` (0.24.7+16) is ready for independent re-review on `milestone/m6-analysis`. The lead owns the review and integration decision. This handoff records branch evidence only. Keep the superseded evidence history local.
+**Verdict, 2026-12-15:** candidate `f9d9dd8164e1704384d330eea446e7e53a8369b8` (0.24.10+17) on `milestone/m6-analysis` is ready for independent re-review. It supersedes `28401fe`, which failed three additional cases after the first six corrections. The lead owns review and integration. Keep the superseded evidence history local.
 
-The [journey and failure matrix, version record and verification limits](../../decisions/0008-m6-evidence.md) cover the six review areas. The [approved M6 plan](../../superpowers/plans/2026-12-13-circalog.md#m6-wake-views-and-analysis) and [core values](../../../CORE_VALUES.md) define the scope. The key check is Log → Graphs → filter → Analysis → compare wakes → edit a contributing start → return and reopen. Both native runners showed the corrected duration, preserved the end and retained the other sleep. The populated phone test verifies direct access with doubled text.
+The [journey and failure matrix, version record and verification limits](../../decisions/0008-m6-evidence.md) cover all nine review areas. The [approved M6 plan](../../superpowers/plans/2026-12-13-circalog.md#m6-wake-views-and-analysis) and [core values](../../../CORE_VALUES.md) define the scope. The key check is Log → Graphs → filter → Analysis → compare wakes → edit a contributing start → return and reopen. Both native runners showed the corrected duration, preserved the end and retained the other sleep. The populated phone test verifies direct access with doubled text.
+
+Eight new tests first failed, then passed with the fixes. A corrected start no longer changes which record supplied the final wake. A filter may remove a contribution, but cannot settle a linked night with a hidden conflict or open branch. Separate sleep spans at the same local time on either side of a rollback occupy distinct rings. The final suite passed 213 tests and three native M6 cases per target.
 
 ## Confirmed defects
 
@@ -12,6 +14,6 @@ The [journey and failure matrix, version record and verification limits](../../d
 
 ## Open unknowns
 
-- **Required for integration:** independent review of the corrected candidate is pending with the lead. Compare real rendered geometry, the populated phone path and stored data against the matrix. Do not reuse the original review’s failing-state assertions as acceptance criteria.
+- **Required for integration:** independent review of this successor is pending with the lead. Recheck the contributing wake and endpoints after reopening, the visible and hidden branches under tag and date filters, and the painted radii, sweeps and wake marker at the rollback boundary. Use the expected outcomes in the matrix; the previous failure logs establish only the earlier behavior.
 - **Deferred native checks:** see [project TODO](../../../TODO.md#m6-native-verification). The integration binding cannot establish OS-level accessibility, real rotation or the experience on other native targets. Revisit with a short populated entry and correction run per available target before making those claims.
 - Ambient measurements and resolving conflicting revisions remain separate M7 and M9 work. The current views distinguish an absent light reading from zero and exclude disputed records from settled statistics.
