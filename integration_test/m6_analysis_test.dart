@@ -17,6 +17,7 @@ import 'package:circalog/features/analysis/analysis_screen.dart';
 import 'package:circalog/features/editor/event_editor.dart';
 
 import '../test/support/fixtures.dart';
+import '../test/support/phone_analysis.dart';
 import '../test/support/wake_fixtures.dart';
 import 'support.dart';
 
@@ -57,6 +58,12 @@ void main() {
   // integration binding out of platform accessibility. Widget tests still cover
   // semantics; real Windows Narrator/UIA enablement is not exercised here.
   binding.platformDispatcher.semanticsEnabledTestValue = false;
+
+  testWidgets(
+    'populated phone Graphs at 2x: filter, inspect wakes, correct start and reopen',
+    checkPhoneAnalysis,
+    semanticsEnabled: false,
+  );
 
   testWidgets('named wake views, units, exclusions and switch work through the Analysis screen', (
     tester,
@@ -353,8 +360,8 @@ void main() {
     await tester.tap(find.text('Graphs').first);
     await pumpUntilFound(tester, find.byKey(const Key('graph-paint')));
     final analysisButton = find.byKey(const Key('graph-analysis'));
-    await tester.ensureVisible(analysisButton);
     await tester.pumpAndSettle();
+    expect(analysisButton.hitTestable(), findsOneWidget);
     await tester.tap(analysisButton);
     await pumpUntilFound(tester, find.byType(AnalysisScreen));
     await _pumpUntilCondition(

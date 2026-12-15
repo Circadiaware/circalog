@@ -11,10 +11,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../support/fixtures.dart';
+import '../../support/phone_analysis.dart';
 import '../../support/temp_database.dart';
 import '../../support/wake_fixtures.dart';
 
 void main() {
+  testWidgets(
+    'phone entry and correction survive a diary reopen',
+    checkPhoneAnalysis,
+  );
   late SqliteStore store;
   Instant at(int day, int hour) =>
       atUtc(2026, 12, day, hour, 0, 60, 'Europe/Paris');
