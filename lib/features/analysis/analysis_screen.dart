@@ -207,6 +207,7 @@ class AnalysisScreenState extends State<AnalysisScreen> {
       case AnalysisView.sleepClock:
         return SleepClockChart(
           events: controller.filteredEvents,
+          sleepReports: controller.sleepReports,
           types: controller.types,
           disputedIds: controller.disputedIds,
           zone: controller.zone,
@@ -249,6 +250,7 @@ class AnalysisScreenState extends State<AnalysisScreen> {
       case AnalysisView.durationTrend:
         return DurationTrendChart(
           events: controller.filteredEvents,
+          sleepReports: controller.sleepReports,
           types: controller.types,
           disputedIds: controller.disputedIds,
           zone: controller.zone,
@@ -468,27 +470,35 @@ class _StatsPanel extends StatelessWidget {
       return deltaText;
     }
     final type = controller.typeFor(event.typeId);
-    final end = event.end;
-    final when = end == null
-        ? '${dateLabel(event.start)} ${clockLabel(event.start)}'
-        : '${dateLabel(end)} ${clockLabel(end)}';
-    return '${type?.name ?? CircalogStrings.entry} $when · $deltaText';
+    final end = controller.sleepReports[event.id]?.wake ?? event.end!;
+    final when =
+        '${shortDateAt(controller.zone, end.utc)} ${clockTextAt(controller.zone, end.utc)}';
+    return '${type?.name ?? CircalogStrings.entry} $when · Local clock: $deltaText';
   }
+}
 
-  String contributionLabel(StatsContribution contribution) {
-    final event = controller.eventFor(contribution.eventId);
-    if (event == null) {
-      return contribution.eventId.value;
-    }
-    final type = controller.typeFor(event.typeId);
-    final when = '${dateLabel(event.start)} ${clockLabel(event.start)}';
-    final duration = contribution.duration;
-    if (duration != null) {
-      return '${type?.name ?? CircalogStrings.entry} $when · '
-          '${durationLabel(duration)}';
-    }
-    return '${type?.name ?? CircalogStrings.entry} $when';
-  }
+String _contributionLabel(
+  AnalysisController controller,
+  StatsContribution contribution,
+) {
+  final event = controller.eventFor(contribution.eventId)!;
+  final type = controller.typeFor(event.typeId);
+  final zone = controller.zone;
+  final report = controller.sleepReports[event.id];
+  final duration = contribution.duration;
+  return [
+    '${type?.name ?? CircalogStrings.entry} ${shortDateAt(zone, event.start.utc)} ${clockTextAt(zone, event.start.utc)}',
+    if (report != null) ...[
+      if (duration == null)
+        'Asleep unknown · omitted from duration totals'
+      else
+        'Asleep ${analysisDuration(duration)}',
+      if (report.inBed != null) 'In bed ${analysisDuration(report.inBed!)}',
+      if (report.unplaced > Duration.zero)
+        CircalogStrings.uncertainGapLabel(report.unplaced.inMinutes),
+    ] else if (duration != null)
+      analysisDuration(duration),
+  ].join(' · ');
 }
 
 class _UnitLabel extends StatelessWidget {
@@ -574,7 +584,7 @@ class _TypeStatsCard extends StatelessWidget {
                           unawaited(onOpenEntry(event));
                         }
                       },
-                      child: Text(_labelFor(contribution)),
+                      child: Text(_contributionLabel(controller, contribution)),
                     ),
                 ],
               ),
@@ -583,19 +593,6 @@ class _TypeStatsCard extends StatelessWidget {
         ),
       ),
     );
-  }
-
-  String _labelFor(StatsContribution contribution) {
-    final event = controller.eventFor(contribution.eventId);
-    if (event == null) {
-      return contribution.eventId.value;
-    }
-    final when = '${dateLabel(event.start)} ${clockLabel(event.start)}';
-    final duration = contribution.duration;
-    if (duration != null) {
-      return '${type.name} $when · ${durationLabel(duration)}';
-    }
-    return '${type.name} $when';
   }
 }
 
@@ -657,7 +654,7 @@ class _TagStatsCard extends StatelessWidget {
                           unawaited(onOpenEntry(event));
                         }
                       },
-                      child: Text(_labelFor(contribution)),
+                      child: Text(_contributionLabel(controller, contribution)),
                     ),
                 ],
               ),
@@ -666,21 +663,6 @@ class _TagStatsCard extends StatelessWidget {
         ),
       ),
     );
-  }
-
-  String _labelFor(StatsContribution contribution) {
-    final event = controller.eventFor(contribution.eventId);
-    if (event == null) {
-      return contribution.eventId.value;
-    }
-    final type = controller.typeFor(event.typeId);
-    final when = '${dateLabel(event.start)} ${clockLabel(event.start)}';
-    final duration = contribution.duration;
-    if (duration != null) {
-      return '${type?.name ?? CircalogStrings.entry} $when · '
-          '${durationLabel(duration)}';
-    }
-    return '${type?.name ?? CircalogStrings.entry} $when';
   }
 }
 

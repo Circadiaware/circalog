@@ -8,6 +8,7 @@ import '../../domain/event.dart';
 import '../../domain/event_type.dart';
 import '../../domain/graph_model.dart';
 import '../../domain/ids.dart';
+import '../../domain/sleep_report.dart';
 import '../../domain/wake_series.dart';
 
 /// Formats the local clock reading at [utc] in the graph zone as HH:MM.
@@ -41,6 +42,12 @@ String _weekdayShort(DateTime day) {
 
 String _two(int value) => value.toString().padLeft(2, '0');
 
+double _minuteOfDay(DateTime local) =>
+    local
+        .difference(DateTime.utc(local.year, local.month, local.day))
+        .inMicroseconds /
+    Duration.microsecondsPerMinute;
+
 String _hoursTick(double value) =>
     '${CircalogStrings.formatHours(value).replaceAll(' h', '')} h';
 
@@ -57,6 +64,8 @@ final class SleepClockSpan {
     required this.eventId,
     required this.startMinutes,
     required this.durationMinutes,
+    this.repeated = false,
+    this.wakeMinutes,
   });
 
   final EventId eventId;
@@ -66,10 +75,13 @@ final class SleepClockSpan {
 
   /// UTC elapsed duration of the closed sleep session.
   final double durationMinutes;
+  final bool repeated;
+  final double? wakeMinutes;
 }
 
 List<SleepClockSpan> buildSleepClockSpans({
   required List<EventRecord> events,
+  Map<EventId, SleepReport> sleepReports = const {},
   required List<EventType> types,
   required Set<EventId> disputedIds,
   required GraphZone zone,
@@ -79,6 +91,8 @@ List<SleepClockSpan> buildSleepClockSpans({
     for (final type in types) type.id: type,
   };
   final spans = <SleepClockSpan>[];
+  final transitions = zone.transitions.toList()
+    ..sort((a, b) => a.utc.compareTo(b.utc));
   final ordered = events.toList()
     ..sort((a, b) {
       final byStart = a.start.utc.compareTo(b.start.utc);
@@ -95,17 +109,34 @@ List<SleepClockSpan> buildSleepClockSpans({
         event.end == null) {
       continue;
     }
-    final localStart = zone.localAt(event.start.utc);
-    final startMinutes = (localStart.hour * 60 + localStart.minute).toDouble();
-    final duration = event.end!.utc.difference(event.start.utc);
-    spans.add(
-      SleepClockSpan(
-        eventId: event.id,
-        startMinutes: startMinutes,
-        durationMinutes:
-            duration.inMicroseconds / Duration.microsecondsPerMinute,
-      ),
-    );
+    final report = sleepReports[event.id] ?? SleepReport.from(event);
+    for (final span in report.spans) {
+      // UTC and dial minutes advance together only within a constant-offset segment. Restart at the new wall reading, leaving skipped hours blank and moving a repeated pass inward.
+      var start = span.start;
+      var repeated = false;
+      for (final end in [
+        for (final change in transitions)
+          if (change.utc.isAfter(span.start) && change.utc.isBefore(span.end))
+            change.utc,
+        span.end,
+      ]) {
+        spans.add(
+          SleepClockSpan(
+            eventId: event.id,
+            startMinutes: _minuteOfDay(zone.localAt(start)),
+            durationMinutes:
+                end.difference(start).inMicroseconds /
+                Duration.microsecondsPerMinute,
+            repeated: repeated,
+            wakeMinutes: end == report.wake?.utc
+                ? _minuteOfDay(zone.localAt(end))
+                : null,
+          ),
+        );
+        repeated = zone.offsetAt(end) < zone.offsetAt(start);
+        start = end;
+      }
+    }
   }
   return spans;
 }
@@ -119,6 +150,7 @@ class SleepClockChart extends StatelessWidget {
     required this.types,
     required this.disputedIds,
     required this.zone,
+    this.sleepReports = const {},
     this.sleepTypeId = const EventTypeId('t-sleep'),
     this.onOpenEntry,
   });
@@ -127,16 +159,49 @@ class SleepClockChart extends StatelessWidget {
   final List<EventType> types;
   final Set<EventId> disputedIds;
   final GraphZone zone;
+  final Map<EventId, SleepReport> sleepReports;
   final EventTypeId sleepTypeId;
   final ValueChanged<EventRecord>? onOpenEntry;
 
   List<SleepClockSpan> get spans => buildSleepClockSpans(
     events: events,
+    sleepReports: sleepReports,
     types: types,
     disputedIds: disputedIds,
     zone: zone,
     sleepTypeId: sleepTypeId,
   );
+
+  String _description(EventRecord event, SleepReport report) {
+    final onset = report.onset;
+    final wake = report.wake;
+    final asleep = report.asleep;
+    final bed = report.inBed;
+    final details = <String>[
+      shortDateAt(zone, event.start.utc),
+      if (onset != null && wake != null)
+        '${clockTextAt(zone, onset.utc)} → ${clockTextAt(zone, wake.utc)}',
+      if (asleep != null)
+        'Asleep ${analysisDuration(asleep)}'
+      else
+        'Asleep unknown',
+      if (bed != null) 'In bed ${analysisDuration(bed)}',
+      for (final gap in report.gaps)
+        'Awake ${clockTextAt(zone, gap.start)} → ${clockTextAt(zone, gap.end)}',
+      if (report.unplaced > Duration.zero)
+        CircalogStrings.uncertainGapLabel(report.unplaced.inMinutes),
+      for (final change in zone.transitions)
+        if (change.utc.isAfter(event.start.utc) &&
+            !change.utc.isAfter(event.end!.utc))
+          change.offsetMinutesAfter <
+                  zone.offsetAt(
+                    change.utc.subtract(const Duration(microseconds: 1)),
+                  )
+              ? 'Clock moves back · repeated time on inner arc'
+              : 'Clock moves forward · skipped time',
+    ];
+    return details.join(' · ');
+  }
 
   List<EventRecord> get openSleeps {
     final typeById = <EventTypeId, EventType>{
@@ -191,7 +256,7 @@ class SleepClockChart extends StatelessWidget {
               return Center(
                 child: Semantics(
                   label: CircalogStrings.sleepClockSemantics(
-                    computedSpans.length,
+                    computedSpans.map((span) => span.eventId).toSet().length,
                   ),
                   child: SizedBox.square(
                     dimension: diameter,
@@ -229,6 +294,15 @@ class SleepClockChart extends StatelessWidget {
             style: theme.textTheme.labelMedium,
           ),
         ),
+        for (final event in events)
+          if (event.end != null &&
+              !disputedIds.contains(event.id) &&
+              sleepReports[event.id] != null)
+            TextButton(
+              key: Key('sleep-report-${event.id.value}'),
+              onPressed: onOpenEntry == null ? null : () => onOpenEntry!(event),
+              child: Text(_description(event, sleepReports[event.id]!)),
+            ),
         if (open.isNotEmpty) ...<Widget>[
           const SizedBox(height: 8),
           for (final event in open)
@@ -293,8 +367,9 @@ class _SleepClockPainter extends CustomPainter {
       ..strokeWidth = 8
       ..strokeCap = StrokeCap.butt
       ..color = primary;
-    final rect = Rect.fromCircle(center: center, radius: radius * 0.82);
     for (final span in spans) {
+      final lane = radius * (span.repeated ? 0.70 : 0.82);
+      final rect = Rect.fromCircle(center: center, radius: lane);
       final startAngle = (span.startMinutes / 1440 * 2 * math.pi) - math.pi / 2;
       final sweep =
           (span.durationMinutes.clamp(0.0, 1440.0) / 1440 * 2 * math.pi)
@@ -303,10 +378,11 @@ class _SleepClockPainter extends CustomPainter {
         continue;
       }
       canvas.drawArc(rect, startAngle, sweep, false, sleepPaint);
-      final endAngle = startAngle + sweep;
+      final wake = span.wakeMinutes;
+      if (wake == null) continue;
+      final endAngle = wake / 1440 * 2 * math.pi - math.pi / 2;
       final endPoint =
-          center +
-          Offset(math.cos(endAngle), math.sin(endAngle)) * radius * 0.82;
+          center + Offset(math.cos(endAngle), math.sin(endAngle)) * lane;
       canvas.drawCircle(endPoint, 4, Paint()..color = surface);
       canvas.drawCircle(endPoint, 3, Paint()..color = primary);
     }
@@ -413,7 +489,9 @@ class WakeChangeChart extends StatelessWidget {
         if (!hasAny)
           Text(CircalogStrings.wakeChangeNoData, key: const Key('wake-empty'))
         else ...<Widget>[
-          const Text('Local clock change compares times since midnight, ignoring dates. Elapsed time follows UTC.'),
+          const Text(
+            'Local clock change compares times since midnight, ignoring dates. Elapsed time follows UTC.',
+          ),
           if (changePoints.isEmpty)
             Text(
               CircalogStrings.wakeChangeNoComparison,
@@ -711,6 +789,7 @@ final class DurationPoint {
 
 List<DurationPoint> buildDurationPoints({
   required List<EventRecord> events,
+  Map<EventId, SleepReport> sleepReports = const {},
   required List<EventType> types,
   required Set<EventId> disputedIds,
   required GraphZone zone,
@@ -737,14 +816,17 @@ List<DurationPoint> buildDurationPoints({
     if (type == null || type.kind != EventTypeKind.interval) {
       continue;
     }
-    final localStart = zone.localAt(event.start.utc);
-    final duration = event.end!.utc.difference(event.start.utc);
+    final report = sleepReports[event.id];
+    final duration = report == null ? event.duration : report.asleep;
+    if (duration == null) continue;
+    final start = report?.onset ?? event.start;
+    final localStart = zone.localAt(start.utc);
     points.add(
       DurationPoint(
         eventId: event.id,
         typeId: event.typeId,
         typeName: type.name,
-        startUtc: event.start.utc,
+        startUtc: start.utc,
         day: DateTime.utc(localStart.year, localStart.month, localStart.day),
         hours: duration.inMicroseconds / Duration.microsecondsPerHour,
       ),
@@ -762,15 +844,18 @@ class DurationTrendChart extends StatelessWidget {
     required this.types,
     required this.disputedIds,
     required this.zone,
+    this.sleepReports = const {},
   });
 
   final List<EventRecord> events;
   final List<EventType> types;
   final Set<EventId> disputedIds;
   final GraphZone zone;
+  final Map<EventId, SleepReport> sleepReports;
 
   List<DurationPoint> get points => buildDurationPoints(
     events: events,
+    sleepReports: sleepReports,
     types: types,
     disputedIds: disputedIds,
     zone: zone,
@@ -874,6 +959,15 @@ class DurationTrendChart extends StatelessWidget {
             ],
           ),
         ],
+        if (events.any(
+          (e) =>
+              e.end != null &&
+              sleepReports.containsKey(e.id) &&
+              sleepReports[e.id]!.asleep == null,
+        ))
+          const Text(
+            'Sleep with unknown timing is omitted from duration totals.',
+          ),
         if (openCount > 0) ...<Widget>[
           const SizedBox(height: 6),
           Text(

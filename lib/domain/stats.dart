@@ -2,6 +2,7 @@ import 'event.dart';
 import 'event_type.dart';
 import 'ids.dart';
 import 'instant.dart';
+import 'sleep_report.dart';
 import 'wake_series.dart';
 
 /// Why an entry was left out of settled statistics.
@@ -193,6 +194,7 @@ StatsResult computeStats({
   Map<EventId, Iterable<String>> tagsByEvent =
       const <EventId, Iterable<String>>{},
   Set<EventId> disputedEventIds = const <EventId>{},
+  Map<EventId, SleepReport> sleepReports = const {},
   WakeSeries? wakeSeries,
 }) {
   final typeById = <EventTypeId, EventType>{
@@ -247,9 +249,12 @@ StatsResult computeStats({
     }
 
     final tags = _normalizedTags(tagsByEvent[event.id]);
-    final duration = type?.kind == EventTypeKind.interval && event.end != null
-        ? event.end!.utc.difference(event.start.utc)
-        : null;
+    final report = sleepReports[event.id];
+    final duration = type?.kind != EventTypeKind.interval
+        ? null
+        : report == null
+        ? event.duration
+        : report.asleep;
     final contribution = StatsContribution(
       eventId: event.id,
       typeId: event.typeId,

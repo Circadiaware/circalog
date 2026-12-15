@@ -9,6 +9,7 @@ import '../../domain/event_type.dart';
 import '../../domain/graph_model.dart';
 import '../../domain/ids.dart';
 import '../../domain/person.dart';
+import '../../domain/sleep_report.dart';
 import '../../domain/stats.dart';
 import '../../domain/wake_series.dart';
 
@@ -48,6 +49,7 @@ class AnalysisController extends ChangeNotifier {
   List<EventRecord> filteredEvents = const <EventRecord>[];
   List<EventSessionLink> sessionLinks = const <EventSessionLink>[];
   Set<EventId> disputedIds = const <EventId>{};
+  Map<EventId, SleepReport> sleepReports = const {};
   Map<DateTime, EventId> chosenByDay = const <DateTime, EventId>{};
   Map<EventId, List<String>> tagsByEvent = const <EventId, List<String>>{};
 
@@ -155,16 +157,25 @@ class AnalysisController extends ChangeNotifier {
       });
       final disputed = await store.disputedEventIds(person.id);
       final linksByKey = <String, EventSessionLink>{};
+      final reports = <EventId, SleepReport>{};
       final sleepId = sleepTypeId;
       for (final event in matches) {
         if (event.typeId != sleepId) {
           continue;
+        }
+        if (!disputed.contains(event.id)) {
+          reports[event.id] = SleepReport.from(
+            event,
+            stages: await store.stagesFor(event.id),
+            interruptions: await store.interruptionsFor(event.id),
+          );
         }
         for (final link in await store.sessionLinksFor(event.id)) {
           linksByKey['${link.earlierId.value}|${link.laterId.value}'] = link;
         }
       }
       filteredEvents = List<EventRecord>.unmodifiable(matches);
+      sleepReports = Map.unmodifiable(reports);
       tagsByEvent = Map<EventId, List<String>>.unmodifiable(tags);
       disputedIds = Set<EventId>.unmodifiable(disputed);
       sessionLinks = List<EventSessionLink>.unmodifiable(linksByKey.values);
@@ -217,6 +228,7 @@ class AnalysisController extends ChangeNotifier {
         ? dailySeries(
             person: person.id,
             events: seriesEvents,
+            sleepReports: sleepReports,
             links: sessionLinks,
             zone: zone,
             chosenByDay: chosenByDay,
@@ -225,6 +237,7 @@ class AnalysisController extends ChangeNotifier {
         : episodesSeries(
             person: person.id,
             events: seriesEvents,
+            sleepReports: sleepReports,
             links: sessionLinks,
             zone: zone,
             sleepTypeId: sleepTypeId,
@@ -235,6 +248,7 @@ class AnalysisController extends ChangeNotifier {
       types: types,
       tagsByEvent: tagsByEvent,
       disputedEventIds: disputedIds,
+      sleepReports: sleepReports,
       wakeSeries: _wakeSeries,
     );
   }

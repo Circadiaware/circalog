@@ -3,6 +3,7 @@ import 'event.dart';
 import 'graph_model.dart';
 import 'ids.dart';
 import 'instant.dart';
+import 'sleep_report.dart';
 
 /// Which wake view produced a series. Daily is the default view in the app.
 enum WakeSeriesMode { daily, episodes }
@@ -179,6 +180,7 @@ final class WakeSeries {
 WakeSeries dailySeries({
   required PersonId person,
   required List<EventRecord> events,
+  Map<EventId, SleepReport> sleepReports = const {},
   List<EventSessionLink> links = const <EventSessionLink>[],
   GraphZone zone = const GraphZone(offsetMinutes: 0),
   Map<DateTime, EventId> chosenByDay = const <DateTime, EventId>{},
@@ -187,6 +189,7 @@ WakeSeries dailySeries({
   final built = _collectWakeData(
     person: person,
     events: events,
+    sleepReports: sleepReports,
     links: links,
     zone: zone,
     sleepTypeId: sleepTypeId,
@@ -331,6 +334,7 @@ WakeSeries dailySeries({
 WakeSeries episodesSeries({
   required PersonId person,
   required List<EventRecord> events,
+  Map<EventId, SleepReport> sleepReports = const {},
   List<EventSessionLink> links = const <EventSessionLink>[],
   GraphZone zone = const GraphZone(offsetMinutes: 0),
   EventTypeId sleepTypeId = const EventTypeId('t-sleep'),
@@ -338,6 +342,7 @@ WakeSeries episodesSeries({
   final built = _collectWakeData(
     person: person,
     events: events,
+    sleepReports: sleepReports,
     links: links,
     zone: zone,
     sleepTypeId: sleepTypeId,
@@ -399,6 +404,7 @@ final class _WakeData {
 _WakeData _collectWakeData({
   required PersonId person,
   required List<EventRecord> events,
+  required Map<EventId, SleepReport> sleepReports,
   required List<EventSessionLink> links,
   required GraphZone zone,
   required EventTypeId sleepTypeId,
@@ -482,7 +488,9 @@ _WakeData _collectWakeData({
     }
     if (linkedIds.any(pending.contains)) continue;
     final finalSession = component.last;
-    final wake = finalSession.end!;
+    final report = sleepReports[finalSession.id];
+    final wake = report == null ? finalSession.end : report.wake;
+    if (wake == null) continue;
     closedSamples.add(
       WakeSample(
         person: person,
