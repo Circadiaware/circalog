@@ -1,10 +1,10 @@
 # Decision 0002: authenticated peer transport
 
-**Status:** Deferred · 2026-12-15 · public documentation only; no acquisition or implementation.
+**Status:** Deferred · 2026-12-15 · no pairing implementation or dependency acquisition.
 
 ## Decision
 
-Deferred. Keep direct pairing in scope and stop before [task 9.1](../superpowers/plans/2026-12-13-circalog.md#task-91-record-the-transport-gate-and-add-pairing-schema). Investigate the existing Dart TLS implementation first. None of the sources below establishes a reviewed, mutually verified first pairing and protected identity lifecycle across the required targets. A secure socket alone cannot tell someone which laptop will receive their diary.
+Deferred. Keep direct pairing (R21) in scope and stop before [task 9.1](../superpowers/plans/2026-12-13-circalog.md#task-91-record-the-transport-gate-and-add-pairing-schema). First pairing requires QR or a reviewed short verification code. Manual comparison or entry of long codes or full fingerprints does not meet the requirement. The available evidence does not establish mutually verified first pairing or a protected identity lifecycle across the required targets.
 
 ## Candidates
 
@@ -53,11 +53,11 @@ The independent-review follow-up below was due before M8. No earlier completed s
 
 ### Trust boundary and smallest next proof
 
-Treat discovery and the LAN as untrusted. A one-way QR scan does not identify the scanner to the host. Require a reviewed QR or verifiable-code flow binding both live endpoints, explicit owner mapping and scope before disclosure; reject mismatches, expired invitations and changed identities. No improvised short code or custom cryptography. Recheck trust on reconnect, stop traffic on Unpair/reset and exclude keys from exports. Assume uncompromised endpoints and an independent comparison; encryption cannot retract already shared copies.
+Treat discovery and the LAN as untrusted. A one-way QR scan does not identify the scanner to the host. Require the QR or reviewed short-code flow to bind and verify both live endpoints, with explicit owner mapping and scope before sharing diary data; reject mismatches, expired invitations and changed identities. No improvised short code or custom cryptography. Recheck trust on reconnect, stop traffic on Unpair/reset and exclude keys from exports. Assume uncompromised endpoints and an independent comparison; encryption cannot retract already shared copies.
 
-**Request separately:** authorize only an isolated Windows 11 x64 loopback feasibility check with the existing Flutter 3.50.3 / Dart 3.14.3 above and local [.NET 8.0.4](https://raw.githubusercontent.com/dotnet/runtime/v8.0.4/LICENSE.TXT) [certificate API](https://learn.microsoft.com/en-us/dotnet/api/system.security.cryptography.x509certificates.certificaterequest.createselfsigned?view=net-8.0) for temporary synthetic fixtures. Two real TLS endpoints, ephemeral loopback port, private scratch and redacted results only; close sockets, discard test keys and remove only authorized scratch. No new packages, system trust changes, LAN exposure or app integration. Verify mutual certificate checks and exact pins before synthetic payload, refusal of missing or valid-but-unpinned identities and older TLS. Stop on failure. Preissued fixtures cannot prove first pairing.
+**Partial Windows SDK feasibility:** the isolated loopback check used the existing Flutter 3.50.3 / Dart 3.14.3 and [.NET 8.0.4](https://raw.githubusercontent.com/dotnet/runtime/v8.0.4/LICENSE.TXT) synthetic fixtures. Both endpoints in one process checked preassigned identities: two markers passed for matching identities and none for a missing client identity or either mismatched pin. Both endpoints requested a TLS 1.3 minimum; the negotiated version and rejection of a TLS 1.2-only peer were not independently verified. This is not first-use, independent-device, protected key storage, revocation or paired sync evidence.
 
-Still required: independent review of the exact implementation, credential issuance/storage and enrollment profile, then separately authorized Android ↔ Windows proof with both apps open on the same LAN and other target checks. The [app manifest](../../pubspec.yaml) declares no direct pairing, QR or secure-store package. Evaluate native adapters separately. Any new dependency needs exact source, version, dependency and rights review and explicit acquisition/inspection approval first. Local logging must continue offline. Show waiting until each recipient commits and acknowledges; after lost acknowledgement retry without duplication. Verify revocation and divergent corrections on the real path ([design](../superpowers/specs/2026-12-13-circalog-design.md#what-makes-the-design-reliable)).
+Next gate: independently review an exact transport and first-use profile, including credential issuance and protected storage, before authorizing pairing implementation. The [app manifest](../../pubspec.yaml) declares no direct pairing, QR or secure-store package. Evaluate native adapters separately. Any new dependency needs explicit approval to acquire or inspect the exact version, with source, dependency and rights review before adoption. The Android ↔ Windows app proof on an isolated local network requires separate authorization. Local logging must continue offline. Show waiting until each recipient commits and acknowledges; after lost acknowledgement retry without duplication. Verify revocation and divergent corrections on the real path ([design](../superpowers/specs/2026-12-13-circalog-design.md#what-makes-the-design-reliable)).
 
 ## Fallback
 
@@ -67,13 +67,12 @@ Independently eligible **file portions only**: extend M8's staged conflict prese
 
 ## Stop condition
 
-Stop any pairing work before adding a transport dependency while this record says Deferred. Reopen only when a candidate has a published threat model, a maintained implementation, platform support and a review that finds no custom primitive; then record the exact version pin and obtain explicit authorization. No account or cloud relay may be introduced under this gate.
+Stop before pairing implementation while this record says Deferred. Reopen only when a candidate has a published threat model, a maintained implementation, platform support and a review that finds no custom primitive; then record the exact version pin and obtain explicit authorization. No account or relay may be introduced under this gate. If no candidate passes, R21 and M9 remain open. Portable files remain available as the fallback; they do not complete M9.
 
-### Follow-up recorded after the independent review
+### Historical follow-up recorded after the independent review
 
 - Owner: Circalog lead.
 - Decision point: before M8 exchange work and before M9 task 9.1.
 - Required: survey specific maintained TLS 1.3 with pinned certificates and reviewed Noise implementations from public documentation, without acquisition, and record maintenance, license, Android and Windows support, no-account or cloud dependency and threat-model evidence for each candidate.
 - Authorization: obtain explicit user authorization for acquisition and inspection of the exact pinned version before adding any package.
 - Status change: change this record from Deferred to Chosen only when the survey and authorization are complete; until then it remains Deferred.
-- If no candidate passes: the user must explicitly accept removing direct pairing from the first version, or M9 is deferred.
