@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import '../../support/delegating_store.dart';
+import '../../support/fake_light_sensor.dart';
 import '../../support/fixtures.dart';
 import '../../support/temp_database.dart';
 
@@ -28,18 +29,19 @@ final class _FailingWrite extends DelegatingLocalStore {
   }
 }
 
-// Hold longer than the sensor deadline, but shorter than the diary's writer limit. The second connection must be able to release even if the UI isolate blocks.
-Future<void> _holdWriter(String path, SendPort ready) => Isolate.run(() async {
-  final writer = sqlite3.open(path);
-  try {
-    writer.execute('BEGIN IMMEDIATE');
-    ready.send(null);
-    await Future<void>.delayed(const Duration(milliseconds: 2600));
-    writer.execute('COMMIT');
-  } finally {
-    writer.close();
-  }
-});
+// The second connection must be able to release even if the UI isolate blocks.
+Future<void> _holdWriter(String path, SendPort ready, Duration duration) =>
+    Isolate.run(() async {
+      final writer = sqlite3.open(path);
+      try {
+        writer.execute('BEGIN IMMEDIATE');
+        ready.send(null);
+        await Future<void>.delayed(duration);
+        writer.execute('COMMIT');
+      } finally {
+        writer.close();
+      }
+    });
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
@@ -116,7 +118,11 @@ void main() {
       });
       try {
         await log.load();
-        final writer = _holdWriter(path, ready.sendPort);
+        final writer = _holdWriter(
+          path,
+          ready.sendPort,
+          const Duration(milliseconds: 2600),
+        );
         try {
           await ready.first.timeout(const Duration(seconds: 5));
           watch.start();
@@ -143,6 +149,88 @@ void main() {
       }
     },
   );
+
+  test('a contended Coffee tap survives Sleep and retries once at its original time', () async {
+    final path = await tempDatabasePath();
+    addTearDown(() => removeDatabaseFiles(path));
+    final store = await SqliteStore.open(path);
+    final sensor = FakeLightSensor();
+    final log = LogController(
+      store: store,
+      clock: const SystemClock(),
+      lightSensor: () => sensor,
+    );
+    final states = <String>[];
+    final ready = ReceivePort();
+    late StartEvent coffee;
+    late Saved saved;
+    try {
+      await log.load();
+      log.addListener(() => states.add(log.receipt.runtimeType.toString()));
+      // Coffee's five-second writer budget expires; a second attempt at +1.6 s would still have time to commit.
+      final writer = _holdWriter(
+        path,
+        ready.sendPort,
+        const Duration(milliseconds: 5800),
+      );
+      try {
+        await ready.first.timeout(const Duration(seconds: 5));
+        final first = log.onTapType(coffeeType().id);
+        coffee = log.pendingOperation! as StartEvent;
+        sensor.result.complete(
+          LightReading.measured(
+            source: sensor.source,
+            lux: 0.6,
+            sampled: coffee.start,
+            received: coffee.start,
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 1600));
+        expect(log.receipt, isA<Saving>());
+        await Future.wait([first, log.onTapType(sleepType().id)]);
+      } finally {
+        await writer;
+      }
+      final events = await store.history(coffee.personId);
+      debugPrint(
+        '5.8 s writer: $states; events ${events.map((event) => event.typeId.value)}; Coffee retained: ${log.pendingOperation?.operationId == coffee.operationId}',
+      );
+      expect(log.pendingOperation?.operationId, coffee.operationId);
+      expect(log.receipt, isA<Failed>());
+      expect(events, isEmpty);
+      expect(await store.observationsFor(coffee.personId), isEmpty);
+      await log.onTapType(sleepType().id);
+      expect(log.pendingOperation, same(coffee));
+      await Future.wait([log.retry(), log.retry()]);
+      saved = log.receipt! as Saved;
+      expect(log.pendingOperation, isNull);
+      expect(sensor.reads, 1);
+      expect(sensor.releases, 1);
+    } finally {
+      ready.close();
+      log.dispose();
+      await store.close();
+    }
+
+    final reopened = await SqliteStore.open(path);
+    addTearDown(reopened.close);
+    final event = (await reopened.history(coffee.personId)).single;
+    expect(event.id, saved.eventId);
+    expect(event.typeId, coffeeType().id);
+    expect(event.personId, coffee.personId);
+    expect(event.start, coffee.start);
+    expect(await reopened.observationsFor(coffee.personId), isEmpty);
+    final db = sqlite3.open(path, mode: OpenMode.readOnly);
+    try {
+      final row = db
+          .select('SELECT operation_id, event_id FROM operations')
+          .single;
+      expect(row['operation_id'], coffee.operationId.value);
+      expect(row['event_id'], event.id.value);
+    } finally {
+      db.close();
+    }
+  });
 
   test('absent public adapter is unavailable, not zero', () async {
     final sensor = PlatformLightSensor();

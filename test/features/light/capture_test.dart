@@ -2,14 +2,20 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:circalog/app/app.dart';
+import 'package:circalog/app/night_mode.dart';
+import 'package:circalog/app/theme.dart';
 import 'package:circalog/data/sqlite_store.dart';
 import 'package:circalog/domain/clock.dart';
+import 'package:circalog/domain/event.dart';
+import 'package:circalog/domain/ids.dart';
 import 'package:circalog/domain/instant.dart';
 import 'package:circalog/domain/light.dart';
 import 'package:circalog/domain/operation.dart';
 import 'package:circalog/features/editor/editor_controller.dart';
 import 'package:circalog/features/graph/graph_controller.dart';
 import 'package:circalog/features/log/log_controller.dart';
+import 'package:circalog/features/log/log_screen.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -30,6 +36,7 @@ final class _Faults extends DelegatingLocalStore {
   bool loseAcknowledgement = false;
   bool rejectBeforeWrite = false;
   bool failObservation = false;
+  bool failPromptLookup = false;
   Completer<void>? hold;
 
   @override
@@ -48,6 +55,16 @@ final class _Faults extends DelegatingLocalStore {
   Future<void> saveObservation(Observation observation) {
     if (failObservation) throw StateError('observation not saved');
     return delegate.saveObservation(observation);
+  }
+
+  @override
+  Future<EventRecord?> previousEventFor(
+    PersonId personId,
+    EventTypeId typeId,
+    Instant before,
+  ) {
+    if (failPromptLookup) throw StateError('question lookup unavailable');
+    return super.previousEventFor(personId, typeId, before);
   }
 }
 
@@ -158,6 +175,165 @@ void main() {
       await store.close();
     });
     Future<void> flush() => Future<void>.delayed(Duration.zero);
+
+    testWidgets('phone Log protects a Coffee retry until saved and releases the tiles before light arrives', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final night = NightMode();
+      addTearDown(night.dispose);
+      await tester.pumpWidget(MaterialApp(
+        theme: circalogTheme(),
+        home: Scaffold(body: LogScreen(controller: log, nightMode: night)),
+      ));
+      final coffee = find.byKey(const Key('tile-t-coffee'));
+      final sleep = find.byKey(const Key('tile-t-sleep'));
+      final retry = find.byKey(const Key('receipt-retry'));
+      String status() => tester.getSemantics(find.byKey(const Key('log-receipt-status'))).label;
+      void checkTile(Finder tile, {required bool enabled}) {
+        expect(tester.widget<FilledButton>(tile).enabled, enabled);
+        expect(tester.getSemantics(tile).getSemanticsData().hasAction(SemanticsAction.tap), enabled);
+      }
+
+      final first = faults.hold = Completer<void>();
+      await tester.tap(coffee);
+      await tester.pump();
+      final original = log.pendingOperation!;
+      expect(status(), contains('Saving'));
+      checkTile(sleep, enabled: false);
+      await tester.tap(sleep);
+      await tester.pump();
+      expect(log.pendingOperation, same(original));
+      first.completeError(StateError('writer timed out'));
+      await tester.pumpAndSettle();
+      expect(status(), contains('Coffee'));
+      expect(status(), contains('Not saved'));
+      expect(status(), contains('23:10'));
+      expect(retry.hitTestable(), findsOneWidget);
+      checkTile(sleep, enabled: false);
+      await tester.tap(sleep);
+      await tester.pumpAndSettle();
+      expect(log.pendingOperation, same(original));
+      expect(await store.history(inezPerson().id), isEmpty);
+      await tester.tap(find.byKey(const Key('night-toggle')));
+      await tester.pumpAndSettle();
+      expect(status(), contains('Coffee'));
+      expect(find.bySemanticsLabel(RegExp('23:10')), findsNothing);
+      expect(find.textContaining('23:10'), findsNothing);
+      await tester.tap(find.byKey(const Key('person-switcher')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('switch-p-leo')));
+      await tester.pumpAndSettle();
+      expect(log.person?.id, leoPerson().id);
+      expect(retry, findsNothing);
+      checkTile(coffee, enabled: true);
+      await tester.tap(find.text('Inez · Not saved'));
+      await tester.pumpAndSettle();
+      expect(log.person?.id, inezPerson().id);
+      expect(log.pendingOperation, same(original));
+      expect(retry.hitTestable(), findsOneWidget);
+      night.setEnabled(false);
+      await tester.pumpAndSettle();
+      clock.instant = atUtc(2026, 12, 11, 23, 18, 60);
+      final second = faults.hold = Completer<void>();
+      await tester.tap(retry);
+      await tester.pump();
+      expect(status(), contains('Retrying'));
+      expect(retry, findsNothing);
+      checkTile(coffee, enabled: false);
+      second.complete();
+      await tester.pumpAndSettle();
+      expect(status(), 'Inez · Coffee saved 23:10');
+      expect(sensors.single.releases, 1);
+      expect((await store.history(inezPerson().id)).single.start, tap);
+      expect(await store.observationsFor(inezPerson().id), isEmpty);
+      checkTile(sleep, enabled: true);
+      await tester.tap(sleep);
+      await tester.pumpAndSettle();
+      expect(log.activeEvents.single.start, clock.instant);
+      expect(sensors.last.releases, 0);
+      checkTile(coffee, enabled: true);
+      sensors.last.result.complete(measured(2, at: clock.instant));
+      await tester.pumpAndSettle();
+      expect((await store.observationsFor(inezPerson().id)).single.eventId, log.activeEvents.single.id);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    test('a failed acknowledgement offscreen returns only with its original person', () async {
+      faults.rejectBeforeWrite = true;
+      final saving = log.onTapType(coffeeType().id);
+      final original = log.pendingOperation!;
+      await log.switchPerson(leoPerson().id);
+      await saving;
+      expect(log.receipt, isNull);
+      expect(log.pendingOperation, isNull);
+      faults.rejectBeforeWrite = false;
+      await log.onTapType(sleepType().id);
+      final sleep = (log.receipt! as Saved).eventId;
+      sensors.last.result.complete(measured(1));
+      await flush();
+      await log.switchPerson(inezPerson().id);
+      expect(log.receipt, isA<Failed>());
+      expect(log.pendingOperation, same(original));
+      expect(log.receiptLight, isNull);
+      await log.retry();
+      expect((await store.history(inezPerson().id)).single.typeId, coffeeType().id);
+      expect((await store.history(leoPerson().id)).single.id, sleep);
+      expect(await store.observationsFor(inezPerson().id), isEmpty);
+      expect(sensors, hasLength(2));
+    });
+
+    test('active Sleep, interruption and undo actions cannot replace a failed tap', () async {
+      await log.onTapType(sleepType().id);
+      final sleep = log.activeEvents.single.id;
+      sensors.single.result.complete(measured(2));
+      await flush();
+      faults.rejectBeforeWrite = true;
+      await log.startInterruption(sleep);
+      final original = log.pendingOperation!;
+      faults.rejectBeforeWrite = false;
+      await log.endActive(sleep);
+      await log.endAtWake(sleep);
+      await log.addUnknownInterruption(sleep, 5);
+      await log.undoLastStep();
+      expect(log.pendingOperation, same(original));
+      expect(log.receipt, isA<Failed>());
+      await log.retry();
+      expect(log.receipt, isA<Noted>());
+      expect(log.activeEvents.single.id, sleep);
+      expect((await store.interruptionsFor(sleep)).single.start, tap);
+      expect(sensors, hasLength(2));
+    });
+
+    test('a failed Undo can retry the same operation without retracting a later tap', () async {
+      await log.onTapType(coffeeType().id);
+      final saved = (log.receipt! as Saved).eventId;
+      sensors.single.result.complete(measured(2));
+      await flush();
+      faults.loseAcknowledgement = true;
+      await log.undoLastStep();
+      expect(log.receipt, isA<Failed>());
+      final undo = log.pendingOperation! as UndoStart;
+      expect(undo.eventId, saved);
+      await log.onTapType(sleepType().id);
+      expect(log.pendingOperation, same(undo));
+      await log.retry();
+      expect(log.receipt, isA<Undone>());
+      expect(await store.history(inezPerson().id), isEmpty);
+      expect((await store.history(inezPerson().id, includeDeleted: true)).single.id, saved);
+      expect(sensors, hasLength(1));
+    });
+
+    test('a post-commit question lookup failure cannot strand Log on Saving', () async {
+      log.setLightEnabled(false);
+      faults.failPromptLookup = true;
+      LogReceipt? shown;
+      log.addListener(() => shown = log.receipt);
+      await log.onTapType(coffeeType().id);
+      expect(shown, isA<Saved>());
+      expect(log.pendingOperation, isNull);
+      await log.retry();
+      expect((await store.history(inezPerson().id)).single.id, (shown! as Saved).eventId);
+    });
 
     test('a live editor ignores other events, switched profiles and disposal', () async {
       await log.onTapType(sleepType().id);

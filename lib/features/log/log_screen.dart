@@ -234,7 +234,9 @@ class _PersonHeader extends StatelessWidget {
                   minimumSize: const Size(48, 48),
                   foregroundColor: Theme.of(context).colorScheme.onSurface,
                 ),
-                onPressed: () => _openPersonMenu(buttonContext, person),
+                onPressed: controller.isSaving
+                    ? null
+                    : () => _openPersonMenu(buttonContext, person),
                 // The visible name and arrow are replaced by one complete
                 // spoken label. Keep the label on the bounded button node
                 // itself: a container here would split it into an unlabeled
@@ -273,6 +275,21 @@ class _PersonHeader extends StatelessWidget {
               ),
             ),
           ),
+          for (final other in controller.people)
+            if (other.id != person.id && controller.needsRetry(other.id))
+              TextButton(
+                onPressed: controller.isSaving
+                    ? null
+                    : () => controller.switchPerson(other.id),
+                child: Text(
+                  '${other.displayName} · ${CircalogStrings.notSavedNoTime}',
+                  semanticsLabel: formatSemanticsLabel([
+                    other.displayName,
+                    CircalogStrings.notSavedNoTime,
+                    CircalogStrings.switchPersonSpoken,
+                  ]),
+                ),
+              ),
           if (night != null) ...<Widget>[
             if (night.enabled)
               // The badge is visual only. The Night toggle already exposes the
@@ -412,8 +429,10 @@ class _Receipt extends StatelessWidget {
   Widget build(BuildContext context) {
     final receipt = controller.receipt!;
     final person = controller.person?.displayName ?? '';
-    final text = _statusText(receipt, person, hideTime);
-    final busy = receipt is Saving || receipt is RetryPending;
+    final status = _statusText(receipt, person, hideTime);
+    final label = controller.pendingLabel;
+    final text = label == null ? status : '$label · $status';
+    final busy = controller.isSaving;
     final undoDifference = controller.pendingUndoDifference;
     final actions = _actions(context, receipt, person);
     return Padding(
@@ -607,7 +626,7 @@ class _Receipt extends StatelessWidget {
       );
       return actions;
     }
-    if (receipt is Failed) {
+    if (receipt is Failed && controller.pendingOperation != null) {
       actions.add(
         _SpokenAction(
           key: const Key('receipt-retry'),
@@ -766,7 +785,9 @@ class _TypeTile extends StatelessWidget {
             child: FilledButton.tonal(
               key: Key('tile-${type.id.value}'),
               focusNode: focusNode,
-              onPressed: () => controller.onTapType(type.id),
+              onPressed: controller.canSubmit
+                  ? () => controller.onTapType(type.id)
+                  : null,
               style: FilledButton.styleFrom(
                 minimumSize: const Size(220, 112),
                 alignment: Alignment.centerLeft,
@@ -812,7 +833,7 @@ class _TypeTile extends StatelessWidget {
                 return TextButton(
                   key: action.key,
                   focusNode: node,
-                  onPressed: action.onPressed,
+                  onPressed: controller.canSubmit ? action.onPressed : null,
                   child: Text(action.label, semanticsLabel: action.spoken),
                 );
               },
@@ -913,7 +934,9 @@ class _AdditionalActiveTile extends StatelessWidget {
         subtitle: const Text(CircalogStrings.independentStart),
         trailing: TextButton(
           key: Key('end-active-${event.id.value}'),
-          onPressed: () => controller.endActive(event.id),
+          onPressed: controller.canSubmit
+              ? () => controller.endActive(event.id)
+              : null,
           child: Text(
             CircalogStrings.end,
             semanticsLabel: formatSemanticsLabel(<String>[
