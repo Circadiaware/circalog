@@ -27,11 +27,13 @@ final class _Clock implements Clock {
 final class _Faults extends DelegatingLocalStore {
   _Faults(super.delegate);
   bool loseAcknowledgement = false;
+  bool rejectBeforeWrite = false;
   bool failObservation = false;
   Completer<void>? hold;
 
   @override
   Future<CommitResult> apply(DiaryOperation operation) async {
+    if (rejectBeforeWrite) throw StateError('store not writable');
     if (hold != null) await hold!.future;
     final result = await delegate.apply(operation);
     if (loseAcknowledgement) {
@@ -244,7 +246,7 @@ void main() {
     );
 
     test(
-      'every current sleep action samples once; entered gaps and undo do not',
+      'current sleep actions sample once and an entered gap does not',
       () async {
         await log.onTapType(sleepType().id);
         final id = (log.receipt as Saved).eventId;
@@ -273,7 +275,56 @@ void main() {
       },
     );
 
-    test('a draft and a dated correction never trigger a read', () async {
+    test(
+      'a specific end and its undo preserve both original observations',
+      () async {
+        await log.onTapType(sleepType().id);
+        final event = log.activeEvents.single;
+        sensors.single.result.complete(measured(0.6));
+        await flush();
+        clock.instant = atUtc(2026, 12, 12, 7, 10, 60);
+        await log.endActive(event.id);
+        expect(log.activeEvents, isEmpty);
+        sensors.last.result.complete(
+          LightReading.missing(
+            LightStatus.denied,
+            source: 'phone sensor',
+            received: clock.instant,
+          ),
+        );
+        await flush();
+        expect(log.receiptLight!.status, LightStatus.denied);
+        await log.undoLastStep();
+        expect(log.receipt, isA<Undone>());
+        expect(log.activeEvents.single.id, event.id);
+        expect(log.activeEvents.single.end, isNull);
+        expect(sensors.map((s) => s.releases), [1, 1]);
+        final rows = await store.observationsFor(
+          event.personId,
+          eventId: event.id,
+        );
+        expect(rows.map((o) => o.action), ['start', 'end']);
+        expect(rows.map((o) => o.reading.lux), [0.6, null]);
+      },
+    );
+
+    test('a failed transaction releases before retry, without measuring the retry time', () async {
+      faults.rejectBeforeWrite = true;
+      await log.onTapType(coffeeType().id);
+      await flush();
+      expect(log.receipt, isA<Failed>());
+      expect(sensors.single.releases, 1);
+      expect(await store.countEvents(inezPerson().id), 0);
+      sensors.single.result.complete(measured(4));
+      clock.instant = atUtc(2026, 12, 11, 23, 18, 60);
+      faults.rejectBeforeWrite = false;
+      await log.retry();
+      expect((log.receipt as Saved).event.start, tap);
+      expect(sensors, hasLength(1));
+      expect(await store.observationsFor(inezPerson().id), isEmpty);
+    });
+
+    test('a dated graph draft never triggers a read', () async {
       final graph = GraphController(
         store: store,
         person: inezPerson(),
