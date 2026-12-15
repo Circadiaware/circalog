@@ -80,9 +80,7 @@ abstract interface class LocalStore {
     DateTime toUtc,
   );
 
-  /// Events of [personId] whose revision history has divergent siblings for a
-  /// shared parent, indicating an unresolved disputed night. Settled statistics
-  /// exclude these entries until a resolution chooses a single revision.
+  /// Events of [personId] with a competing version still open for review. Settled statistics exclude these entries until all branches are reconciled.
   Future<Set<EventId>> disputedEventIds(PersonId personId);
 
   Future<int> countEvents(PersonId personId);

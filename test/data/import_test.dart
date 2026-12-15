@@ -414,6 +414,9 @@ void main() {
       final path11 = File('$path.v11')..writeAsBytesSync(old.bytes);
       final raw = sqlite3.open(path11.path);
       raw.execute('''
+        DROP INDEX revision_second_parent;
+        ALTER TABLE event_revisions DROP COLUMN second_parent_id;
+        ALTER TABLE definition_revisions DROP COLUMN second_parent_id;
         DROP TABLE shared_questions;
         DROP TABLE held_answers;
         PRAGMA user_version=11;

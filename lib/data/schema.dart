@@ -6,8 +6,16 @@ import '../domain/event_type.dart';
 import '../domain/ids.dart';
 import 'mapping.dart';
 
-/// Version 12 keeps retired protocol links and answers whose prompt is no longer live.
-const int currentSchemaVersion = 12;
+/// Version 13 records both sides of a resolution. Drafts are local to the diary and are never part of a portable file.
+const int currentSchemaVersion = 13;
+
+/// Both review and settled analysis use the same live forks. Historical siblings cease to be disputes once a resolution consumes them.
+const openEventFork = '''
+  fork.revision_id <> e.revision_id AND NOT EXISTS (
+    SELECT 1 FROM event_revisions child
+    WHERE child.parent_revision_id=fork.revision_id OR child.second_parent_id=fork.revision_id
+  )
+''';
 
 /// Seed definitions. Markers live in schema_meta so a one-time seed is never
 /// repeated and deleted or renamed definitions are not resurrected.
@@ -109,6 +117,17 @@ void migrateToLatest(Database database, {int? targetVersion}) {
               UNIQUE (question_id, event_id)
             ) STRICT;
             CREATE INDEX held_by_event ON held_answers(event_id);
+          ''');
+          break;
+        case 13:
+          database.execute('''
+            ALTER TABLE event_revisions ADD COLUMN second_parent_id TEXT;
+            ALTER TABLE definition_revisions ADD COLUMN second_parent_id TEXT;
+            CREATE INDEX revision_second_parent ON event_revisions(second_parent_id);
+            CREATE TABLE conflict_drafts (
+              revision_id TEXT PRIMARY KEY REFERENCES event_revisions(revision_id) ON DELETE CASCADE,
+              value TEXT NOT NULL
+            ) STRICT;
           ''');
           break;
         default:
@@ -526,11 +545,14 @@ void recordDefinition(Database db, String family, String id) {
     "UPDATE definition_revisions SET state='history' WHERE revision_id=?",
     [previous?['revision_id']],
   );
-  db.execute("INSERT INTO definition_revisions VALUES (?,?,?,?,?,'head')", [
-    seed ? 'seed-v1:$id' : newId(),
-    family,
-    id,
-    previous?['revision_id'],
-    payload,
-  ]);
+  db.execute(
+    "INSERT INTO definition_revisions (revision_id,family,definition_id,parent_revision_id,snapshot_json,state) VALUES (?,?,?,?,?,'head')",
+    [
+      seed ? 'seed-v1:$id' : newId(),
+      family,
+      id,
+      previous?['revision_id'],
+      payload,
+    ],
+  );
 }

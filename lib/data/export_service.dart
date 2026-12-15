@@ -5,6 +5,7 @@ import 'package:sqlite3/sqlite3.dart';
 
 import '../domain/event.dart';
 import '../domain/ids.dart';
+import '../domain/merge.dart';
 import '../domain/stage.dart';
 import 'mapping.dart';
 import 'schema.dart';
@@ -82,6 +83,7 @@ T _withFile<T>(T Function(InMemoryFileSystem) action) {
 void _createPortableSchema(Database db, int version) {
   db.execute('PRAGMA foreign_keys=ON');
   migrateToLatest(db, targetVersion: version);
+  if (version >= 13) db.execute('DROP TABLE conflict_drafts');
   db.execute('''
     DROP TABLE app_settings;
     DROP TABLE schema_meta;
@@ -112,7 +114,7 @@ String _expectedSchema(int version) {
 }
 
 final _schemas = {
-  for (final v in [11, PortableSnapshot.version]) v: _expectedSchema(v),
+  for (var v = 11; v <= PortableSnapshot.version; v++) v: _expectedSchema(v),
 };
 
 /// Immutable bytes are the unit of review. No caller receives a writable connection to the reviewed file or to the live diary.
@@ -294,7 +296,7 @@ final class ExportService {
             final rows = !available.contains(table)
                 ? <Row>[]
                 : _source.select(
-                    'SELECT ${columns.join(',')} FROM $table$predicate',
+                    'SELECT ${columns.map((c) => c == 'second_parent_id' && _source.userVersion < 13 ? 'NULL AS second_parent_id' : c).join(',')} FROM $table$predicate',
                     [if (!definition && personId != null) personId.value],
                   );
             var count = 0;
@@ -388,12 +390,23 @@ void _validate(Database db, ExportScope scope) {
   }
   final heads = <DefinitionKey>{};
   final definitions = db.select('SELECT * FROM definition_revisions');
-  _checkParents(definitions, (row) => (row['family'], row['definition_id']));
+  final graph = revisionGraph(
+    definitions,
+    (row) => (row['family'], row['definition_id']),
+  );
+  final archived = <String>{};
   for (final revision in definitions) {
     final family = revision['family'] as String;
     final id = revision['definition_id'] as String;
     _require(definitionTables.contains(family));
     final payload = revision['snapshot_json'];
+    if (db.userVersion >= 13 &&
+        family == 'questions' &&
+        payload == null &&
+        revision['state'] == 'head' &&
+        revision['second_parent_id'] != null) {
+      archived.addAll(graph.ancestry(revision['revision_id'] as String));
+    }
     if (payload != null) {
       final value = jsonDecode(payload as String) as DataRow;
       _require(value['id'] == id);
@@ -428,11 +441,18 @@ void _validate(Database db, ExportScope scope) {
     _require(
       db.select('''
       SELECT 1 FROM held_answers a JOIN definition_revisions d ON d.revision_id=a.prompt_revision_id
-      WHERE d.family<>'questions' OR d.definition_id<>a.question_id OR d.snapshot_json IS NULL OR d.state<>'conflict'
+      WHERE d.family<>'questions' OR d.definition_id<>a.question_id OR d.snapshot_json IS NULL
          OR EXISTS (SELECT 1 FROM questions q WHERE q.id=a.question_id)
          OR EXISTS (SELECT 1 FROM question_answers live WHERE live.id=a.id)
     ''').isEmpty,
     );
+    // A held answer normally needs review. Explicitly keeping a deletion retires that dispute without erasing the answer or pretending the prompt is live again.
+    for (final row in db.select('''
+      SELECT DISTINCT d.revision_id FROM held_answers a JOIN definition_revisions d ON d.revision_id=a.prompt_revision_id
+      WHERE d.state<>'conflict'
+    ''')) {
+      _require(archived.contains(row['revision_id']));
+    }
   }
   for (final table in definitionTables) {
     for (final row in db.select('SELECT id FROM $table')) {
@@ -455,7 +475,7 @@ void _validate(Database db, ExportScope scope) {
     for (final row in db.select('SELECT * FROM events')) row['id']: row,
   };
   final revisions = db.select('SELECT * FROM event_revisions');
-  _checkParents(revisions, (row) => row['event_id']);
+  revisionGraph(revisions, (row) => row['event_id']);
   final current = <String>{};
   for (final row in revisions) {
     final event = events[row['event_id']]!;
@@ -533,19 +553,20 @@ void _validate(Database db, ExportScope scope) {
   }
 }
 
-void _checkParents(List<Row> rows, Object? Function(Row) owner) {
+RevisionGraph revisionGraph(List<Row> rows, Object? Function(Row) owner) {
   final byId = {for (final row in rows) row['revision_id']: row};
-  final seen = <Object?>{};
+  final links = <String, List<String>>{};
   for (final row in rows) {
-    final path = <Object?>{};
-    var cursor = row;
-    while (!seen.contains(cursor['revision_id'])) {
-      _require(path.add(cursor['revision_id']));
-      final parent = cursor['parent_revision_id'];
-      if (parent == null) break;
-      cursor = byId[parent]!;
-      _require(owner(cursor) == owner(row));
+    final primary = row['parent_revision_id'] as String?;
+    final second = row.containsKey('second_parent_id')
+        ? row['second_parent_id'] as String?
+        : null;
+    _require(second == null || primary != null);
+    final parents = <String>[?primary, ?second];
+    for (final parent in parents) {
+      _require(byId.containsKey(parent) && owner(byId[parent]!) == owner(row));
     }
-    seen.addAll(path);
+    links[row['revision_id'] as String] = parents;
   }
+  return RevisionGraph(links);
 }

@@ -366,29 +366,14 @@ final class SqliteStore implements LocalStore {
 
   @override
   Future<Set<EventId>> disputedEventIds(PersonId personId) async {
-    // A disputed night has two or more revisions sharing the same parent (or
-    // both being root revisions for an imported fork). Linear local edits
-    // always have one child per parent, so they never appear here. The table
-    // already exists, so no migration is needed.
     final rows = _database.select(
       '''
       SELECT DISTINCT e.id AS event_id
       FROM events e
-      JOIN event_revisions r ON r.event_id = e.id
+      JOIN event_revisions fork ON fork.event_id = e.id
       WHERE e.person_id = ?
         AND e.deleted_at_utc IS NULL
-        AND EXISTS (
-          SELECT 1 FROM event_revisions sibling
-          WHERE sibling.event_id = r.event_id
-            AND sibling.revision_id <> r.revision_id
-            AND (
-              sibling.parent_revision_id = r.parent_revision_id
-              OR (
-                sibling.parent_revision_id IS NULL
-                AND r.parent_revision_id IS NULL
-              )
-            )
-        )
+        AND $openEventFork
       ORDER BY e.id ASC
       ''',
       <Object?>[personId.value],

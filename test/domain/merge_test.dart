@@ -1,0 +1,443 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:circalog/data/export_service.dart';
+import 'package:circalog/data/import_service.dart';
+import 'package:circalog/data/reset_service.dart';
+import 'package:circalog/domain/ids.dart';
+import 'package:circalog/domain/merge.dart';
+import 'package:circalog/domain/operation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+import '../support/conflict_fixture.dart';
+import '../support/exchange_fixture.dart';
+import '../support/fixtures.dart';
+import '../support/temp_database.dart';
+
+void main() {
+  final owner = inezPerson().id;
+  final graph = RevisionGraph({
+    'previous': [],
+    'laptop': ['previous'],
+    'phone': ['previous'],
+    'resolved': ['laptop', 'phone'],
+    'later': ['resolved'],
+    'unknown': [],
+  });
+  test('new record, known successor and repeat', () {
+    expect(graph.decide(null, 'previous'), MergeDecision.apply);
+    expect(graph.decide('previous', 'phone'), MergeDecision.apply);
+    expect(graph.decide('phone', 'phone'), MergeDecision.ignore);
+    expect(graph.decide('later', 'laptop'), MergeDecision.ignore);
+  });
+  test('two divergent edits and an edit versus delete require review', () {
+    expect(graph.decide('phone', 'laptop'), MergeDecision.conflict);
+    expect(
+      graph.decide('phone', 'laptop', restoring: true),
+      MergeDecision.conflict,
+    );
+    expect(
+      graph.decide('previous', 'laptop', restoring: true),
+      MergeDecision.conflict,
+    );
+  });
+  test('both-parent resolution travels through subsequent edits', () {
+    for (final side in ['phone', 'laptop']) {
+      expect(graph.decide(side, 'resolved'), MergeDecision.resolve);
+      expect(graph.decide(side, 'later'), MergeDecision.apply);
+    }
+    expect(graph.commonAncestor('phone', 'laptop'), 'previous');
+  });
+  test('unknown ancestry with a misleading clock never wins', () {
+    expect(graph.decide('phone', 'unknown'), MergeDecision.conflict);
+    expect(graph.commonAncestor('phone', 'unknown'), isNull);
+    expect(
+      () => RevisionGraph({
+        'cycle': ['cycle'],
+      }),
+      throwsFormatException,
+    );
+  });
+  test('two complete but unrelated roots with a misleading future modification require comparison in the real file route', () async {
+    final a = await diary(), b = await diary();
+    await a.createPerson(inezPerson());
+    final original = await closedSleep(a, owner, 'unknown-root');
+    final path = await tempDatabasePath();
+    addTearDown(() => removeDatabaseFiles(path));
+    final base = personFile(a);
+    previewFile(b, base, first: true).importApply();
+    File(path).writeAsBytesSync(base.bytes);
+    final raw = sqlite3.open(path);
+    const unknown = 'unknown-origin';
+    const future = '2099-12-11T22:00:00.000Z';
+    final data = original.toJson()
+      ..['revisionId'] = unknown
+      ..['modifiedAtUtc'] = future
+      ..['note'] = 'From a different root';
+    raw.execute('UPDATE events SET modified_at_utc=?,revision_id=?,note=?', [
+      future,
+      unknown,
+      data['note'],
+    ]);
+    raw.execute(
+      'UPDATE event_revisions SET created_at_utc=?,revision_id=?,snapshot_json=?',
+      [future, unknown, jsonEncode(data)],
+    );
+    raw.close();
+    final incoming = PortableSnapshot.verify(File(path).readAsBytesSync());
+    final review = previewFile(b, incoming);
+    expect(review.counts.updatedEvents, 0);
+    expect(review.counts.conflicts, 1);
+    review.importApply();
+    final conflict = b.imports.review(b.imports.conflicts.single);
+    expect(conflict.previousId, isNull);
+    expect(conflict.incomingEvent!.note, 'From a different root');
+    expect((await b.history(owner)).single.revisionId, original.revisionId);
+    conflict.resolve(VersionChoice.local);
+    expect(previewFile(b, incoming).counts.hasChanges, isFalse);
+    expect(b.imports.conflicts, isEmpty);
+  });
+  test('two divergent edits retain both parents in a subsequent scoped file', () async {
+    final left = await tempDatabasePath(), right = await tempDatabasePath();
+    addTearDown(() => removeDatabaseFiles(left));
+    addTearDown(() => removeDatabaseFiles(right));
+    final laptop = await diary(path: left);
+    final phone = await diary(path: right);
+    final original = await forkFriday(laptop, phone);
+    final oldLaptop = personFile(laptop), oldPhone = personFile(phone);
+    final review = previewFile(laptop, oldPhone);
+    expect(review.counts.conflicts, 1);
+    review.importApply();
+    previewFile(phone, oldLaptop).importApply();
+    expect((await laptop.history(inezPerson().id)).single.start, laptopStart);
+    expect(await laptop.disputedEventIds(inezPerson().id), {original.id});
+    final pending = laptop.imports.review(laptop.imports.conflicts.single);
+    expect(pending.previousEvent!.start, fridayOriginal);
+    pending.saveDraft('2026-12-12 00:05');
+    expect(
+      latin1.decode(personFile(laptop).bytes),
+      isNot(contains('2026-12-12 00:05')),
+    );
+    final before = laptop.imports.recovery!.bytes;
+    expect(
+      () => pending.resolve(
+        VersionChoice.local,
+        start: saturdayStart,
+        beforeCommit: () => throw StateError('interrupted'),
+      ),
+      throwsStateError,
+    );
+    expect(laptop.imports.recovery!.bytes, before);
+    expect(laptop.imports.conflicts, hasLength(1));
+    final reopened = laptop.imports.review(laptop.imports.conflicts.single);
+    expect(reopened.draft, '2026-12-12 00:05');
+    reopened.resolve(VersionChoice.local, start: saturdayStart);
+    final snapshot = personFile(laptop);
+    snapshot.read((db) {
+      final resolution = db
+          .select(
+            'SELECT * FROM event_revisions WHERE second_parent_id IS NOT NULL',
+          )
+          .single;
+      expect(
+        {resolution['parent_revision_id'], resolution['second_parent_id']},
+        {
+          pending.localEvent!.revisionId.value,
+          pending.incomingEvent!.revisionId.value,
+        },
+      );
+      expect(
+        db.select(
+          "SELECT name FROM sqlite_master WHERE name='conflict_drafts'",
+        ),
+        isEmpty,
+      );
+      expect(db.select('PRAGMA foreign_key_check'), isEmpty);
+    });
+    final merged = (await laptop.history(owner)).single;
+    final next = await annotate(laptop, merged, 'After resolution');
+    final latest = personFile(laptop);
+    previewFile(phone, latest).importApply();
+    await laptop.close();
+    await phone.close();
+    for (final path in [left, right]) {
+      final db = await diary(path: path);
+      for (final file in [oldPhone, oldLaptop, snapshot, latest]) {
+        expect(previewFile(db, file).counts.hasChanges, isFalse);
+      }
+      expect(db.imports.conflicts, isEmpty);
+      expect(await db.disputedEventIds(owner), isEmpty);
+      final saved = (await db.history(owner)).single;
+      expect(saved.revisionId, next.revisionId);
+      expect(saved.start, saturdayStart);
+      expect(saved.end, fixedEnd);
+      expect((await db.interruptionsFor(original.id)).single.start, gapStart);
+      expect((await db.interruptionsFor(original.id)).single.end, gapEnd);
+    }
+  });
+  test('edit versus delete: keep the deletion without resurrection or losing the edited note', () async {
+    final a = await diary(), b = await diary();
+    final event = await fridayNight(a);
+    final base = personFile(a);
+    previewFile(b, base, first: true).importApply();
+    await annotate(a, event, 'Competing note');
+    final edit = personFile(a);
+    await b.apply(
+      DeleteEvent(
+        operationId: const OperationId('delete-night'),
+        personId: owner,
+        requestedAt: fixedEnd.utc,
+        eventId: event.id,
+        expectedRevision: event.revisionId,
+      ),
+    );
+    previewFile(a, personFile(b)).importApply();
+    final conflict = a.imports.review(a.imports.conflicts.single);
+    expect(conflict.incomingEvent!.isDeleted, isTrue);
+    conflict.resolve(VersionChoice.incoming);
+    previewFile(b, personFile(a)).importApply();
+    for (final db in [a, b]) {
+      expect(await db.history(owner), isEmpty);
+      expect(previewFile(db, edit).counts.hasChanges, isFalse);
+      expect(previewFile(db, base).counts.hasChanges, isFalse);
+      expect(db.imports.conflicts, isEmpty);
+      expect(latin1.decode(personFile(db).bytes), contains('Competing note'));
+    }
+  });
+  test('stale comparison refuses an intervening correction and reset removes the draft', () async {
+    final path = await tempDatabasePath();
+    addTearDown(() => removeDatabaseFiles(path));
+    final a = await diary(path: path), b = await diary();
+    await forkFriday(a, b);
+    previewFile(a, personFile(b)).importApply();
+    final review = a.imports.review(a.imports.conflicts.single);
+    review.saveDraft('local draft');
+    await annotate(a, (await a.history(owner)).single, 'Keep me');
+    expect(
+      () => review.resolve(VersionChoice.incoming),
+      throwsA(isA<ReviewRequired>()),
+    );
+    expect((await a.history(owner)).single.note, 'Keep me');
+    a.reset.review(ResetPersonOnDevice(owner)).confirm();
+    await a.close();
+    final raw = sqlite3.open(path);
+    try {
+      expect(raw.select('SELECT * FROM conflict_drafts'), isEmpty);
+      expect(raw.select('PRAGMA integrity_check').single.values.single, 'ok');
+    } finally {
+      raw.close();
+    }
+    expect(
+      latin1.decode(File(path).readAsBytesSync()),
+      isNot(contains('local draft')),
+    );
+  });
+  test('shared definitions need explicit consent; both parents travel and dismiss the competing head', () async {
+    final a = await diary(), b = await diary();
+    await fridayNight(a);
+    previewFile(b, personFile(a), first: true).importApply();
+    await a.createPerson(leoPerson());
+    await a.updateEventType(sleepType().copyWith(name: 'Local night'));
+    await b.updateEventType(sleepType().copyWith(name: 'Other night'));
+    final other = personFile(b);
+    previewFile(a, other).importApply();
+    final review = a.imports.review(a.imports.conflicts.single);
+    expect(
+      () => review.resolve(VersionChoice.local),
+      throwsA(isA<ReviewRequired>()),
+    );
+    review.resolve(VersionChoice.local, approveShared: true);
+    final resolution = personFile(a);
+    previewFile(b, resolution).importApply();
+    for (final db in [a, b]) {
+      expect(db.imports.conflicts, isEmpty);
+      expect((await db.eventTypeById(sleepType().id))!.name, 'Local night');
+      expect(previewFile(db, other).counts.hasChanges, isFalse);
+      expect(previewFile(db, resolution).counts.hasChanges, isFalse);
+    }
+  });
+
+  for (final choice in VersionChoice.values) {
+    test(
+      'a held answer survives choosing ${choice.name} for its deleted prompt, forwarding and replay',
+      () async {
+        final a = await diary(), b = await diary();
+        final event = await fridayNight(a);
+        await a.saveQuestion(mood);
+        previewFile(b, personFile(a), first: true).importApply();
+        await a.deleteQuestion(mood.id);
+        await b.apply(
+          AnswerQuestion(
+            operationId: const OperationId('friday-answer'),
+            personId: owner,
+            requestedAt: fixedEnd.utc,
+            eventId: event.id,
+            questionId: mood.id,
+            value: 'Rested',
+          ),
+        );
+        final old = personFile(b);
+        previewFile(a, old).importApply();
+        a.imports
+            .review(a.imports.conflicts.single)
+            .resolve(choice, approveShared: true);
+        final file = personFile(a);
+        final retired = choice == VersionChoice.local;
+        file.read((raw) {
+          expect(
+            raw
+                .select(
+                  'SELECT value FROM ${retired ? 'held_answers' : 'question_answers'}',
+                )
+                .single['value'],
+            'Rested',
+          );
+          expect(
+            raw.select(
+              "SELECT * FROM definition_revisions WHERE second_parent_id IS NOT NULL",
+            ),
+            hasLength(1),
+          );
+        });
+        final c = await diary();
+        previewFile(c, file, first: true).importApply();
+        previewFile(b, file).importApply();
+        for (final db in [a, b, c]) {
+          expect(db.imports.conflicts, isEmpty);
+          expect(await db.questions(), hasLength(retired ? 0 : 1));
+          expect(
+            (await db.answersFor(event.id)).map((r) => r.value),
+            retired ? isEmpty : ['Rested'],
+          );
+          expect(previewFile(db, old).counts.hasChanges, isFalse);
+          expect(previewFile(db, file).counts.hasChanges, isFalse);
+          expect(latin1.decode(personFile(db).bytes), contains('Rested'));
+        }
+      },
+    );
+  }
+  test('an updated fork carries the local draft; resolving it leaves a third independent edit open', () async {
+    final a = await diary(), b = await diary(), c = await diary();
+    final original = await fridayNight(a);
+    for (final db in [b, c]) {
+      previewFile(db, personFile(a), first: true).importApply();
+    }
+    await reviseStart(a, original, laptopStart);
+    final phone = await reviseStart(b, original, phoneStart);
+    await annotate(c, original, 'Third diary');
+    previewFile(a, personFile(b)).importApply();
+    a.imports.review(a.imports.conflicts.single).saveDraft('00:05');
+    await annotate(b, phone, 'Phone note');
+    previewFile(a, personFile(b)).importApply();
+    previewFile(a, personFile(c)).importApply();
+    final current = a.imports.conflicts;
+    expect(current, hasLength(2));
+    final phoneReview = a.imports.review(
+      current.singleWhere((r) => r.incoming.contains('Phone note')),
+    );
+    expect(phoneReview.draft, '00:05');
+    phoneReview.resolve(VersionChoice.incoming);
+    expect((await a.history(owner)).single.note, 'Phone note');
+    expect(a.imports.conflicts.single.incoming, contains('Third diary'));
+    expect(await a.disputedEventIds(owner), {original.id});
+    a.imports.review(a.imports.conflicts.single).resolve(VersionChoice.local);
+    final merged = personFile(a);
+    for (final db in [b, c]) {
+      previewFile(db, merged).importApply();
+      expect(db.imports.conflicts, isEmpty);
+      expect((await db.history(owner)).single.note, 'Phone note');
+    }
+  });
+  test('version 12 snapshots still apply; a second link cannot cross entries or make a cycle', () async {
+    final a = await diary(), b = await diary();
+    final event = await fridayNight(a);
+    final extra = await closedSleep(a, owner, 'unrelated-entry');
+    final path = await tempDatabasePath();
+    addTearDown(() => removeDatabaseFiles(path));
+    final fresh = personFile(a);
+    for (final other in [extra.revisionId.value, event.revisionId.value]) {
+      File(path).writeAsBytesSync(fresh.bytes);
+      final raw = sqlite3.open(path);
+      raw.execute(
+        'UPDATE event_revisions SET second_parent_id=? WHERE revision_id=?',
+        [other, event.revisionId.value],
+      );
+      raw.close();
+      expect(
+        () => b.imports.stage(File(path).readAsBytesSync()),
+        throwsFormatException,
+      );
+    }
+    File(path).writeAsBytesSync(fresh.bytes);
+    final raw = sqlite3.open(path);
+    raw.execute('''
+      DROP INDEX revision_second_parent;
+      ALTER TABLE event_revisions DROP COLUMN second_parent_id;
+      ALTER TABLE definition_revisions DROP COLUMN second_parent_id;
+      PRAGMA user_version=12;
+    ''');
+    raw.close();
+    final old = PortableSnapshot.verify(File(path).readAsBytesSync());
+    previewFile(b, old, first: true).importApply();
+    expect(previewFile(b, old).counts.hasChanges, isFalse);
+    expect(previewFile(b, fresh).counts.hasChanges, isFalse);
+  });
+
+  test('reviewing the prompt deletion first does not strand a competing answer or discard its original details', () async {
+    final a = await diary(), b = await diary();
+    final event = await richNight(a);
+    previewFile(b, personFile(a), first: true).importApply();
+    await a.deleteQuestion(mood.id);
+    await b.apply(
+      AnswerQuestion(
+        operationId: const OperationId('changed-answer'),
+        personId: owner,
+        requestedAt: morning.utc,
+        eventId: event.id,
+        questionId: mood.id,
+        value: 'New value',
+      ),
+    );
+    previewFile(a, personFile(b)).importApply();
+    final prompt = a.imports.conflicts.singleWhere(
+      (r) => r.family == 'questions',
+    );
+    a.imports.review(prompt).resolve(VersionChoice.local, approveShared: true);
+    a.imports
+        .review(a.imports.conflicts.single)
+        .resolve(VersionChoice.incoming);
+    final resolved = personFile(a);
+    previewFile(b, resolved).importApply();
+    for (final db in [a, b]) {
+      expect(db.imports.conflicts, isEmpty);
+      expect(await db.questions(), isEmpty);
+      expect(await db.answersFor(event.id), isEmpty);
+      personFile(db).read((raw) {
+        expect(
+          raw.select('SELECT value FROM held_answers').single['value'],
+          'New value',
+        );
+        expect(raw.select('SELECT * FROM event_links'), hasLength(1));
+        expect(raw.select('SELECT * FROM light_observations'), hasLength(1));
+      });
+    }
+  });
+  test('approval for the same shared value does not create an endless sequence of new conflicts', () async {
+    final a = await diary(), b = await diary();
+    await fridayNight(a);
+    previewFile(b, personFile(a), first: true).importApply();
+    for (final db in [a, b]) {
+      await db.createPerson(leoPerson());
+    }
+    await a.updateEventType(sleepType().copyWith(name: 'Rest overnight'));
+    final incoming = personFile(a);
+    previewFile(b, incoming).importApply();
+    b.imports
+        .review(b.imports.conflicts.single)
+        .resolve(VersionChoice.incoming, approveShared: true);
+    previewFile(a, personFile(b)).importApply();
+    expect(a.imports.conflicts, isEmpty);
+    expect(previewFile(b, personFile(a)).counts.hasChanges, isFalse);
+  });
+}
