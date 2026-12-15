@@ -534,19 +534,14 @@ bool _isNextDay(DateTime previousDay, DateTime day) {
   return _dateOnly(previousDay).add(const Duration(days: 1)) == _dateOnly(day);
 }
 
+/// Compare readings on the same dial, preserving sub-minute precision. Across midnight 23:30 → 00:30 is 23 hours earlier on the clock, even when only one hour elapsed.
 Duration _localClockDelta(Instant previous, Instant current, GraphZone zone) {
-  final before = zone.localAt(previous.utc);
-  final after = zone.localAt(current.utc);
-  var minutes =
-      (after.hour * 60 + after.minute) - (before.hour * 60 + before.minute);
-  // Compare clock readings modulo one day and keep the smaller signed change.
-  // This keeps 23:30 -> 00:30 as +60 minutes rather than -23 hours.
-  if (minutes > 12 * 60) {
-    minutes -= 24 * 60;
-  } else if (minutes <= -12 * 60) {
-    minutes += 24 * 60;
+  Duration sinceMidnight(Instant wake) {
+    final local = zone.localAt(wake.utc);
+    return local.difference(_dateOnly(local));
   }
-  return Duration(minutes: minutes);
+
+  return sinceMidnight(current) - sinceMidnight(previous);
 }
 
 List<List<WakeSample>> _segmentsForDaily(List<WakeSample> clearSamples) {

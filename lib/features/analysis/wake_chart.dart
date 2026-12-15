@@ -13,7 +13,20 @@ import '../../domain/wake_series.dart';
 /// Formats the local clock reading at [utc] in the graph zone as HH:MM.
 String clockTextAt(GraphZone zone, DateTime utc) {
   final local = zone.localAt(utc);
-  return '${_two(local.hour)}:${_two(local.minute)}';
+  final time = '${_two(local.hour)}:${_two(local.minute)}';
+  final fraction = local.millisecond * 1000 + local.microsecond;
+  if (fraction == 0 && local.second == 0) return time;
+  final suffix = fraction == 0
+      ? ''
+      : '.${fraction.toString().padLeft(6, '0').replaceFirst(RegExp(r'0+$'), '')}';
+  return '$time:${_two(local.second)}$suffix';
+}
+
+String analysisDuration(Duration value) {
+  final remainder = value.inMicroseconds % Duration.microsecondsPerMinute;
+  if (remainder == 0) return durationLabel(value);
+  final prefix = value.inMinutes == 0 ? '' : '${durationLabel(value)} ';
+  return '$prefix${CircalogStrings.formatSeconds(remainder / Duration.microsecondsPerSecond)} s';
 }
 
 String shortDateAt(GraphZone zone, DateTime utc) {
@@ -400,6 +413,7 @@ class WakeChangeChart extends StatelessWidget {
         if (!hasAny)
           Text(CircalogStrings.wakeChangeNoData, key: const Key('wake-empty'))
         else ...<Widget>[
+          const Text('Local clock change compares times since midnight, ignoring dates. Elapsed time follows UTC.'),
           if (changePoints.isEmpty)
             Text(
               CircalogStrings.wakeChangeNoComparison,
@@ -568,7 +582,7 @@ class _WakeSampleRow extends StatelessWidget {
     if (local != null && elapsed != null) {
       detail =
           '${CircalogStrings.formatSignedMinutes(local.inMicroseconds / Duration.microsecondsPerMinute)} '
-          'local · elapsed ${durationLabel(elapsed)}';
+          'local · elapsed ${analysisDuration(elapsed)}';
     } else if (sample.ambiguous && !sample.clear) {
       detail = CircalogStrings.wakeChangeAwaitingChoice;
     } else {

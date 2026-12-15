@@ -349,18 +349,25 @@ abstract final class CircalogStrings {
     return text;
   }
 
-  static String _trimMinutes(double value) {
-    final text = _trimNumber(value);
-    return text.endsWith('.0') ? text.substring(0, text.length - 2) : text;
-  }
-
   static String formatSignedMinutes(double value) {
-    final rounded = (value * 100).round() / 100;
-    final sign = rounded > 0 ? '+' : '';
-    return '$sign${_trimMinutes(rounded)} min';
+    return '${value > 0 ? '+' : ''}${formatMinutes(value)}';
   }
 
-  static String formatMinutes(double value) => '${_trimMinutes(value)} min';
+  static String formatMinutes(double value) {
+    if (value == value.truncate()) return '${value.truncate()} min';
+    final sign = value < 0 ? '-' : '';
+    final seconds = value.abs() * 60;
+    final minutes = seconds ~/ 60;
+    final remainder = seconds - minutes * 60;
+    final prefix = minutes == 0 ? '' : '$minutes min ';
+    return '$sign$prefix${formatSeconds(remainder)} s';
+  }
+
+  static String formatSeconds(double seconds) {
+    final fixed = seconds.toStringAsFixed(6);
+    if (seconds > 0 && fixed == '0.000000') return '<0.000001';
+    return fixed.replaceFirst(RegExp(r'\.?0+$'), '');
+  }
 
   static String hoursSummary(double mean, double median, double iqr) {
     return 'Mean ${formatHours(mean)} · Median ${formatHours(median)} · '
