@@ -9,9 +9,36 @@ struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
   FlMethodChannel* light;
+  FlMethodChannel* files;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
+
+static void choose_file(FlMethodChannel*, FlMethodCall* call, gpointer parent) {
+  const auto* name = fl_method_call_get_name(call);
+  const bool folder = g_str_equal(name, "save");
+  if (!folder && !g_str_equal(name, "open")) {
+    fl_method_call_respond_not_implemented(call, nullptr);
+    return;
+  }
+  g_autoptr(GtkFileChooserNative) picker = gtk_file_chooser_native_new(
+      folder ? "Choose a folder for the new file" : "Open a Circalog backup",
+      GTK_WINDOW(parent), folder ? GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER
+                                 : GTK_FILE_CHOOSER_ACTION_OPEN,
+      folder ? "Select" : "Open", "Cancel");
+  gtk_file_chooser_set_local_only(GTK_FILE_CHOOSER(picker), TRUE);
+  if (gtk_native_dialog_run(GTK_NATIVE_DIALOG(picker)) != GTK_RESPONSE_ACCEPT) {
+    fl_method_call_respond_success(call, nullptr, nullptr);
+    return;
+  }
+  g_autofree gchar* path = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(picker));
+  if (!path || !g_utf8_validate(path, -1, nullptr)) {
+    fl_method_call_respond_error(call, "file", "Choose a local path.", nullptr, nullptr);
+    return;
+  }
+  g_autoptr(FlValue) result = fl_value_new_string(path);
+  fl_method_call_respond_success(call, result, nullptr);
+}
 
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
@@ -57,6 +84,11 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+  self->files = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+      "org.circalog/exchange", FL_METHOD_CODEC(codec));
+  fl_method_channel_set_method_call_handler(self->files, choose_file, window, nullptr);
   self->light =
       create_light_channel(fl_engine_get_binary_messenger(fl_view_get_engine(view)));
 
@@ -107,6 +139,7 @@ static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   g_clear_object(&self->light);
+  g_clear_object(&self->files);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }
 

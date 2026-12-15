@@ -41,7 +41,7 @@ class ProfilesScreen extends StatelessWidget {
                         ? Icons.radio_button_checked
                         : Icons.radio_button_unchecked,
                   ),
-                  title: Text(person.displayName),
+                  title: Text(controller.ownerLabel(person)),
                   subtitle: person.id == controller.person?.id
                       ? const Text(CircalogStrings.selected)
                       : null,

@@ -63,6 +63,7 @@ void checkDiary(Database db, DiaryStamp expected) {
 final class ImportService {
   ImportService(this._db);
   final Database _db;
+  bool get hasRecovery => _db.select('SELECT 1 FROM import_recovery').isNotEmpty;
 
   PortableSnapshot? get recovery {
     final row = _db.select('SELECT snapshot FROM import_recovery').firstOrNull;

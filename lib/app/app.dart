@@ -15,6 +15,7 @@ import '../features/log/log_controller.dart';
 import '../features/log/log_screen.dart';
 import '../features/more/more_screen.dart';
 import '../features/more/profiles_screen.dart';
+import '../platform/exchange_files.dart';
 import '../platform/light_sensor.dart';
 import '../platform/platform_light_sensor.dart';
 import 'navigation_shell.dart';
@@ -29,12 +30,14 @@ class CircalogApp extends StatefulWidget {
     super.key,
     required this.databasePath,
     this.clock = const SystemClock(),
+    this.exchangeFiles = const ExchangeFiles(),
     this.lightSensor = PlatformLightSensor.new,
   });
 
   /// Absolute path of the durable local SQLite file used by the diary store.
   final String databasePath;
   final Clock clock;
+  final ExchangeFiles exchangeFiles;
   final LightSensor Function() lightSensor;
 
   @override
@@ -161,7 +164,7 @@ class _CircalogAppState extends State<CircalogApp> with WidgetsBindingObserver {
     return ListenableBuilder(
       listenable: controller,
       builder: (context, _) {
-        final currentPerson = controller.person;
+        final currentPerson = controller.displayedPerson;
         return NavigationShell(
           pages: <Widget?>[
             LogScreen(
@@ -190,7 +193,11 @@ class _CircalogAppState extends State<CircalogApp> with WidgetsBindingObserver {
               )
             else
               null,
-            MoreScreen(controller: controller),
+            MoreScreen(
+              controller: controller,
+              files: widget.exchangeFiles,
+              onReset: () => _nightMode.loadFrom(controller.store.settings),
+            ),
           ],
         );
       },
@@ -212,7 +219,7 @@ class _CircalogAppState extends State<CircalogApp> with WidgetsBindingObserver {
 
   Future<void> _editEvent(EventRecord event) async {
     final controller = _controller;
-    final person = controller?.person;
+    final person = controller?.displayedPerson;
     final navigator = _navigatorKey.currentState;
     if (controller == null || person == null || navigator == null) {
       return;

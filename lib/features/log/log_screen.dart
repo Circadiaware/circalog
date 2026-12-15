@@ -243,7 +243,7 @@ class _PersonHeader extends StatelessWidget {
                 // button plus a non-clickable child view.
                 child: Semantics(
                   label: formatSemanticsLabel(<String>[
-                    person.displayName,
+                    controller.ownerLabel(person),
                     CircalogStrings.switchPersonSpoken,
                   ]),
                   child: ExcludeSemantics(
@@ -255,8 +255,8 @@ class _PersonHeader extends StatelessWidget {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
-                          Text(
-                            person.displayName,
+                          Flexible(child: Text(
+                            controller.ownerLabel(person),
                             key: const Key('log-person'),
                             style: Theme.of(context).textTheme.titleMedium
                                 ?.copyWith(
@@ -265,7 +265,7 @@ class _PersonHeader extends StatelessWidget {
                                   ).colorScheme.onSurface,
                                   fontWeight: FontWeight.w600,
                                 ),
-                          ),
+                          )),
                           const Icon(Icons.arrow_drop_down),
                         ],
                       ),
@@ -395,7 +395,7 @@ class _PersonHeader extends StatelessWidget {
                 const Icon(Icons.check, size: 18),
                 const SizedBox(width: 8),
               ],
-              Text(candidate.displayName),
+              Flexible(child: Text(controller.ownerLabel(candidate))),
             ],
           ),
         ),
@@ -428,7 +428,7 @@ class _Receipt extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final receipt = controller.receipt!;
-    final person = controller.person?.displayName ?? '';
+    final person = controller.displayedPerson?.displayName ?? '';
     final status = _statusText(receipt, person, hideTime);
     final label = controller.pendingLabel;
     final text = label == null ? status : '$label · $status';
@@ -713,7 +713,7 @@ class _TypeTile extends StatelessWidget {
       subtitle = CircalogStrings.oneTap;
     }
     final openGap = active == null ? null : _openInterruption(active);
-    final person = controller.person?.displayName ?? '';
+    final person = controller.displayedPerson?.displayName ?? '';
     final lastClosed = controller.lastClosed;
     final spoken = tileSemanticsLabel(
       person: person,

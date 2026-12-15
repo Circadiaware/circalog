@@ -168,6 +168,16 @@ class LogController extends ChangeNotifier {
 
   Person? person;
   List<Person> people = const <Person>[];
+  // One owner label across diary views. Never persist a disambiguator as a rename.
+  String ownerLabel(Person owner) => people.any((other) =>
+    other.id != owner.id && other.displayName.trim().toLowerCase() == owner.displayName.trim().toLowerCase())
+    ? '${owner.displayName} · ${owner.id.value}' : owner.displayName;
+  Person? get displayedPerson {
+    final owner = person;
+    if (owner == null) return null;
+    final label = ownerLabel(owner);
+    return label == owner.displayName ? owner : Person(id: owner.id, displayName: label);
+  }
   List<EventType> types = const <EventType>[];
   List<EventRecord> activeEvents = const <EventRecord>[];
 

@@ -2,6 +2,8 @@ import Cocoa
 import FlutterMacOS
 
 class MainFlutterWindow: NSWindow {
+  private var files: FlutterMethodChannel?
+
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
     let windowFrame = self.frame
@@ -9,6 +11,23 @@ class MainFlutterWindow: NSWindow {
     self.setFrame(windowFrame, display: true)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    files = FlutterMethodChannel(name: "org.circalog/exchange", binaryMessenger: flutterViewController.engine.binaryMessenger)
+    files?.setMethodCallHandler { call, result in
+      guard call.method == "open" || call.method == "save" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      let picker = NSOpenPanel()
+      let folder = call.method == "save"
+      picker.canChooseFiles = !folder
+      picker.canChooseDirectories = folder
+      picker.allowsMultipleSelection = false
+      picker.canCreateDirectories = folder
+      picker.message = folder ? "Choose a folder for the new file" : "Open a Circalog backup"
+      picker.begin { response in
+        result(response == .OK ? picker.url?.path : nil)
+      }
+    }
 
     super.awakeFromNib()
   }
