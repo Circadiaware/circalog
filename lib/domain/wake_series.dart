@@ -395,10 +395,7 @@ final class _WakeData {
   final List<WakeSample> open;
 }
 
-/// Collects closed sleep chains and open sleeps for one person. Linked chains
-/// are ordered by session start and represented by their final wake; every
-/// chain with more than one session is kind linked, a single session is
-/// independent. Open sleeps keep a sample only for explicit exclusion counts.
+/// Resolve explicit links before excluding open records. A hidden continuation (filter, window or dispute) cannot turn an intermediate wake into a final one.
 _WakeData _collectWakeData({
   required PersonId person,
   required List<EventRecord> events,
@@ -407,34 +404,30 @@ _WakeData _collectWakeData({
   required EventTypeId sleepTypeId,
 }) {
   final sleeps = <EventId, EventRecord>{};
-  final openEvents = <EventId, EventRecord>{};
   for (final event in events) {
     if (event.isDeleted ||
         event.personId != person ||
         event.typeId != sleepTypeId) {
       continue;
     }
-    if (event.end == null) {
-      openEvents[event.id] = event;
-    } else {
-      sleeps[event.id] = event;
-    }
+    sleeps[event.id] = event;
   }
 
-  // Explicit links only connect two present closed sleep sessions of this
-  // person. A link never creates an event or fills the gap.
+  final pending = <EventId>{};
   final adjacency = <EventId, Set<EventId>>{};
   for (final link in links) {
-    if (!sleeps.containsKey(link.earlierId) ||
-        !sleeps.containsKey(link.laterId) ||
-        link.earlierId == link.laterId) {
+    if (link.earlierId == link.laterId) continue;
+    if (!sleeps.containsKey(link.laterId)) {
+      pending.add(link.earlierId);
       continue;
     }
+    if (!sleeps.containsKey(link.earlierId)) continue;
     adjacency.putIfAbsent(link.earlierId, () => <EventId>{}).add(link.laterId);
     adjacency.putIfAbsent(link.laterId, () => <EventId>{}).add(link.earlierId);
   }
 
   final closedSamples = <WakeSample>[];
+  final openSamples = <WakeSample>[];
   final visited = <EventId>{};
   final orderedSleeps = sleeps.values.toList()
     ..sort((a, b) {
@@ -467,28 +460,35 @@ _WakeData _collectWakeData({
       }
       return a.id.value.compareTo(b.id.value);
     });
-    var finalSession = component.first;
-    for (final candidate in component) {
-      final candidateEnd = candidate.end!.utc;
-      final finalEnd = finalSession.end!.utc;
-      if (candidateEnd.isAfter(finalEnd) ||
-          (candidateEnd == finalEnd &&
-              candidate.start.utc.isAfter(finalSession.start.utc))) {
-        finalSession = candidate;
-      }
-    }
     final linkedIds = List<EventId>.unmodifiable(<EventId>[
       for (final record in component) record.id,
     ]);
+    final open = component.where((event) => event.end == null);
+    if (open.isNotEmpty) {
+      for (final event in open) {
+        openSamples.add(
+          WakeSample(
+            person: person,
+            wake: null,
+            eventId: event.id,
+            linkedEventIds: linkedIds,
+            diaryDay: _dayInZone(zone, event.start.utc),
+            kind: WakeKind.open,
+            clear: false,
+          ),
+        );
+      }
+      continue;
+    }
+    if (linkedIds.any(pending.contains)) continue;
+    final finalSession = component.last;
     final wake = finalSession.end!;
     closedSamples.add(
       WakeSample(
         person: person,
         wake: wake,
         eventId: finalSession.id,
-        linkedEventIds: component.length > 1
-            ? linkedIds
-            : <EventId>[finalSession.id],
+        linkedEventIds: linkedIds,
         diaryDay: _dayInZone(zone, wake.utc),
         kind: component.length > 1 ? WakeKind.linked : WakeKind.independent,
         clear: true,
@@ -496,29 +496,7 @@ _WakeData _collectWakeData({
     );
   }
 
-  final openSamples = openEvents.values.toList()
-    ..sort((a, b) {
-      final byStart = a.start.utc.compareTo(b.start.utc);
-      if (byStart != 0) {
-        return byStart;
-      }
-      return a.id.value.compareTo(b.id.value);
-    });
-  return _WakeData(
-    closed: closedSamples,
-    open: <WakeSample>[
-      for (final event in openSamples)
-        WakeSample(
-          person: person,
-          wake: null,
-          eventId: event.id,
-          linkedEventIds: const <EventId>[],
-          diaryDay: _dayInZone(zone, event.start.utc),
-          kind: WakeKind.open,
-          clear: false,
-        ),
-    ],
-  );
+  return _WakeData(closed: closedSamples, open: openSamples);
 }
 
 DateTime _dateOnly(DateTime value) {
