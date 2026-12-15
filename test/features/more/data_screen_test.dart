@@ -109,6 +109,74 @@ void main() {
     },
   );
 
+  for (final resetting in [false, true]) {
+    testWidgets(
+      'verified household save ${resetting ? 'before a cancelled reset' : 'from Data'} carries a later person retirement',
+      (tester) async {
+        final db = await diary(path: path);
+        final night = await startNight(db);
+        await db.saveQuestion(mood);
+        await start(
+          tester,
+          ExchangeFiles(choose: (_) => folder.path),
+          const Size(360, 720),
+        );
+        if (resetting) await tap(tester, 'reset-all');
+        await tap(tester, resetting ? 'reset-backup' : 'export-household');
+        await tap(tester, 'write-file');
+        expect(find.textContaining('Verified'), findsWidgets);
+        if (resetting) await tap(tester, 'cancel-review');
+        await db.deleteQuestion(mood.id);
+        final update = db.exports.exportSnapshot(
+          ExportScope.person,
+          personId: night.personId,
+        );
+        expect(
+          db.imports.stage(update.bytes).warnings.join(),
+          contains('Mood?'),
+        );
+      },
+    );
+  }
+
+  testWidgets(
+    'household cancellation, incomplete readback and CSV do not establish sharing',
+    (tester) async {
+      final db = await diary(path: path);
+      final night = await startNight(db);
+      await db.saveQuestion(mood);
+      final channel =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      Uint8List? response;
+      channel.setMockMethodCallHandler(ExchangeFiles.channel, (call) async {
+        final args = call.arguments as Map;
+        if ((args['name'] as String).endsWith('.csv')) return args['bytes'];
+        return response;
+      });
+      addTearDown(
+        () => channel.setMockMethodCallHandler(ExchangeFiles.channel, null),
+      );
+      await start(tester, const ExchangeFiles(), const Size(360, 720));
+      await tap(tester, 'export-household');
+      await tap(tester, 'write-file');
+      expect(find.textContaining('Save cancelled'), findsOneWidget);
+      response = Uint8List.fromList([1, 2]);
+      await tap(tester, 'write-file');
+      expect(find.textContaining('Save could not be verified'), findsOneWidget);
+      await tap(tester, 'cancel-review');
+      await tap(tester, 'csv-household');
+      await tap(tester, 'write-file');
+      expect(find.textContaining('Verified CSV'), findsOneWidget);
+      await db.deleteQuestion(mood.id);
+      final update = db.exports.exportSnapshot(
+        ExportScope.person,
+        personId: night.personId,
+      );
+      expect(update.counts['shared_questions'], 0);
+      expect(latin1.decode(update.bytes).contains('Mood?'), isFalse);
+    },
+  );
+
   testWidgets('shared ancestry requires approval before retention and export', (
     tester,
   ) async {

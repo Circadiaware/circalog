@@ -194,7 +194,7 @@ final class PortableSnapshot {
       });
 }
 
-/// Only a specific person file is evidence of sharing an unanswered prompt with that person. Older files lack the explicit relation, but still identify their live prompts and sole participant.
+/// Map the protocol actually shared with each diary. Only a v11 person file identifies a sole recipient without explicit links; never infer older household memberships.
 int rememberSharedQuestions(
   Database db,
   Database file, {
@@ -222,7 +222,7 @@ final class ExportService {
   ExportService(this._source);
   final Database _source;
 
-  /// Issuing a person file records which protocol went to that diary, never the destination or another person's identity. Interactive previews defer this until the verified write.
+  /// Issuing a backup records which protocol went to each included diary. Interactive previews defer this until the verified write.
   PortableSnapshot exportSnapshot(
     ExportScope scope, {
     PersonId? personId,
@@ -231,16 +231,20 @@ final class ExportService {
     if ((scope == ExportScope.person) != (personId != null)) {
       throw ArgumentError('Choose exactly one person for a person export.');
     }
-    final issue = !preview && scope == ExportScope.person;
+    final issue = !preview && scope != ExportScope.definitions;
     return transaction(_source, () {
-      final file = snapshotInTransaction(scope, personId: personId);
+      final file = snapshotInTransaction(
+        scope,
+        personId: personId,
+        forExchange: true,
+      );
       if (issue) file.read((out) => rememberSharedQuestions(_source, out));
       return file;
     }, write: issue);
   }
 
   void recordIssued(PortableSnapshot file) {
-    if (file.scope != ExportScope.person) return;
+    if (file.scope == ExportScope.definitions) return;
     transaction(
       _source,
       () => file.read((out) => rememberSharedQuestions(_source, out)),
@@ -252,6 +256,7 @@ final class ExportService {
   PortableSnapshot snapshotInTransaction(
     ExportScope scope, {
     PersonId? personId,
+    bool forExchange = false,
   }) {
     if (_source.autocommit) throw StateError('A consistent read is required.');
     final bytes = _withFile((fs) {
@@ -303,15 +308,14 @@ final class ExportService {
               insertRow(out, table, row);
               count++;
             }
-            if (table == 'shared_questions' && scope == ExportScope.person) {
-              out.execute(
-                '''
+            // Only a backup being issued introduces a protocol. Internal recovery must copy existing links exactly, including when a reset rebuilds it.
+            if (table == 'shared_questions' && forExchange) {
+              out.execute('''
                 INSERT OR IGNORE INTO shared_questions
-                SELECT ?,revision_id FROM definition_revisions
+                SELECT diary.person_id,revision_id FROM (SELECT DISTINCT person_id FROM events) diary
+                CROSS JOIN definition_revisions
                 WHERE family='questions' AND state='head' AND snapshot_json IS NOT NULL
-              ''',
-                [personId!.value],
-              );
+              ''');
               count += out.updatedRows;
             }
             counts[table] = count;

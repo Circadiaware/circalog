@@ -158,14 +158,17 @@ final class ResetReview {
   final Map<DefinitionKey, String> optional;
   final List<String> retained, historical;
 
-  // A verified backup can add links only for the person about to be reset. Never refresh the consent stamp over someone else's intervening edit.
+  // A separate backup can add links for the selected scope even if the reset is cancelled. Never refresh the consent stamp over someone else's intervening edit.
   void recordBackup(PortableSnapshot file) {
     _stamp = transaction(_db, () {
       checkDiary(_db, _stamp);
       file.read((out) {
-        if (file.scope != ExportScope.person ||
-            out.select('SELECT id FROM persons').single['id'] !=
-                person?.id.value) {
+        final target = person;
+        if (target == null
+            ? file.scope != ExportScope.household
+            : file.scope != ExportScope.person ||
+                  out.select('SELECT id FROM persons').single['id'] !=
+                      target.id.value) {
           throw const ReviewRequired('Review the backup owner again.');
         }
         rememberSharedQuestions(_db, out);
@@ -196,7 +199,11 @@ final class ResetReview {
       try {
         copy.execute('PRAGMA foreign_keys=ON');
         _forget(copy, id, {});
-        return ExportService(copy).exportSnapshot(ExportScope.household);
+        return transaction(
+          copy,
+          () =>
+              ExportService(copy).snapshotInTransaction(ExportScope.household),
+        );
       } finally {
         copy.close();
       }

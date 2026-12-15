@@ -170,7 +170,7 @@ class _DataScreenState extends State<DataScreen> {
       _show(_Step.write, 'Save cancelled. Choose a destination to try again.');
       return;
     }
-    if (!_csv && snapshot.scope == ExportScope.person) {
+    if (!_csv && snapshot.scope != ExportScope.definitions) {
       final review = _reset;
       if (review == null) {
         store.exports.recordIssued(snapshot);

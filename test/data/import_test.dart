@@ -28,6 +28,167 @@ void main() {
   PortableSnapshot snapshot(SqliteStore store) =>
       store.exports.exportSnapshot(ExportScope.person, personId: owner);
 
+  group('household to person', () {
+    for (final reverse in [false, true]) {
+      for (final competing in [false, true]) {
+        test(
+          '${reverse ? 'mapped recipient' : 'original sender'} retires a prompt ${competing ? 'against an answer' : 'without an answer'}',
+          () async {
+            final path = await tempDatabasePath();
+            addTearDown(() => removeDatabaseFiles(path));
+            final first = await diary(path: reverse ? path : null);
+            final second = await diary(path: reverse ? null : path);
+            await first.createPerson(inezPerson());
+            final night = await closedSleep(first, owner, 'household');
+            await first.saveQuestion(mood);
+            final household = first.exports.exportSnapshot(
+              ExportScope.household,
+            );
+            final local = reverse
+                ? (await second.createPerson(leoPerson())).id
+                : owner;
+            second.imports.stage(household.bytes).importPreview({
+              owner: reverse ? local : null,
+            }).importApply();
+            expect((await second.questions()).single.id, mood.id);
+            expect((await second.history(local)).single.id, night.id);
+
+            final sender = reverse ? second : first;
+            final receiver = reverse ? first : second;
+            await sender.deleteQuestion(mood.id);
+            if (competing) {
+              await receiver.apply(
+                AnswerQuestion(
+                  operationId: const OperationId('competing'),
+                  personId: owner,
+                  requestedAt: night.end!.utc,
+                  eventId: night.id,
+                  questionId: mood.id,
+                  value: 'Rested here',
+                ),
+              );
+              expect(
+                (await receiver.answersFor(night.id)).single.value,
+                'Rested here',
+              );
+            }
+            final file = sender.exports.exportSnapshot(
+              ExportScope.person,
+              personId: local,
+            );
+            ImportPreview preview(SqliteStore db) =>
+                db.imports.stage(file.bytes).importPreview({local: owner});
+            final review = preview(receiver);
+            expect(review.counts.updatedDefinitions, competing ? 0 : 1);
+            expect(review.counts.conflicts, competing ? 1 : 0);
+            expect(review.stage.warnings.join(), contains('Mood?'));
+            if (competing) {
+              expect(review.differences.single.local, contains('Rested here'));
+              expect(review.differences.single.incoming, 'deleted');
+            }
+            review.importApply();
+            await receiver.close();
+            final reopened = await diary(path: path);
+            expect(
+              await reopened.questions(),
+              competing ? hasLength(1) : isEmpty,
+            );
+            if (competing) {
+              expect(
+                (await reopened.answersFor(night.id)).single.value,
+                'Rested here',
+              );
+              expect(
+                reopened.imports.conflicts.single,
+                review.differences.single,
+              );
+            }
+            final recovery = reopened.imports.recovery!;
+            expect(recovery.counts['questions'], 1);
+            final replay = preview(reopened);
+            expect(replay.counts.hasChanges, isFalse);
+            replay.importApply();
+            expect(reopened.imports.recovery!.bytes, recovery.bytes);
+          },
+        );
+      }
+    }
+
+    test('only populated diaries inherit active prompts, never unrelated retired history', () async {
+      final db = await diary();
+      await startNight(db);
+      final other = await db.createPerson(leoPerson());
+      await closedSleep(db, other.id, 'other');
+      final empty = await db.createPerson(
+        const Person(id: PersonId('empty'), displayName: 'Empty'),
+      );
+      const private = Question(
+        id: QuestionId('private-id'),
+        prompt: 'PrivateMarker',
+        kind: QuestionKind.text,
+        askTiming: AskTiming.onEdit,
+      );
+      await db.saveQuestion(private);
+      db.exports.exportSnapshot(ExportScope.person, personId: other.id);
+      await db.deleteQuestion(private.id);
+      await db.saveQuestion(mood);
+      db.exports.exportSnapshot(ExportScope.household);
+      await db.deleteQuestion(mood.id);
+      await closedSleep(db, empty.id, 'later');
+      String labels(PersonId id) => latin1.decode(
+        db.exports.exportSnapshot(ExportScope.person, personId: id).bytes,
+      );
+      final first = labels(owner);
+      expect(first, contains('Mood?'));
+      expect(first, isNot(contains('PrivateMarker')));
+      expect(first, isNot(contains(other.id.value)));
+      expect(labels(other.id), contains('Mood?'));
+      expect(labels(other.id), contains('PrivateMarker'));
+      expect(labels(empty.id), isNot(contains('Mood?')));
+      final reset = db.reset.review(ResetPersonOnDevice(other.id));
+      expect(reset.historical.join(), contains('Mood?'));
+      expect(reset.historical.join(), isNot(contains('PrivateMarker')));
+      expect(() => reset.confirm(), throwsA(isA<ReviewRequired>()));
+      reset.confirm(approveHistory: true);
+      expect(labels(owner), contains('Mood?'));
+    });
+
+    test(
+      'preview, definitions and internal recovery do not share a protocol',
+      () async {
+        final db = await diary();
+        await startNight(db);
+        final other = await db.createPerson(leoPerson());
+        await db.saveQuestion(mood);
+        db.exports.exportSnapshot(ExportScope.household, preview: true);
+        db.exports.exportSnapshot(ExportScope.definitions);
+        final extra = await diary();
+        await extra.ensureTag('Trigger recovery');
+        db.imports
+            .stage(extra.exports.exportSnapshot(ExportScope.definitions).bytes)
+            .importPreview({})
+            .importApply();
+        final original = db.imports.recovery!;
+        db.reset.review(ResetPersonOnDevice(other.id)).confirm();
+        for (final copy in [original, db.imports.recovery!]) {
+          final restored = await diary();
+          restored.imports.stage(copy.bytes).importPreview({
+            owner: null,
+            if (copy == original) other.id: null,
+          }).importApply();
+          expect((await restored.questions()).single.id, mood.id);
+          await restored.deleteQuestion(mood.id);
+          expect(
+            latin1.decode(snapshot(restored).bytes),
+            isNot(contains('Mood?')),
+          );
+        }
+        await db.deleteQuestion(mood.id);
+        expect(latin1.decode(snapshot(db).bytes), isNot(contains('Mood?')));
+      },
+    );
+  });
+
   group('unanswered shared question', () {
     late SqliteStore first, second;
     late EventRecord baseline;
