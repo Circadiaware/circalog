@@ -274,6 +274,60 @@ void main() {
   );
 
   testWidgets(
+    'a household backup followed by a person backup retires an unanswered question',
+    (tester) => _Exchange.run(tester, (journey) async {
+      final source = await SqliteStore.open(journey.source);
+      await source.ensureDefaultTypes();
+      final owner = await source.createPerson(inezPerson());
+      final night = await closedSleep(source, owner.id, 'shared');
+      await source.saveQuestion(mood);
+      await source.close();
+      await journey.launch(journey.source);
+      await journey.data();
+      final household = await journey.save('export-household');
+      final original = household.readAsBytesSync();
+      expect(PortableSnapshot.verify(original).scope, ExportScope.household);
+
+      await journey.launch(journey.target);
+      final local = journey.log.person!.id;
+      Future<void> preview() async {
+        await journey.data();
+        await journey.press('open-file');
+        await journey.press('map-p-inez-${local.value}');
+        await journey.press('preview-import');
+      }
+
+      await preview();
+      expect(find.text('1 new shared question links'), findsOneWidget);
+      await journey.press('confirm-import');
+      await journey.launch(journey.target);
+      expect((await journey.log.store.questions()).single.id, mood.id);
+      expect((await journey.log.store.history(local)).single.id, night.id);
+
+      await journey.launch(journey.source);
+      await journey.log.store.deleteQuestion(mood.id);
+      await journey.data();
+      await journey.save('export-person', approveHistory: true);
+      await journey.launch(journey.target);
+      await preview();
+      expect(find.text('Question deleted in this file: Mood?'), findsOneWidget);
+      expect(
+        find.textContaining('Definitions: 0 new · 1 updated'),
+        findsOneWidget,
+      );
+      await journey.press('confirm-import');
+      await journey.launch(journey.target);
+      expect(await journey.log.store.questions(), isEmpty);
+      expect((await journey.log.store.history(local)).single.id, night.id);
+      await preview();
+      expect(find.textContaining('Already present.'), findsOneWidget);
+      await journey.press('confirm-import');
+      expect(household.readAsBytesSync(), original);
+    }),
+    semanticsEnabled: false,
+  );
+
+  testWidgets(
     'a new sleep stays editable after its prompt was deleted on this device',
     (tester) => _Exchange.run(tester, (journey) async {
       final source = await SqliteStore.open(journey.source);
