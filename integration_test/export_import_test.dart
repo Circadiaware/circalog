@@ -548,6 +548,7 @@ void main() {
         answered,
         'Corrected here',
       );
+      final pending = store.imports.conflicts.single;
       await journey.data();
       await journey.press('differences');
       await journey.tab('Shared question · Mood?');
@@ -555,6 +556,9 @@ void main() {
         find.textContaining('Mood? → Rested away', findRichText: true),
         findsWidgets,
       );
+      await journey.tab('Decide later');
+      expect(store.imports.conflicts.single, pending);
+      expect(await store.questions(), isEmpty);
       await journey.press('cancel-review');
       await preview();
       expect(find.textContaining('Already present.'), findsOneWidget);
