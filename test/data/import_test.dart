@@ -1,14 +1,20 @@
+import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:circalog/data/export_service.dart';
 import 'package:circalog/data/import_service.dart';
+import 'package:circalog/data/reset_service.dart';
 import 'package:circalog/data/sqlite_store.dart';
+import 'package:circalog/domain/event.dart';
 import 'package:circalog/domain/event_type.dart';
 import 'package:circalog/domain/ids.dart';
 import 'package:circalog/domain/operation.dart';
 import 'package:circalog/domain/person.dart';
+import 'package:circalog/domain/question.dart';
 import 'package:circalog/domain/wake_series.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqlite3/sqlite3.dart';
 
 import '../support/exchange_fixture.dart';
 import '../support/fixtures.dart';
@@ -21,6 +27,310 @@ void main() {
   final same = {owner: owner};
   PortableSnapshot snapshot(SqliteStore store) =>
       store.exports.exportSnapshot(ExportScope.person, personId: owner);
+
+  group('unanswered shared question', () {
+    late SqliteStore first, second;
+    late EventRecord baseline;
+    late String path;
+    setUp(() async {
+      path = await tempDatabasePath();
+      addTearDown(() => removeDatabaseFiles(path));
+      first = await diary(path: path);
+      second = await diary();
+      await first.createPerson(inezPerson());
+      baseline = await closedSleep(first, owner, 'baseline');
+      await first.saveQuestion(mood);
+      second.imports
+          .stage(snapshot(first).bytes)
+          .importPreview(separate)
+          .importApply();
+      await first.deleteQuestion(mood.id);
+    });
+
+    Future<EventRecord> answer(EventRecord event) async => (await second.apply(
+      AnswerQuestion(
+        operationId: const OperationId('answer-away'),
+        personId: owner,
+        requestedAt: event.end!.utc,
+        eventId: event.id,
+        questionId: mood.id,
+        value: 'Rested away',
+      ),
+    ) as Committed).event;
+
+    void replay(SqliteStore db, PortableSnapshot input) {
+      final before = db.imports.recovery!.bytes;
+      final next = db.imports.stage(input.bytes).importPreview(same);
+      expect(next.counts.hasChanges, isFalse);
+      next.importApply();
+      expect(db.imports.recovery!.bytes, before);
+    }
+
+    for (final fresh in [true, false]) {
+      test(
+        'answer on a ${fresh ? 'new' : 'successor'} sleep stays reviewable after correction and return',
+        () async {
+          final event = fresh
+              ? await closedSleep(second, owner, 'away', hour: 8)
+              : baseline;
+          final tagged = (await second.apply(
+            SetEventTags(
+              operationId: const OperationId('tag-away'),
+              personId: owner,
+              requestedAt: event.end!.utc,
+              eventId: event.id,
+              expectedRevision: event.revisionId,
+              tagNames: const ['Away'],
+            ),
+          ) as Committed).event;
+          final earlier = await annotate(second, tagged, 'Earlier note');
+          final answered = await answer(earlier);
+          final other = await closedSleep(second, owner, 'unrelated', hour: 14);
+          final input = snapshot(second);
+          final original = input.read(
+            (db) => db.select('SELECT * FROM question_answers').single,
+          );
+          final review = first.imports.stage(input.bytes).importPreview(same);
+          expect(review.counts.newEvents, fresh ? 2 : 1);
+          expect(review.counts.updatedEvents, fresh ? 0 : 1);
+          expect(review.counts.conflicts, 1);
+          final conflict = review.differences.single;
+          expect(conflict.title, contains('Mood?'));
+          expect(conflict.local, 'deleted');
+          expect(conflict.incoming.split('\n').first, contains('Rested away'));
+          expect(await first.history(owner), hasLength(1));
+          expect(first.imports.hasRecovery, isFalse);
+          review.importApply();
+          await first.close();
+          final db = await diary(path: path);
+          expect(await db.questions(), isEmpty);
+          expect(await db.answersFor(event.id), isEmpty);
+          expect((await db.detailsFor(answered)).tags.single.name, 'Away');
+          expect(db.imports.conflicts.single, conflict);
+          expect((await db.eventById(event.id))!.toJson(), answered.toJson());
+          expect((await db.eventById(other.id))!.toJson(), other.toJson());
+          expect(db.imports.recovery!.counts['events'], 1);
+          replay(db, input);
+          final corrected = await annotate(db, answered, 'Corrected here');
+          expect(db.imports.conflicts.single.incoming, contains('Rested away'));
+          final check = sqlite3.open(path, mode: OpenMode.readOnly);
+          try {
+            expect(check.select('PRAGMA foreign_key_check'), isEmpty);
+            expect(check.select('SELECT * FROM question_answers'), isEmpty);
+          } finally {
+            check.close();
+          }
+          replay(db, input);
+          final forwarded = snapshot(db);
+          forwarded.read((raw) {
+            for (final revision in [answered, corrected]) {
+              final row = raw.select(
+                'SELECT * FROM event_revisions WHERE revision_id=?',
+                [revision.revisionId.value],
+              ).single;
+              expect(
+                row['parent_revision_id'],
+                revision.parentRevisionId!.value,
+              );
+              expect(
+                jsonDecode(row['details_json'] as String)['question_answers'],
+                [original],
+              );
+            }
+            expect(
+              raw.select(
+                'SELECT * FROM definition_revisions WHERE snapshot_json IS NULL',
+              ),
+              hasLength(1),
+            );
+          });
+          final back = second.imports
+              .stage(forwarded.bytes)
+              .importPreview(same);
+          expect(back.counts.updatedEvents, 1);
+          expect(back.differences.single.local, contains('Rested away'));
+          expect(back.differences.single.incoming, 'deleted');
+          back.importApply();
+          expect((await second.eventById(event.id))!.note, 'Corrected here');
+          expect(
+            (await second.answersFor(event.id)).single.value,
+            'Rested away',
+          );
+          replay(second, forwarded);
+          replay(db, snapshot(second));
+          final third = await diary();
+          third.imports
+              .stage(forwarded.bytes)
+              .importPreview(separate)
+              .importApply();
+          expect(await third.questions(), isEmpty);
+          expect(third.imports.conflicts, db.imports.conflicts);
+          expect((await third.history(owner)), hasLength(fresh ? 3 : 2));
+          replay(third, forwarded);
+        },
+      );
+    }
+
+    for (final competing in [false, true]) {
+      test(
+        'retirement travels first ${competing ? 'against an answer' : 'without an answer'}',
+        () async {
+          if (competing) await answer(baseline);
+          final file = snapshot(first);
+          final review = second.imports.stage(file.bytes).importPreview(same);
+          expect(review.stage.warnings.join(), contains('Mood?'));
+          expect(review.counts.updatedDefinitions, competing ? 0 : 1);
+          expect(review.counts.conflicts, competing ? 1 : 0);
+          if (competing) {
+            expect(review.differences.single.local, contains('Rested away'));
+            expect(review.differences.single.incoming, 'deleted');
+          }
+          review.importApply();
+          expect(await second.questions(), competing ? hasLength(1) : isEmpty);
+          replay(second, file);
+          final back = snapshot(second);
+          final returned = first.imports.stage(back.bytes).importPreview(same);
+          expect(returned.counts.hasChanges, competing);
+          returned.importApply();
+          expect(await first.questions(), isEmpty);
+          if (competing) {
+            expect(
+              first.imports.conflicts.single.incoming,
+              contains('Rested away'),
+            );
+            replay(first, back);
+          }
+          replay(second, snapshot(first));
+        },
+      );
+    }
+
+    test('scoped retirement survives mixed recovery without another participant’s private question', () async {
+      final other = await first.createPerson(leoPerson());
+      await closedSleep(first, other.id, 'private');
+      const private = Question(
+        id: QuestionId('private-id'),
+        prompt: 'PrivateMarker',
+        kind: QuestionKind.text,
+        askTiming: AskTiming.onEdit,
+      );
+      await first.saveQuestion(private);
+      first.exports.exportSnapshot(ExportScope.person, personId: other.id);
+      await first.deleteQuestion(private.id);
+      final extra = await diary();
+      await extra.ensureTag('Trigger recovery');
+      first.imports
+          .stage(extra.exports.exportSnapshot(ExportScope.definitions).bytes)
+          .importPreview({})
+          .importApply();
+      final before = snapshot(first);
+      final reset = first.reset.review(ResetPersonOnDevice(other.id));
+      expect(reset.historical.join(), contains('Mood?'));
+      expect(reset.historical.join(), isNot(contains('PrivateMarker')));
+      expect(() => reset.confirm(), throwsA(isA<ReviewRequired>()));
+      reset.confirm(approveHistory: true);
+      for (final file in [
+        before,
+        snapshot(first),
+        first.imports.recovery!,
+        first.exports.exportSnapshot(ExportScope.household),
+      ]) {
+        final text = latin1.decode(file.bytes);
+        expect(text, contains('Mood?'));
+        for (final marker in ['PrivateMarker', 'private-id', other.id.value]) {
+          expect(text, isNot(contains(marker)));
+        }
+      }
+      second.imports
+          .stage(first.imports.recovery!.bytes)
+          .importPreview(same)
+          .importApply();
+      expect(await second.questions(), isEmpty);
+    });
+
+    test('a v11 person file proves the earlier protocol without inventing other recipients', () async {
+      final old = snapshot(second);
+      final path11 = File('$path.v11')..writeAsBytesSync(old.bytes);
+      final raw = sqlite3.open(path11.path);
+      raw.execute('''
+        DROP TABLE shared_questions;
+        DROP TABLE held_answers;
+        PRAGMA user_version=11;
+      ''');
+      raw.execute('UPDATE manifest SET counts=?', [
+        jsonEncode(
+          {...old.counts}
+            ..remove('shared_questions')
+            ..remove('held_answers'),
+        ),
+      ]);
+      raw.close();
+      final recipient = await diary();
+      final plan = recipient.imports
+          .stage(path11.readAsBytesSync())
+          .importPreview(separate);
+      plan.importApply();
+      await recipient.deleteQuestion(mood.id);
+      final retired = snapshot(recipient);
+      final change = second.imports.stage(retired.bytes).importPreview(same);
+      expect(change.counts.updatedDefinitions, 1);
+      change.importApply();
+      expect(await second.questions(), isEmpty);
+      replay(second, retired);
+    });
+
+    test('a held answer is verified, isolated and removed with its owner from both copies', () async {
+      await answer(baseline);
+      first.imports
+          .stage(snapshot(second).bytes)
+          .importPreview(same)
+          .importApply();
+      final input = snapshot(first);
+      for (final change in [
+        "UPDATE held_answers SET value='tampered'",
+        "UPDATE held_answers SET prompt_revision_id=(SELECT revision_id FROM definition_revisions WHERE snapshot_json IS NULL)",
+        "UPDATE shared_questions SET revision_id=(SELECT revision_id FROM definition_revisions WHERE family='event_types' LIMIT 1)",
+      ]) {
+        final file = File('$path.invalid')..writeAsBytesSync(input.bytes);
+        sqlite3.open(file.path)
+          ..execute(change)
+          ..close();
+        expect(
+          () => PortableSnapshot.verify(file.readAsBytesSync()),
+          throwsFormatException,
+          reason: change,
+        );
+      }
+      final other = await first.createPerson(leoPerson());
+      await closedSleep(first, other.id, 'retained');
+      final extra = await diary();
+      await extra.ensureTag('Trigger recovery');
+      first.imports
+          .stage(extra.exports.exportSnapshot(ExportScope.definitions).bytes)
+          .importPreview({})
+          .importApply();
+      final onlyOther = first.exports.exportSnapshot(
+        ExportScope.person,
+        personId: other.id,
+      );
+      first.reset.review(ResetPersonOnDevice(owner)).confirm();
+      for (final file in [
+        onlyOther,
+        first.imports.recovery!,
+        first.exports.exportSnapshot(ExportScope.household),
+      ]) {
+        expect(file.counts['events'], 1);
+        for (final marker in [
+          owner.value,
+          'Rested away',
+          'Mood?',
+          baseline.id.value,
+        ]) {
+          expect(latin1.decode(file.bytes), isNot(contains(marker)));
+        }
+      }
+    });
+  });
 
   test('question deletion and divergent answer stay reviewable on both installations', () async {
     final deleting = await diary();

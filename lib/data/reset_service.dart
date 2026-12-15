@@ -46,7 +46,8 @@ final class ResetService {
           'SELECT * FROM definition_revisions WHERE snapshot_json IS NOT NULL',
         )) {
           final key = (row['family'] as String, row['definition_id'] as String);
-          if (!keys.contains(key) || row['revision_id'] == 'seed-v1:${key.$2}') {
+          if (!keys.contains(key) ||
+              row['revision_id'] == 'seed-v1:${key.$2}') {
             continue;
           }
           (row['state'] == 'head' ? retained : historical).add(
@@ -150,18 +151,35 @@ final class ResetReview {
     this.historical,
   );
   final Database _db;
-  final DiaryStamp _stamp;
+  DiaryStamp _stamp;
   final ResetRequest request;
   final Person? person;
   final List<Person> people;
   final Map<DefinitionKey, String> optional;
   final List<String> retained, historical;
 
+  // A verified backup can add links only for the person about to be reset. Never refresh the consent stamp over someone else's intervening edit.
+  void recordBackup(PortableSnapshot file) {
+    _stamp = transaction(_db, () {
+      checkDiary(_db, _stamp);
+      file.read((out) {
+        if (file.scope != ExportScope.person ||
+            out.select('SELECT id FROM persons').single['id'] !=
+                person?.id.value) {
+          throw const ReviewRequired('Review the backup owner again.');
+        }
+        rememberSharedQuestions(_db, out);
+      });
+      return diaryStamp(_db);
+    }, write: true);
+  }
+
   PortableSnapshot backup() {
     checkDiary(_db, _stamp);
     return ExportService(_db).exportSnapshot(
       person == null ? ExportScope.household : ExportScope.person,
       personId: person?.id,
+      preview: true,
     );
   }
 

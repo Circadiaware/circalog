@@ -6,8 +6,8 @@ import '../domain/event_type.dart';
 import '../domain/ids.dart';
 import 'mapping.dart';
 
-/// Version 11 adds the local participant binding boundary. No key material belongs in an exchange file.
-const int currentSchemaVersion = 11;
+/// Version 12 keeps retired protocol links and answers whose prompt is no longer live.
+const int currentSchemaVersion = 12;
 
 /// Seed definitions. Markers live in schema_meta so a one-time seed is never
 /// repeated and deleted or renamed definitions are not resurrected.
@@ -89,6 +89,26 @@ void migrateToLatest(Database database, {int? targetVersion}) {
               peer_id TEXT NOT NULL, key_handle TEXT NOT NULL,
               PRIMARY KEY(person_id, peer_id)
             ) STRICT
+          ''');
+          break;
+        case 12:
+          database.execute('''
+            CREATE TABLE shared_questions (
+              person_id TEXT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+              revision_id TEXT NOT NULL REFERENCES definition_revisions(revision_id) ON DELETE CASCADE,
+              PRIMARY KEY(person_id, revision_id)
+            ) STRICT;
+            CREATE TABLE held_answers (
+              id TEXT PRIMARY KEY,
+              question_id TEXT NOT NULL,
+              event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+              value TEXT NOT NULL,
+              created_at_utc TEXT NOT NULL,
+              modified_at_utc TEXT NOT NULL,
+              prompt_revision_id TEXT NOT NULL REFERENCES definition_revisions(revision_id),
+              UNIQUE (question_id, event_id)
+            ) STRICT;
+            CREATE INDEX held_by_event ON held_answers(event_id);
           ''');
           break;
         default:
@@ -464,10 +484,16 @@ void _migrateTo9(Database db) {
   }
 }
 
+// The storage location is local to the receiving protocol. Moving an answer out of the editor must not change its identity, timestamps or the canonical contents of an event revision.
+const heldAnswerFields =
+    'id,question_id,event_id,value,created_at_utc,modified_at_utc';
+
 String revisionDetails(Database db, String id) => jsonEncode({
   for (final table in entryDetails)
     table: db.select(
-      'SELECT * FROM $table WHERE event_id = ? ORDER BY ${table == 'event_tag_links' ? 'tag_id' : 'id'}',
+      table == 'question_answers' && db.userVersion >= 12
+          ? 'SELECT * FROM question_answers WHERE event_id=?1 UNION ALL SELECT $heldAnswerFields FROM held_answers WHERE event_id=?1 ORDER BY id'
+          : 'SELECT * FROM $table WHERE event_id = ? ORDER BY ${table == 'event_tag_links' ? 'tag_id' : 'id'}',
       [id],
     ).toList(),
   'additional_data': db.select(

@@ -11,7 +11,7 @@ import 'schema.dart';
 
 enum ExportScope { household, person, definitions }
 
-const portableTables = [
+const _version11Tables = [
   ...definitionTables,
   'definition_revisions',
   'persons',
@@ -22,6 +22,14 @@ const portableTables = [
   'operations',
   'light_observations',
 ];
+const portableTables = [
+  ..._version11Tables,
+  'shared_questions',
+  'held_answers',
+];
+
+List<String> _tables(Database db) =>
+    db.userVersion == 11 ? _version11Tables : portableTables;
 
 typedef DataRow = Map<String, Object?>;
 typedef DefinitionKey = (String, String);
@@ -71,9 +79,9 @@ T _withFile<T>(T Function(InMemoryFileSystem) action) {
   }
 }
 
-void _createPortableSchema(Database db) {
+void _createPortableSchema(Database db, int version) {
   db.execute('PRAGMA foreign_keys=ON');
-  migrateToLatest(db, targetVersion: PortableSnapshot.version);
+  migrateToLatest(db, targetVersion: version);
   db.execute('''
     DROP TABLE app_settings;
     DROP TABLE schema_meta;
@@ -93,23 +101,28 @@ String _schema(Database db) => jsonEncode(
       .toList(),
 );
 
-final _expectedSchema = () {
+String _expectedSchema(int version) {
   final db = sqlite3.openInMemory();
   try {
-    _createPortableSchema(db);
+    _createPortableSchema(db, version);
     return _schema(db);
   } finally {
     db.close();
   }
-}();
+}
+
+final _schemas = {
+  for (final v in [11, PortableSnapshot.version]) v: _expectedSchema(v),
+};
 
 /// Immutable bytes are the unit of review. No caller receives a writable connection to the reviewed file or to the live diary.
 final class PortableSnapshot {
-  PortableSnapshot._(this.bytes, this.scope, this.counts);
+  PortableSnapshot._(this.bytes, this.scope, this.counts, this.fileVersion);
   final Uint8List bytes;
   final ExportScope scope;
   final Map<String, int> counts;
-  static const version = 11;
+  final int fileVersion;
+  static const version = currentSchemaVersion;
   static const maxBytes = 32 * 1024 * 1024;
 
   static PortableSnapshot verify(Uint8List input) {
@@ -121,7 +134,7 @@ final class PortableSnapshot {
     final bytes = Uint8List.fromList(input).asUnmodifiableView();
     try {
       return _read(bytes, (db) {
-        _require(db.userVersion == version && _schema(db) == _expectedSchema);
+        _require(_schema(db) == _schemas[db.userVersion]);
         final pageSize =
             db.select('PRAGMA page_size').single.values.single as int;
         final pages =
@@ -134,7 +147,7 @@ final class PortableSnapshot {
         final manifest = db.select('SELECT * FROM manifest').single;
         final scope = ExportScope.values.byName(manifest['scope'] as String);
         final counts = {
-          for (final table in portableTables)
+          for (final table in _tables(db))
             table:
                 db.select('SELECT count(*) FROM $table').single.values.single
                     as int,
@@ -143,7 +156,12 @@ final class PortableSnapshot {
         if (scope == ExportScope.person) _require(counts['persons'] == 1);
         if (scope == ExportScope.definitions) _require(counts['persons'] == 0);
         _validate(db, scope);
-        return PortableSnapshot._(bytes, scope, Map.unmodifiable(counts));
+        return PortableSnapshot._(
+          bytes,
+          scope,
+          Map.unmodifiable(counts),
+          db.userVersion,
+        );
       });
     } catch (_) {
       throw const FormatException(
@@ -176,17 +194,57 @@ final class PortableSnapshot {
       });
 }
 
+/// Only a specific person file is evidence of sharing an unanswered prompt with that person. Older files lack the explicit relation, but still identify their live prompts and sole participant.
+int rememberSharedQuestions(
+  Database db,
+  Database file, {
+  Map<String, String>? mapping,
+}) {
+  final rows = file.userVersion >= 12
+      ? file.select('SELECT * FROM shared_questions')
+      : file.select('''
+          SELECT p.id AS person_id,d.revision_id FROM persons p,definition_revisions d,manifest m
+          WHERE m.scope='person' AND d.family='questions' AND d.state='head' AND d.snapshot_json IS NOT NULL
+        ''');
+  var added = 0;
+  for (final row in rows) {
+    final person = row['person_id'] as String;
+    db.execute('INSERT OR IGNORE INTO shared_questions VALUES (?,?)', [
+      mapping == null ? person : mapping[person]!,
+      row['revision_id'],
+    ]);
+    added += db.updatedRows;
+  }
+  return added;
+}
+
 final class ExportService {
   ExportService(this._source);
   final Database _source;
 
-  PortableSnapshot exportSnapshot(ExportScope scope, {PersonId? personId}) {
+  /// Issuing a person file records which protocol went to that diary, never the destination or another person's identity. Interactive previews defer this until the verified write.
+  PortableSnapshot exportSnapshot(
+    ExportScope scope, {
+    PersonId? personId,
+    bool preview = false,
+  }) {
     if ((scope == ExportScope.person) != (personId != null)) {
       throw ArgumentError('Choose exactly one person for a person export.');
     }
-    return transaction(
+    final issue = !preview && scope == ExportScope.person;
+    return transaction(_source, () {
+      final file = snapshotInTransaction(scope, personId: personId);
+      if (issue) file.read((out) => rememberSharedQuestions(_source, out));
+      return file;
+    }, write: issue);
+  }
+
+  void recordIssued(PortableSnapshot file) {
+    if (file.scope != ExportScope.person) return;
+    transaction(
       _source,
-      () => snapshotInTransaction(scope, personId: personId),
+      () => file.read((out) => rememberSharedQuestions(_source, out)),
+      write: true,
     );
   }
 
@@ -199,12 +257,13 @@ final class ExportService {
     final bytes = _withFile((fs) {
       final out = sqlite3.open('snapshot', vfs: fs.name);
       try {
-        _createPortableSchema(out);
+        _createPortableSchema(out, PortableSnapshot.version);
         transaction(out, () {
           final counts = <String, int>{};
           final required = scope == ExportScope.person
               ? referencedDefinitions(_source, personId!.value)
               : null;
+          final available = _tables(_source);
           for (final table in portableTables) {
             final columns = out
                 .select('SELECT * FROM $table LIMIT 0')
@@ -219,15 +278,20 @@ final class ExportService {
             if (!definition && scope == ExportScope.person) {
               predicate = switch (table) {
                 'persons' => ' WHERE id=?',
-                'events' || 'light_observations' => ' WHERE person_id=?',
+                'events' ||
+                'light_observations' ||
+                'shared_questions' => ' WHERE person_id=?',
                 'event_session_links' => ' WHERE earlier_event_id IN (SELECT id FROM events WHERE person_id=?)',
                 _ => ' WHERE event_id IN (SELECT id FROM events WHERE person_id=?)',
               };
             }
-            final rows = _source.select(
-              'SELECT ${columns.join(',')} FROM $table$predicate',
-              [if (!definition && personId != null) personId.value],
-            );
+            // A recovery saved by v11 has neither table. Never infer earlier sharing from the ages of profiles or questions.
+            final rows = !available.contains(table)
+                ? <Row>[]
+                : _source.select(
+                    'SELECT ${columns.join(',')} FROM $table$predicate',
+                    [if (!definition && personId != null) personId.value],
+                  );
             var count = 0;
             for (final row in rows) {
               if (definition && required != null) {
@@ -238,6 +302,17 @@ final class ExportService {
               }
               insertRow(out, table, row);
               count++;
+            }
+            if (table == 'shared_questions' && scope == ExportScope.person) {
+              out.execute(
+                '''
+                INSERT OR IGNORE INTO shared_questions
+                SELECT ?,revision_id FROM definition_revisions
+                WHERE family='questions' AND state='head' AND snapshot_json IS NOT NULL
+              ''',
+                [personId!.value],
+              );
+              count += out.updatedRows;
             }
             counts[table] = count;
             if (table == 'persons' &&
@@ -280,6 +355,18 @@ Set<DefinitionKey> referencedDefinitions(Database db, String person) {
   if (keys.isNotEmpty) {
     for (final row in db.select('SELECT id FROM questions')) {
       keys.add(('questions', row['id'] as String));
+    }
+    if (db.userVersion >= 12) {
+      for (final row in db.select(
+        '''
+        SELECT d.definition_id FROM shared_questions s
+        JOIN definition_revisions d ON d.revision_id=s.revision_id
+        WHERE s.person_id=?
+      ''',
+        [person],
+      )) {
+        keys.add(('questions', row['definition_id'] as String));
+      }
     }
   }
   return keys;
@@ -325,6 +412,23 @@ void _validate(Database db, ExportScope scope) {
       ]).firstOrNull;
       _require((current == null ? null : jsonEncode(current)) == payload);
     }
+  }
+  if (db.userVersion >= 12) {
+    _require(
+      db.select('''
+      SELECT 1 FROM shared_questions s JOIN definition_revisions d ON d.revision_id=s.revision_id
+      WHERE d.family<>'questions' OR d.snapshot_json IS NULL
+         OR NOT EXISTS (SELECT 1 FROM events e WHERE e.person_id=s.person_id)
+    ''').isEmpty,
+    );
+    _require(
+      db.select('''
+      SELECT 1 FROM held_answers a JOIN definition_revisions d ON d.revision_id=a.prompt_revision_id
+      WHERE d.family<>'questions' OR d.definition_id<>a.question_id OR d.snapshot_json IS NULL OR d.state<>'conflict'
+         OR EXISTS (SELECT 1 FROM questions q WHERE q.id=a.question_id)
+         OR EXISTS (SELECT 1 FROM question_answers live WHERE live.id=a.id)
+    ''').isEmpty,
+    );
   }
   for (final table in definitionTables) {
     for (final row in db.select('SELECT id FROM $table')) {
@@ -399,7 +503,7 @@ void _validate(Database db, ExportScope scope) {
           events[link['later_event_id']]!['person_id'],
     );
   }
-  for (final table in portableTables) {
+  for (final table in _tables(db)) {
     for (final row in db.select('SELECT * FROM $table')) {
       for (final column in row.keys) {
         final value = row[column];

@@ -24,6 +24,7 @@ typedef ImportCounts = ({
   int updatedDefinitions,
   int newObservations,
   int newLinks,
+  int newQuestionLinks,
   int newVersions,
   int newOperations,
   int conflicts,
@@ -38,6 +39,7 @@ extension ImportChanges on ImportCounts {
           updatedDefinitions +
           newObservations +
           newLinks +
+          newQuestionLinks +
           newVersions +
           newOperations +
           conflicts >
@@ -121,6 +123,15 @@ final class ImportService {
         warnings.add(
           '$deleted deletion markers in this file. Newer deletions can hide entries.',
         );
+      }
+      for (final row in source.select('''
+        SELECT prior.snapshot_json FROM definition_revisions marker
+        JOIN definition_revisions prior ON prior.revision_id=marker.parent_revision_id
+        WHERE marker.family='questions' AND marker.state='head'
+          AND marker.snapshot_json IS NULL AND prior.snapshot_json IS NOT NULL
+      ''')) {
+        final prompt = jsonDecode(row['snapshot_json'] as String)['prompt'];
+        warnings.add('Question deleted in this file: $prompt');
       }
       return StagedImport._(
         _db,
@@ -293,6 +304,11 @@ class _Merge {
     _people();
     _definitions();
     _events();
+    final newQuestionLinks = rememberSharedQuestions(
+      db,
+      source,
+      mapping: mapping,
+    );
     for (final deletion in _remove) {
       final (:table, :id, :head, :prior) = deletion;
       // Only after merging entries do we know whether the deletion would cascade into a surviving answer. Retain the tombstone as a competing version in that case.
@@ -319,6 +335,7 @@ class _Merge {
       updatedDefinitions: updatedDefinitions,
       newObservations: newObservations,
       newLinks: newLinks,
+      newQuestionLinks: newQuestionLinks,
       newVersions: newVersions,
       newOperations: newOperations,
       conflicts: conflicts,
@@ -498,7 +515,7 @@ class _Merge {
         }
         _replace(db, 'events', next);
         updatedEvents++;
-        for (final table in entryDetails) {
+        for (final table in [...entryDetails, 'held_answers']) {
           db.execute('DELETE FROM $table WHERE event_id=?', [id]);
         }
       }
@@ -530,25 +547,52 @@ class _Merge {
         final details = row['details_json'] as String?;
         if (details == null) continue;
         for (final answer in jsonDecode(details)['question_answers'] as List) {
-          final questionId = answer['question_id'];
-          if (db.select('SELECT 1 FROM questions WHERE id=?', [
-            questionId,
-          ]).isNotEmpty) {
-            continue;
-          }
-          final question = source.select(
-            "SELECT revision_id FROM definition_revisions WHERE family='questions' AND definition_id=? AND state='head' AND snapshot_json IS NOT NULL",
-            [questionId],
-          ).firstOrNull;
-          if (question != null) _conflict(question['revision_id'] as String);
+          _competingPrompt(answer['question_id'] as String);
         }
       }
     }
-    for (final table in entryDetails) {
+    for (final table in [
+      ...entryDetails,
+      if (source.userVersion >= 12) 'held_answers',
+    ]) {
       for (final row in source.select('SELECT * FROM $table')) {
-        if (changed.contains(row['event_id'])) insertRow(db, table, row);
+        if (!changed.contains(row['event_id'])) continue;
+        if (table == 'question_answers' || table == 'held_answers') {
+          _placeAnswer(row);
+        } else {
+          insertRow(db, table, row);
+        }
       }
     }
+  }
+
+  String? _competingPrompt(String id, {String? archived}) {
+    if (db.select('SELECT 1 FROM questions WHERE id=?', [id]).isNotEmpty) {
+      return null;
+    }
+    final prompt =
+        archived ??
+        source.select(
+          "SELECT revision_id FROM definition_revisions WHERE family='questions' AND definition_id=? AND state='head' AND snapshot_json IS NOT NULL",
+          [id],
+        ).firstOrNull?['revision_id'];
+    if (prompt == null) return null;
+    _conflict(prompt as String);
+    return prompt;
+  }
+
+  // A new event and an uncontested successor both need a complete current projection. Keep the original cells, but bind an orphaned answer to the archived prompt instead of reviving it in the editor.
+  void _placeAnswer(DataRow row) {
+    final answer = {...row};
+    final prompt = _competingPrompt(
+      answer['question_id'] as String,
+      archived: answer.remove('prompt_revision_id') as String?,
+    );
+    if (prompt == null) {
+      insertRow(db, 'question_answers', answer);
+      return;
+    }
+    insertRow(db, 'held_answers', {...answer, 'prompt_revision_id': prompt});
   }
 
   int _independent(String table, String key) {
@@ -621,18 +665,43 @@ List<Difference> _differences(Database db) {
     ));
   }
   for (final row in db.select('''
-    SELECT a.family, a.snapshot_json AS saved,b.snapshot_json AS incoming
+    SELECT a.family,a.definition_id,b.revision_id,a.snapshot_json AS saved,b.snapshot_json AS incoming
     FROM definition_revisions a JOIN definition_revisions b
       ON a.family=b.family AND a.definition_id=b.definition_id
     WHERE a.state='head' AND b.state='conflict'
   ''')) {
     final question = row['saved'] ?? row['incoming'];
+    String describe(String side) {
+      final raw = row[side] as String?;
+      if (raw == null) return 'deleted';
+      if (row['family'] != 'questions' ||
+          (row['saved'] != null && row['incoming'] != null)) {
+        return raw;
+      }
+      final held = side == 'incoming';
+      final prompt = jsonDecode(raw)['prompt'];
+      final answers = db.select(
+        '''
+        SELECT p.display_name,t.name,e.start_utc,a.value FROM ${held ? 'held_answers' : 'question_answers'} a
+        JOIN events e ON e.id=a.event_id JOIN persons p ON p.id=e.person_id JOIN event_types t ON t.id=e.type_id
+        WHERE a.question_id=? ${held ? 'AND a.prompt_revision_id=?' : ''}
+        ORDER BY e.start_utc,e.id
+      ''',
+        [row['definition_id'], if (held) row['revision_id']],
+      );
+      return [
+        for (final a in answers)
+          "${a['display_name']} · ${a['name']} · ${a['start_utc']} · $prompt → ${a['value']}",
+        raw,
+      ].join('\n');
+    }
+
     result.add((
       title: row['family'] == 'questions' && question != null
           ? 'Shared question · ${jsonDecode(question as String)['prompt']}'
           : 'Shared definition · ${row['family']}',
-      local: row['saved'] as String? ?? 'deleted',
-      incoming: row['incoming'] as String? ?? 'deleted',
+      local: describe('saved'),
+      incoming: describe('incoming'),
     ));
   }
   return result;

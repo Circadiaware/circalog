@@ -151,6 +151,7 @@ class _DataScreenState extends State<DataScreen> {
     _csv = csv;
     _out = store.exports.exportSnapshot(
       scope,
+      preview: true,
       personId: scope == ExportScope.person
           ? widget.controller.person!.id
           : null,
@@ -168,6 +169,14 @@ class _DataScreenState extends State<DataScreen> {
     if (path == null) {
       _show(_Step.write, 'Save cancelled. Choose a destination to try again.');
       return;
+    }
+    if (!_csv && snapshot.scope == ExportScope.person) {
+      final review = _reset;
+      if (review == null) {
+        store.exports.recordIssued(snapshot);
+      } else {
+        review.recordBackup(snapshot);
+      }
     }
     _out = null;
     _show(
@@ -556,7 +565,7 @@ class _DataScreenState extends State<DataScreen> {
     final plan = _plan!, c = plan.counts, stage = plan.stage;
     return [
       Text(
-        'Verified file v${PortableSnapshot.version} · ${stage.file.counts['events']} entries',
+        'Verified file v${stage.file.fileVersion} · ${stage.file.counts['events']} entries',
       ),
       for (final owner in stage.owners)
         Text(
@@ -587,6 +596,8 @@ class _DataScreenState extends State<DataScreen> {
         for (final issue in report.issues) Text(issue),
       ],
       _heading('Changes on this device'),
+      if (c.newQuestionLinks > 0)
+        Text('${c.newQuestionLinks} new shared question links'),
       Text(
         'People: ${c.newOwners} new\nEntries: ${c.newEvents} new · ${c.updatedEvents} updated\nDefinitions: ${c.newDefinitions} new · ${c.updatedDefinitions} updated\nLight readings: ${c.newObservations} new · Session links: ${c.newLinks} new\n${c.newVersions} new revisions · ${c.newOperations} operation receipts\n${c.conflicts} new conflicts',
       ),

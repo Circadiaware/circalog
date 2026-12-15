@@ -83,6 +83,32 @@ void main() {
     await tap(tester, 'more-data');
   }
 
+  testWidgets(
+    'a cancelled destination creates no association for a retired prompt',
+    (tester) async {
+      final db = await SqliteStore.open(path);
+      addTearDown(db.close);
+      await db.ensureDefaultTypes();
+      final night = await startNight(db);
+      await db.saveQuestion(mood);
+      await start(
+        tester,
+        ExchangeFiles(choose: (_) => null),
+        const Size(360, 720),
+      );
+      await tap(tester, 'export-person');
+      await tap(tester, 'write-file');
+      expect(find.textContaining('Save cancelled'), findsOneWidget);
+      await tap(tester, 'cancel-review');
+      await db.deleteQuestion(mood.id);
+      final file = db.exports.exportSnapshot(
+        ExportScope.person,
+        personId: night.personId,
+      );
+      expect(latin1.decode(file.bytes), isNot(contains('Mood?')));
+    },
+  );
+
   testWidgets('shared ancestry requires approval before retention and export', (
     tester,
   ) async {
