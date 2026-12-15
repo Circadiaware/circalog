@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../../app/format.dart';
@@ -9,11 +11,14 @@ import '../../domain/event_type.dart';
 import '../../domain/ids.dart';
 import '../../domain/instant.dart';
 import '../../domain/interruption.dart';
+import '../../domain/light.dart';
 import '../../domain/operation.dart';
 import '../../domain/person.dart';
 import '../../domain/question.dart';
 import '../../domain/type_order.dart';
 import '../../domain/undo.dart';
+import '../../platform/light_sensor.dart';
+import '../light/light_capture.dart';
 
 sealed class LogReceipt {
   const LogReceipt();
@@ -74,10 +79,75 @@ class _LastAction {
 /// then refreshes from the store. It never derives the active tile from a timer
 /// or from a local tap table.
 class LogController extends ChangeNotifier {
-  LogController({required this.store, required this.clock});
+  LogController({
+    required this.store,
+    required this.clock,
+    LightSensor Function()? lightSensor,
+  }) : _capture = lightSensor == null ? null : LightCapture(store, clock, lightSensor);
 
   final LocalStore store;
   final Clock clock;
+
+  static const _lightSetting = 'auto_light';
+  final LightCapture? _capture;
+  bool _foreground = true;
+  bool? _lightEnabled;
+  bool get supportsLightSetting => _capture != null;
+  bool get lightEnabled => _lightEnabled == true;
+  bool lightSettingNotSaved = false;
+  LightReading? receiptLight;
+  bool lightNotSaved = false;
+  OperationId? _receiptOperation;
+
+  bool _ownsReceipt(DiaryOperation operation) =>
+      !_disposed &&
+      person?.id == operation.personId &&
+      _receiptOperation == operation.operationId;
+
+  void setLightEnabled(bool enabled) {
+    if (!enabled) _capture?.cancelAll();
+    try {
+      store.settings.write(_lightSetting, enabled ? '1' : '0');
+      _lightEnabled = enabled;
+      lightSettingNotSaved = false;
+    } catch (_) {
+      // Fail closed on this device for the session, even if persisting an opt-out failed.
+      _lightEnabled = false;
+      lightSettingNotSaved = true;
+    }
+    _notify();
+  }
+
+  void setForeground(bool active) {
+    _foreground = active;
+    if (!active) _capture?.cancelAll();
+  }
+
+  Future<CommitResult?> _applyLogOperation(
+    DiaryOperation operation,
+    bool retrying,
+  ) async {
+    receiptLight = null;
+    lightNotSaved = false;
+    _receiptOperation = operation.operationId;
+    final commit = store.apply(operation);
+    if (!retrying && !_disposed && _foreground && lightEnabled &&
+        (operation is StartEvent || operation is EndEvent || operation is EndAtWake ||
+         operation is StartInterruption || operation is ResumeSleep)) {
+      unawaited(_capture?.capture(operation, commit, (reading) {
+        if (!_ownsReceipt(operation)) return;
+        receiptLight = reading;
+        lightNotSaved = reading == null;
+        _notify();
+      }));
+    }
+    final result = await commit;
+    // Both the transaction and the light callback can finish after a switch or another tap. Only the current receipt may update the visible diary.
+    if (result is! Rejected && !_disposed && person?.id == operation.personId) {
+      await _refreshFromStore();
+    }
+    return _ownsReceipt(operation) ? result : null;
+  }
 
   Person? person;
   List<Person> people = const <Person>[];
@@ -116,6 +186,14 @@ class LogController extends ChangeNotifier {
       final loadedPerson = await store.ensureDefaultPerson();
       final loadedTypes = await store.ensureDefaultTypes();
       final loadedPeople = await store.people();
+      if (_capture != null && _lightEnabled == null) {
+        try {
+          _lightEnabled = (store.settings.read(_lightSetting) ?? '1') == '1';
+        } catch (_) {
+          _lightEnabled = false;
+          lightSettingNotSaved = true;
+        }
+      }
       final selectedId = store.settings.selectedPerson;
       var selected = loadedPerson;
       for (final candidate in loadedPeople) {
@@ -173,6 +251,9 @@ class LogController extends ChangeNotifier {
     store.settings.selectedPerson = personId;
     person = target;
     receipt = null;
+    _receiptOperation = null;
+    receiptLight = null;
+    lightNotSaved = false;
     pendingOperation = null;
     lastClosed = null;
     _promptQueue.clear();
@@ -432,15 +513,15 @@ class LogController extends ChangeNotifier {
         : const Saving();
     _notify();
     try {
-      final result = await store.apply(operation);
+      final result = await _applyLogOperation(operation, retrying);
       switch (result) {
+        case null:
+          return;
         case Committed():
         case AlreadyApplied():
-          await _refreshFromStore();
           receipt = Noted(savedText());
           pendingOperation = null;
         case RevisionConflict():
-          await _refreshFromStore();
           receipt = const Failed('This entry changed. Review history.');
           pendingOperation = null;
         case Rejected(:final issue):
@@ -448,6 +529,7 @@ class LogController extends ChangeNotifier {
           pendingOperation = null;
       }
     } catch (_) {
+      if (!_ownsReceipt(operation)) return;
       receipt = Failed(
         CircalogStrings.interruptionNotSaved(_operationTime(operation)),
       );
@@ -466,11 +548,12 @@ class LogController extends ChangeNotifier {
         : const Saving();
     _notify();
     try {
-      final result = await store.apply(operation);
+      final result = await _applyLogOperation(operation, retrying);
       switch (result) {
+        case null:
+          return;
         case Committed(:final event):
         case AlreadyApplied(:final event):
-          await _refreshFromStore();
           lastClosed = event;
           final typeName = _typeNameFor(event.typeId);
           receipt = Saved(
@@ -483,7 +566,6 @@ class LogController extends ChangeNotifier {
           );
           pendingOperation = null;
         case RevisionConflict():
-          await _refreshFromStore();
           receipt = const Failed('This entry changed. Review history.');
           pendingOperation = null;
         case Rejected(:final issue):
@@ -491,6 +573,7 @@ class LogController extends ChangeNotifier {
           pendingOperation = null;
       }
     } catch (_) {
+      if (!_ownsReceipt(operation)) return;
       receipt = Failed(CircalogStrings.endFailedReceipt(clockLabel(wake)));
     }
     _notify();
@@ -564,19 +647,12 @@ class LogController extends ChangeNotifier {
         : const Saving();
     _notify();
     try {
-      final result = await store.apply(operation);
+      final result = await _applyLogOperation(operation, retrying);
       switch (result) {
+        case null:
+          return;
         case Committed(:final event):
-          await _refreshFromStore();
-          if (isEnd) {
-            lastClosed = event;
-          }
-          receipt = Saved(event: event, text: _savedText(event, type, isEnd));
-          pendingOperation = null;
-          _rememberLastAction(operation, event);
-          await _queuePrompts(operation, event, type);
         case AlreadyApplied(:final event):
-          await _refreshFromStore();
           if (isEnd) {
             lastClosed = event;
           }
@@ -585,13 +661,13 @@ class LogController extends ChangeNotifier {
           _rememberLastAction(operation, event);
           await _queuePrompts(operation, event, type);
         case RevisionConflict():
-          await _refreshFromStore();
           receipt = const Failed('This entry changed. Review history.');
           pendingOperation = null;
         case Rejected(:final issue):
           receipt = Failed(issue.message);
       }
     } catch (_) {
+      if (!_ownsReceipt(operation)) return;
       receipt = Failed(
         isEnd
             ? CircalogStrings.endFailedReceipt(_operationTime(operation))
@@ -607,6 +683,7 @@ class LogController extends ChangeNotifier {
       return;
     }
     final records = await store.history(currentPerson.id);
+    if (_disposed || person?.id != currentPerson.id) return;
     final kindById = <String, EventTypeKind>{
       for (final type in types) type.id.value: type.kind,
     };
@@ -634,6 +711,7 @@ class LogController extends ChangeNotifier {
         lastClosed!.id,
       );
     }
+    if (_disposed || person?.id != currentPerson.id) return;
     _interruptions = interruptions;
     await _refreshTypes();
   }
@@ -693,6 +771,7 @@ class LogController extends ChangeNotifier {
         ),
       );
     }
+    if (!_ownsReceipt(operation)) return;
     _promptQueue.addAll(prompts);
     _notify();
   }
@@ -995,6 +1074,7 @@ class LogController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _capture?.cancelAll();
     super.dispose();
   }
 }

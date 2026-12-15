@@ -87,9 +87,11 @@ final class SqliteStore implements LocalStore {
   @override
   Future<List<Observation>> observationsFor(PersonId personId, {EventId? eventId}) async {
     final rows = _database.select(
-      'SELECT * FROM light_observations WHERE person_id = ? '
-      '${eventId == null ? '' : 'AND event_id = ? '}'
-      'ORDER BY received_utc, id',
+      'SELECT l.*, o.kind AS action FROM light_observations l '
+      'LEFT JOIN operations o ON o.operation_id = l.operation_id '
+      'WHERE l.person_id = ? '
+      '${eventId == null ? '' : 'AND l.event_id = ? '}'
+      'ORDER BY l.received_utc, l.id',
       [personId.value, if (eventId != null) eventId.value],
     );
     return rows.map(observationFromRow).toList(growable: false);

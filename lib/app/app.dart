@@ -15,6 +15,8 @@ import '../features/log/log_controller.dart';
 import '../features/log/log_screen.dart';
 import '../features/more/more_screen.dart';
 import '../features/more/profiles_screen.dart';
+import '../platform/light_sensor.dart';
+import '../platform/platform_light_sensor.dart';
 import 'navigation_shell.dart';
 import 'night_mode.dart';
 import 'strings.dart';
@@ -23,16 +25,23 @@ import 'theme.dart';
 /// The application root. It owns the durable store and the Log controller; the
 /// shell only lays out the four destinations.
 class CircalogApp extends StatefulWidget {
-  const CircalogApp({super.key, required this.databasePath});
+  const CircalogApp({
+    super.key,
+    required this.databasePath,
+    this.clock = const SystemClock(),
+    this.lightSensor = PlatformLightSensor.new,
+  });
 
   /// Absolute path of the durable local SQLite file used by the diary store.
   final String databasePath;
+  final Clock clock;
+  final LightSensor Function() lightSensor;
 
   @override
   State<CircalogApp> createState() => _CircalogAppState();
 }
 
-class _CircalogAppState extends State<CircalogApp> {
+class _CircalogAppState extends State<CircalogApp> with WidgetsBindingObserver {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
 
   /// The device-local Night setting lives above the shell so the whole app can
@@ -46,7 +55,13 @@ class _CircalogAppState extends State<CircalogApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     unawaited(_initialise());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _controller?.setForeground(state == AppLifecycleState.resumed);
   }
 
   Future<void> _initialise() async {
@@ -66,9 +81,12 @@ class _CircalogAppState extends State<CircalogApp> {
       _nightMode.loadFrom(store.settings);
       final controller = LogController(
         store: store,
-        clock: const SystemClock(),
+        clock: widget.clock,
+        lightSensor: widget.lightSensor,
       );
       await controller.load();
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      controller.setForeground(lifecycle == null || lifecycle == AppLifecycleState.resumed);
       if (!mounted) {
         controller.dispose();
         await store.close();
@@ -92,6 +110,7 @@ class _CircalogAppState extends State<CircalogApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _controller?.dispose();
     _nightMode.dispose();
     final store = _store;

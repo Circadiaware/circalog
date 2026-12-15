@@ -11,6 +11,7 @@ import '../../domain/graph_model.dart';
 import '../../domain/ids.dart';
 import '../../domain/instant.dart';
 import '../../domain/interruption.dart';
+import '../../domain/light.dart';
 import '../../domain/operation.dart';
 import '../../domain/person.dart';
 import '../../domain/question.dart';
@@ -86,6 +87,7 @@ class EditorController extends ChangeNotifier {
 
   /// Gaps and the latest correction preview. Flags are shown, never repaired.
   List<Interruption> interruptions = const <Interruption>[];
+  List<Observation> observations = const [];
   CorrectionPreview? correctionPreview;
   List<DiaryIssue> lastCorrectionIssues = const <DiaryIssue>[];
 
@@ -154,6 +156,7 @@ class EditorController extends ChangeNotifier {
       stageDrafts.clear();
       interruptions = await store.interruptionsFor(current.id);
       _validate();
+      observations = await store.observationsFor(person.id, eventId: current.id);
     } catch (_) {
       detailsError = CircalogStrings.detailsUnavailable;
     }

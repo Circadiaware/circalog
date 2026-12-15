@@ -43,11 +43,15 @@ final class Observation {
     required this.reading,
     this.eventId,
     this.operationId,
+    this.action,
   });
 
   final ObservationId id;
   final PersonId personId;
   final EventId? eventId;
   final OperationId? operationId;
+
+  /// Original tap kind joined from the immutable operation receipt.
+  final String? action;
   final LightReading reading;
 }

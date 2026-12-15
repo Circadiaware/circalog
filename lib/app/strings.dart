@@ -2,6 +2,12 @@
 /// scattering literals.
 abstract final class CircalogStrings {
   static const String appTitle = 'Circalog';
+  static const String autoLightOn = 'Auto lux: on';
+  static const String autoLightOff = 'Auto lux: off';
+  static const String autoLightHint = 'Measure ambient light when logging now on this device';
+  static const String lightSettingError = 'Auto lux off for now. Could not save setting.';
+  static const String lightSaveError = 'Light reading not saved';
+  static const String lightObservations = 'Ambient light at recorded taps';
 
   static const String log = 'Log';
   static const String history = 'History';

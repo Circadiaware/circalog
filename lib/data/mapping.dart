@@ -34,6 +34,7 @@ Observation observationFromRow(Map<String, Object?> row) {
     personId: PersonId.fromJson(row['person_id']),
     eventId: row['event_id'] == null ? null : EventId.fromJson(row['event_id']),
     operationId: row['operation_id'] == null ? null : OperationId.fromJson(row['operation_id']),
+    action: row['action'] as String?,
     reading: lux == null
         ? LightReading.missing(LightStatus.values.byName(row['status']! as String), source: source, received: received, sampled: sampled)
         : LightReading.measured(source: source, lux: lux, received: received, sampled: sampled),
