@@ -20,6 +20,7 @@ import 'import_service.dart';
 import 'legacy_import.dart';
 import 'local_store.dart';
 import 'mapping.dart';
+import 'reset_service.dart';
 import 'schema.dart';
 import 'settings_store.dart';
 
@@ -33,6 +34,7 @@ final class SqliteStore implements LocalStore {
   ExportService get exports => ExportService(_database);
   ImportService get imports => ImportService(_database);
   LegacyImport get legacy => LegacyImport(_database);
+  ResetService get reset => ResetService(_database);
   final _observedEntries = StreamController<(PersonId, EventId)>.broadcast();
   static const _writerLimit = Duration(seconds: 5);
 
@@ -48,6 +50,7 @@ final class SqliteStore implements LocalStore {
     final database = sqlite3.open(path);
     try {
       database.execute('PRAGMA foreign_keys = ON');
+      database.execute('PRAGMA secure_delete = ON');
       database.execute('PRAGMA journal_mode = WAL');
       database.execute('PRAGMA synchronous = FULL');
       _restoreWriterLimit(database);

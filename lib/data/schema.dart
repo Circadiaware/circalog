@@ -6,8 +6,8 @@ import '../domain/event_type.dart';
 import '../domain/ids.dart';
 import 'mapping.dart';
 
-/// Version 10 keeps recovery and explicit owner mappings local to a device.
-const int currentSchemaVersion = 10;
+/// Version 11 adds the local participant binding boundary. No key material belongs in an exchange file.
+const int currentSchemaVersion = 11;
 
 /// Seed definitions. Markers live in schema_meta so a one-time seed is never
 /// repeated and deleted or renamed definitions are not resurrected.
@@ -81,6 +81,15 @@ void migrateToLatest(Database database, {int? targetVersion}) {
           break;
         case 10:
           _migrateTo10(database);
+          break;
+        case 11:
+          database.execute('''
+            CREATE TABLE local_pairings (
+              person_id TEXT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+              peer_id TEXT NOT NULL, key_handle TEXT NOT NULL,
+              PRIMARY KEY(person_id, peer_id)
+            ) STRICT
+          ''');
           break;
         default:
           throw StateError('No migration is defined to version $next.');

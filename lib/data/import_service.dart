@@ -47,13 +47,13 @@ extension ImportChanges on ImportCounts {
 typedef Difference = ({String title, String local, String incoming});
 
 // data_version detects other connections; total_changes detects this connection's own commits (and conservatively refuses after a rollback). Both are meaningful only on the exact connection that staged the review.
-typedef _Stamp = (int, int);
-_Stamp _stamp(Database db) => (
+typedef DiaryStamp = (int, int);
+DiaryStamp diaryStamp(Database db) => (
   db.select('PRAGMA data_version').single.values.single as int,
   db.select('SELECT total_changes()').single.values.single as int,
 );
-void _check(Database db, _Stamp expected) {
-  if (_stamp(db) != expected) {
+void checkDiary(Database db, DiaryStamp expected) {
+  if (diaryStamp(db) != expected) {
     throw const ReviewRequired(
       'This diary changed. Open the file again and review the new preview.',
     );
@@ -73,7 +73,7 @@ final class ImportService {
 
   StagedImport stage(Uint8List bytes) {
     final file = PortableSnapshot.verify(bytes);
-    final stamp = _stamp(_db);
+    final stamp = diaryStamp(_db);
     final people = _db
         .select('SELECT * FROM persons ORDER BY created_at_utc,id')
         .map(personFromRow)
@@ -144,14 +144,14 @@ final class StagedImport {
     this.warnings,
   );
   final Database _db;
-  final _Stamp _stampAtReview;
+  final DiaryStamp _stampAtReview;
   final PortableSnapshot file;
   final List<Person> owners, localPeople;
   final List<String> warnings;
 
   /// A missing choice is not consent. An explicit null means keep separate using the original stable ID.
   ImportPreview importPreview(Map<PersonId, PersonId?> choices) {
-    _check(_db, _stampAtReview);
+    checkDiary(_db, _stampAtReview);
     if (choices.length != owners.length ||
         owners.any((p) => !choices.containsKey(p.id))) {
       throw const ReviewRequired('Choose a destination for each person.');
@@ -189,7 +189,7 @@ final class StagedImport {
       final differences = _differences(copy)
           .where((d) => !before.contains(d))
           .toList();
-      _check(_db, _stampAtReview);
+      checkDiary(_db, _stampAtReview);
       return ImportPreview._(
         this,
         Map.unmodifiable(mapping),
@@ -224,7 +224,7 @@ final class ImportPreview {
     _spent = true;
     final db = stage._db;
     transaction(db, () {
-      _check(db, stage._stampAtReview);
+      checkDiary(db, stage._stampAtReview);
       if (!counts.hasChanges) return;
       final copy = ExportService(db)
           .snapshotInTransaction(ExportScope.household);

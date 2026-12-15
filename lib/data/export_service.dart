@@ -66,6 +66,7 @@ void _createPortableSchema(Database db) {
     DROP TABLE change_log;
     DROP TABLE owner_mappings;
     DROP TABLE import_recovery;
+    DROP TABLE local_pairings;
     CREATE TABLE manifest(scope TEXT NOT NULL, counts TEXT NOT NULL) STRICT;
   ''');
 }
@@ -94,7 +95,7 @@ final class PortableSnapshot {
   final Uint8List bytes;
   final ExportScope scope;
   final Map<String, int> counts;
-  static const version = 10;
+  static const version = 11;
   static const maxBytes = 32 * 1024 * 1024;
 
   static PortableSnapshot verify(Uint8List input) {
@@ -188,7 +189,7 @@ final class ExportService {
         transaction(out, () {
           final counts = <String, int>{};
           final required = scope == ExportScope.person
-              ? _references(_source, personId!.value)
+              ? referencedDefinitions(_source, personId!.value)
               : null;
           for (final table in portableTables) {
             final columns = out
@@ -245,7 +246,7 @@ final class ExportService {
   }
 }
 
-Set<DefinitionKey> _references(Database db, String person) {
+Set<DefinitionKey> referencedDefinitions(Database db, String person) {
   final keys = <DefinitionKey>{};
   for (final row in db.select(
     'SELECT e.type_id, r.details_json FROM events e LEFT JOIN event_revisions r ON e.id=r.event_id WHERE e.person_id=?',
@@ -319,7 +320,7 @@ void _validate(Database db, ExportScope scope) {
     );
   }
   if (scope == ExportScope.person) {
-    final required = _references(db, people.single['id'] as String);
+    final required = referencedDefinitions(db, people.single['id'] as String);
     _require(required.length == heads.length && heads.containsAll(required));
   }
   final events = {
