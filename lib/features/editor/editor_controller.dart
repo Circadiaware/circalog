@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../../app/format.dart';
@@ -11,6 +13,7 @@ import '../../domain/graph_model.dart';
 import '../../domain/ids.dart';
 import '../../domain/instant.dart';
 import '../../domain/interruption.dart';
+import '../../domain/light.dart';
 import '../../domain/operation.dart';
 import '../../domain/person.dart';
 import '../../domain/question.dart';
@@ -86,6 +89,10 @@ class EditorController extends ChangeNotifier {
 
   /// Gaps and the latest correction preview. Flags are shown, never repaired.
   List<Interruption> interruptions = const <Interruption>[];
+  List<Observation> observations = const [];
+  StreamSubscription<void>? _observationChanges;
+  int _observationRequest = 0;
+  bool _disposed = false;
   CorrectionPreview? correctionPreview;
   List<DiaryIssue> lastCorrectionIssues = const <DiaryIssue>[];
 
@@ -154,11 +161,39 @@ class EditorController extends ChangeNotifier {
       stageDrafts.clear();
       interruptions = await store.interruptionsFor(current.id);
       _validate();
+      if (_disposed) return;
+      _observationChanges ??= store
+          .observationChanges(person.id, event.id)
+          .listen((_) => _loadObservations(live: true));
+      await _loadObservations(live: false);
     } catch (_) {
       detailsError = CircalogStrings.detailsUnavailable;
     }
     detailsLoading = false;
-    notifyListeners();
+    if (!_disposed) notifyListeners();
+  }
+
+  // Refresh only read-only rows. Reloading all details here would replace the unsaved note, answers, tags and stages. A slow snapshot must never displace a newer one.
+  Future<void> _loadObservations({required bool live}) async {
+    final request = ++_observationRequest;
+    try {
+      final rows = await store.observationsFor(person.id, eventId: event.id);
+      if (_disposed || request != _observationRequest) return;
+      final selected = store.settings.selectedPerson;
+      if (selected != null && selected != person.id) return;
+      observations = rows;
+    } catch (_) {
+      if (_disposed || request != _observationRequest) return;
+      detailsError = CircalogStrings.detailsUnavailable;
+    }
+    if (live) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    unawaited(_observationChanges?.cancel());
+    super.dispose();
   }
 
   final List<Instant> _undoStack = <Instant>[];

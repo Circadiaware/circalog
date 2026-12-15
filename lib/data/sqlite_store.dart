@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -9,6 +10,7 @@ import '../domain/ids.dart';
 import '../domain/instant.dart';
 import '../domain/correction.dart';
 import '../domain/interruption.dart';
+import '../domain/light.dart';
 import '../domain/operation.dart';
 import '../domain/person.dart';
 import '../domain/question.dart';
@@ -25,6 +27,12 @@ final class SqliteStore implements LocalStore {
   SqliteStore._(this._database);
 
   final Database _database;
+  final _observedEntries = StreamController<(PersonId, EventId)>.broadcast();
+  static const _writerLimit = Duration(seconds: 5);
+
+  static void _restoreWriterLimit(Database database) {
+    database.execute('PRAGMA busy_timeout = ${_writerLimit.inMilliseconds}');
+  }
 
   static Future<SqliteStore> open(String path) async {
     final file = File(path);
@@ -32,12 +40,17 @@ final class SqliteStore implements LocalStore {
     // futures, which matters for widget tests under a fake-async zone.
     file.parent.createSync(recursive: true);
     final database = sqlite3.open(path);
-    database.execute('PRAGMA foreign_keys = ON');
-    database.execute('PRAGMA journal_mode = WAL');
-    database.execute('PRAGMA synchronous = FULL');
-    database.execute('PRAGMA busy_timeout = 5000');
-    migrateToLatest(database);
-    return SqliteStore._(database);
+    try {
+      database.execute('PRAGMA foreign_keys = ON');
+      database.execute('PRAGMA journal_mode = WAL');
+      database.execute('PRAGMA synchronous = FULL');
+      _restoreWriterLimit(database);
+      migrateToLatest(database);
+      return SqliteStore._(database);
+    } catch (_) {
+      database.close();
+      rethrow;
+    }
   }
 
   @override
@@ -50,6 +63,54 @@ final class SqliteStore implements LocalStore {
   @override
   Future<void> close() async {
     _database.close();
+    await _observedEntries.close();
+  }
+
+  @override
+  Stream<void> observationChanges(PersonId personId, EventId eventId) =>
+      _observedEntries.stream.where((entry) => entry == (personId, eventId));
+
+  @override
+  Future<void> saveObservation(Observation observation) async {
+    final reading = observation.reading;
+    final sampled = reading.sampled;
+    final received = reading.received;
+    // A single atomic insert, independent of the already committed event. Never wait behind a competing writer for an optional observation.
+    _database.execute('PRAGMA busy_timeout = 0');
+    try {
+      _database.execute('''
+        INSERT INTO light_observations (
+          id, person_id, event_id, operation_id, source, status, lux,
+          sampled_utc, sampled_offset_minutes, sampled_zone,
+          received_utc, received_offset_minutes, received_zone
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO NOTHING
+      ''', [
+        observation.id.value, observation.personId.value, observation.eventId?.value,
+        observation.operationId?.value, reading.source, reading.status.name, reading.lux,
+        sampled?.utc.toIso8601String(), sampled?.offsetMinutes, sampled?.zoneName,
+        received.utc.toIso8601String(), received.offsetMinutes, received.zoneName,
+      ]);
+      final eventId = observation.eventId;
+      if (eventId != null && _database.updatedRows == 1) {
+        _observedEntries.add((observation.personId, eventId));
+      }
+    } finally {
+      _restoreWriterLimit(_database);
+    }
+  }
+
+  @override
+  Future<List<Observation>> observationsFor(PersonId personId, {EventId? eventId}) async {
+    final rows = _database.select(
+      'SELECT l.*, o.kind AS action FROM light_observations l '
+      'LEFT JOIN operations o ON o.operation_id = l.operation_id '
+      'WHERE l.person_id = ? '
+      '${eventId == null ? '' : 'AND l.event_id = ? '}'
+      'ORDER BY l.received_utc, l.id',
+      [personId.value, if (eventId != null) eventId.value],
+    );
+    return rows.map(observationFromRow).toList(growable: false);
   }
 
   @override
@@ -170,7 +231,23 @@ final class SqliteStore implements LocalStore {
 
   @override
   Future<CommitResult> apply(DiaryOperation operation) async {
-    _database.execute('BEGIN IMMEDIATE');
+    // SQLite's busy handler sleeps on the calling isolate. Yield between failed lock attempts so native replies, timeouts and cancellation can run during contention. Never yield inside a transaction or replay a write.
+    final waiting = Stopwatch()..start();
+    while (true) {
+      _database.execute('PRAGMA busy_timeout = 0');
+      try {
+        _database.execute('BEGIN IMMEDIATE');
+        break;
+      } on SqliteException catch (error) {
+        if (error.resultCode != SqlError.SQLITE_BUSY ||
+            waiting.elapsed >= _writerLimit) {
+          rethrow;
+        }
+      } finally {
+        _restoreWriterLimit(_database);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
     try {
       final receipt = _receiptFor(operation.operationId);
       if (receipt != null) {

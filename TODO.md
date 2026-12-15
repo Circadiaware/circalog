@@ -1,5 +1,12 @@
 # TODO
 
+## M7 measured light verification
+
+* [ ] With an authorized sensor-equipped phone, check [fresh readings and their limits](docs/decisions/0009-m7-evidence.md) on a synthetic diary. Change the illumination between Start and End, compare the sample and receipt clocks, then correct Start and reopen. Check that opting out and leaving the app end listening. An emulator reading does not establish physical illuminance or accuracy.
+* [ ] On a sensor-equipped Windows desktop and on Linux with the system ambient-light service, run the same journey. On Linux, check GNOME and KDE on X11 and native Wayland, a fresh change in lux, relative units, silence, denied access, overlapping requests and claim release. On iOS and macOS, check the unavailable path on native builds; revisit capture only with an applicable public, foreground, one-shot lux source.
+* [ ] When the pinned pre-packaging database library is available through an authorized cache, run the stock Android build and check the packaged ABI and native Coffee journey. The emulator checks used verified, previously packaged x86_64 bytes for a debug-only input.
+* [ ] Check the Log toggle, confirmation, Night speech and correction with system text scaling, native rotation, keyboard and screen readers. Use the same entry before and after the edit.
+
 ## M6 native verification
 
 * [ ] Before claiming native coverage beyond the Windows and Android integration runners, repeat the [populated Graphs → Analysis correction](docs/decisions/0008-m6-evidence.md) on iOS, macOS and Linux (X11 and Wayland). Prioritize the phone path and verify that the saved end survives reopening.

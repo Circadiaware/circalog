@@ -8,6 +8,7 @@ import '../../app/semantics.dart';
 import '../../app/strings.dart';
 import '../../domain/question.dart';
 import '../../domain/stage.dart';
+import '../light/light_capture.dart';
 import 'editor_controller.dart';
 
 /// The shared editor. The start is editable with a fixed end; tags, note,
@@ -328,6 +329,15 @@ class _EventEditorState extends State<EventEditor> {
                   ),
                 ),
               ),
+              if (controller.observations.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(CircalogStrings.lightObservations, style: Theme.of(context).textTheme.titleSmall),
+                for (final observation in controller.observations)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(lightDetails(observation)),
+                  ),
+              ],
               if (controller.issue != null) ...<Widget>[
                 const SizedBox(height: 12),
                 Text(

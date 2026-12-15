@@ -206,6 +206,7 @@ class AnalysisController extends ChangeNotifier {
       });
       tagsByEvent = Map.unmodifiable({for (final id in visible) id: tags[id]!});
       disputedIds = Set<EventId>.unmodifiable(disputed);
+      _lightReadingCheck = null;
       _sessionLinks = List.unmodifiable(links.values);
       _rebuildDerived();
       loading = false;
@@ -222,6 +223,7 @@ class AnalysisController extends ChangeNotifier {
       return;
     }
     view = next;
+    _lightReadingCheck = null;
     notifyListeners();
   }
 
@@ -307,5 +309,19 @@ class AnalysisController extends ChangeNotifier {
                 (typeFor(event.typeId)?.name.toLowerCase() == 'light therapy')))
           event,
     ];
+  }
+
+  Future<bool>? _lightReadingCheck;
+
+  /// Only check the selected series when the light view is opened. Stop at the first measurement, including zero; a missing status cannot establish one.
+  Future<bool> get hasLightSessionReading =>
+      _lightReadingCheck ??= _checkLightSessions();
+
+  Future<bool> _checkLightSessions() async {
+    for (final event in lightSessions) {
+      final observations = await store.observationsFor(person.id, eventId: event.id);
+      if (observations.any((row) => row.reading.lux != null)) return true;
+    }
+    return false;
   }
 }

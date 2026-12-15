@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../../app/format.dart';
@@ -9,11 +11,14 @@ import '../../domain/event_type.dart';
 import '../../domain/ids.dart';
 import '../../domain/instant.dart';
 import '../../domain/interruption.dart';
+import '../../domain/light.dart';
 import '../../domain/operation.dart';
 import '../../domain/person.dart';
 import '../../domain/question.dart';
 import '../../domain/type_order.dart';
 import '../../domain/undo.dart';
+import '../../platform/light_sensor.dart';
+import '../light/light_capture.dart';
 
 sealed class LogReceipt {
   const LogReceipt();
@@ -58,6 +63,24 @@ final class Noted extends LogReceipt {
   final String text;
 }
 
+/// Keep the accepted operation and its receipt together until the store resolves it. Retry must not reconstruct an action from a possibly changed tile.
+final class _LogWrite {
+  _LogWrite({
+    required this.operation,
+    required this.label,
+    required this.failure,
+    required this.onSaved,
+    this.promptType,
+  });
+
+  final DiaryOperation operation;
+  final String label;
+  final String failure;
+  final LogReceipt Function(EventRecord) onSaved;
+  final EventType? promptType;
+  LogReceipt status = const Saving();
+}
+
 class _LastAction {
   _LastAction({
     required this.event,
@@ -74,10 +97,73 @@ class _LastAction {
 /// then refreshes from the store. It never derives the active tile from a timer
 /// or from a local tap table.
 class LogController extends ChangeNotifier {
-  LogController({required this.store, required this.clock});
+  LogController({
+    required this.store,
+    required this.clock,
+    LightSensor Function()? lightSensor,
+  }) : _capture = lightSensor == null ? null : LightCapture(store, clock, lightSensor);
 
   final LocalStore store;
   final Clock clock;
+
+  static const _lightSetting = 'auto_light';
+  final LightCapture? _capture;
+  bool _foreground = true;
+  bool? _lightEnabled;
+  bool get supportsLightSetting => _capture != null;
+  bool get lightEnabled => _lightEnabled == true;
+  bool lightSettingNotSaved = false;
+  LightReading? receiptLight;
+  bool lightNotSaved = false;
+  OperationId? _receiptOperation;
+
+  bool _ownsReceipt(DiaryOperation operation) =>
+      !_disposed &&
+      person?.id == operation.personId &&
+      _receiptOperation == operation.operationId;
+
+  void setLightEnabled(bool enabled) {
+    if (!enabled) _capture?.cancelAll();
+    try {
+      store.settings.write(_lightSetting, enabled ? '1' : '0');
+      _lightEnabled = enabled;
+      lightSettingNotSaved = false;
+    } catch (_) {
+      // Fail closed on this device for the session, even if persisting an opt-out failed.
+      _lightEnabled = false;
+      lightSettingNotSaved = true;
+    }
+    _notify();
+  }
+
+  void setForeground(bool active) {
+    _foreground = active;
+    if (!active) _capture?.cancelAll();
+  }
+
+  Future<CommitResult> _applyLogOperation(
+    DiaryOperation operation,
+    bool retrying,
+  ) async {
+    // apply() may enter SQLite synchronously. Queue it now so capture dispatches readOnce on this tap's stack, without waiting for a sensor reply before saving.
+    final commit = Future<CommitResult>.microtask(() => store.apply(operation));
+    if (!retrying && !_disposed && _foreground && lightEnabled &&
+        (operation is StartEvent || operation is EndEvent || operation is EndAtWake ||
+         operation is StartInterruption || operation is ResumeSleep)) {
+      unawaited(_capture?.capture(operation, commit, (reading) {
+        if (!_ownsReceipt(operation)) return;
+        receiptLight = reading;
+        lightNotSaved = reading == null;
+        _notify();
+      }));
+    }
+    final result = await commit;
+    // The selected person controls presentation, never whether a write can be recovered.
+    if (result is! Rejected && !_disposed && person?.id == operation.personId) {
+      await _refreshFromStore();
+    }
+    return result;
+  }
 
   Person? person;
   List<Person> people = const <Person>[];
@@ -87,8 +173,15 @@ class LogController extends ChangeNotifier {
   /// The most recent committed entries for the selected person, newest first.
   /// The wide Log shows them beside the tiles; narrow Log ignores them.
   List<EventRecord> recentEvents = const <EventRecord>[];
-  LogReceipt? receipt;
-  DiaryOperation? pendingOperation;
+  final _writes = <PersonId, _LogWrite>{};
+  _LogWrite? get _pending => _writes[person?.id];
+  DiaryOperation? get pendingOperation => _pending?.operation;
+  String? get pendingLabel => _pending?.label;
+  LogReceipt? _receipt;
+  LogReceipt? get receipt => _pending?.status ?? _receipt;
+  bool get canSubmit => _pending == null && pendingUndoDifference == null;
+  bool get isSaving => receipt is Saving || receipt is RetryPending;
+  bool needsRetry(PersonId id) => _writes[id]?.status is Failed;
   EventRecord? lastClosed;
   final List<QuestionPrompt> _promptQueue = <QuestionPrompt>[];
   Map<EventId, List<Interruption>> _interruptions =
@@ -116,6 +209,14 @@ class LogController extends ChangeNotifier {
       final loadedPerson = await store.ensureDefaultPerson();
       final loadedTypes = await store.ensureDefaultTypes();
       final loadedPeople = await store.people();
+      if (_capture != null && _lightEnabled == null) {
+        try {
+          _lightEnabled = (store.settings.read(_lightSetting) ?? '1') == '1';
+        } catch (_) {
+          _lightEnabled = false;
+          lightSettingNotSaved = true;
+        }
+      }
       final selectedId = store.settings.selectedPerson;
       var selected = loadedPerson;
       for (final candidate in loadedPeople) {
@@ -172,8 +273,10 @@ class LogController extends ChangeNotifier {
     }
     store.settings.selectedPerson = personId;
     person = target;
-    receipt = null;
-    pendingOperation = null;
+    _receipt = null;
+    _receiptOperation = pendingOperation?.operationId;
+    receiptLight = null;
+    lightNotSaved = false;
     lastClosed = null;
     _promptQueue.clear();
     _lastAction = null;
@@ -346,7 +449,21 @@ class LogController extends ChangeNotifier {
       wake: at,
       expectedRevision: event.revisionId,
     );
-    await _commitEndAtWake(operation, wake: at);
+    final time = clockLabel(at);
+    await _submit(_LogWrite(
+      operation: operation,
+      label: CircalogStrings.endAtWake,
+      failure: CircalogStrings.endFailedReceipt(time),
+      onSaved: (saved) {
+        lastClosed = saved;
+        return Saved(
+          event: saved,
+          text: CircalogStrings.endedAtWakeReceipt(
+            person!.displayName, _typeNameFor(saved.typeId), time,
+          ),
+        );
+      },
+    ));
   }
 
   /// Adds a dated interruption selected by the person.
@@ -423,180 +540,100 @@ class LogController extends ChangeNotifier {
 
   Future<void> _commitInterruption(
     DiaryOperation operation,
-    String Function() savedText, {
-    bool retrying = false,
-  }) async {
-    pendingOperation = operation;
-    receipt = retrying
-        ? RetryPending(CircalogStrings.retryingReceipt(_operationTime(operation)))
-        : const Saving();
-    _notify();
-    try {
-      final result = await store.apply(operation);
-      switch (result) {
-        case Committed():
-        case AlreadyApplied():
-          await _refreshFromStore();
-          receipt = Noted(savedText());
-          pendingOperation = null;
-        case RevisionConflict():
-          await _refreshFromStore();
-          receipt = const Failed('This entry changed. Review history.');
-          pendingOperation = null;
-        case Rejected(:final issue):
-          receipt = Failed(issue.message);
-          pendingOperation = null;
-      }
-    } catch (_) {
-      receipt = Failed(
-        CircalogStrings.interruptionNotSaved(_operationTime(operation)),
-      );
-    }
-    _notify();
-  }
-
-  Future<void> _commitEndAtWake(
-    EndAtWake operation, {
-    required Instant wake,
-    bool retrying = false,
-  }) async {
-    pendingOperation = operation;
-    receipt = retrying
-        ? RetryPending(CircalogStrings.retryingReceipt(clockLabel(wake)))
-        : const Saving();
-    _notify();
-    try {
-      final result = await store.apply(operation);
-      switch (result) {
-        case Committed(:final event):
-        case AlreadyApplied(:final event):
-          await _refreshFromStore();
-          lastClosed = event;
-          final typeName = _typeNameFor(event.typeId);
-          receipt = Saved(
-            event: event,
-            text: CircalogStrings.endedAtWakeReceipt(
-              person?.displayName ?? '',
-              typeName,
-              clockLabel(wake),
-            ),
-          );
-          pendingOperation = null;
-        case RevisionConflict():
-          await _refreshFromStore();
-          receipt = const Failed('This entry changed. Review history.');
-          pendingOperation = null;
-        case Rejected(:final issue):
-          receipt = Failed(issue.message);
-          pendingOperation = null;
-      }
-    } catch (_) {
-      receipt = Failed(CircalogStrings.endFailedReceipt(clockLabel(wake)));
-    }
-    _notify();
-  }
-
-  /// The interruption paths never queue entry questions.
-  Future<void> retry() async {
-    final operation = pendingOperation;
-    if (operation == null) {
-      return;
-    }
-    switch (operation) {
-      case StartEvent():
-      case EndEvent():
-        final type = _typeFor(operation);
-        if (type == null) {
-          return;
-        }
-        await _commit(
-          operation,
-          type,
-          isEnd: operation is EndEvent,
-          retrying: true,
-        );
-      case EndAtWake():
-        await _commitEndAtWake(
-          operation,
-          wake: operation.wake,
-          retrying: true,
-        );
-      case StartInterruption():
-        await _commitInterruption(
-          operation,
-          () => CircalogStrings.interruptionStarted(
-            clockLabel(operation.start),
-          ),
-          retrying: true,
-        );
-      case ResumeSleep():
-        await _commitInterruption(
-          operation,
-          () => CircalogStrings.interruptionResumed(
-            clockLabel(operation.end),
-          ),
-          retrying: true,
-        );
-      case AddInterruption():
-        final text = operation.placementUnknown
-            ? CircalogStrings.interruptionUnknownSaved(
-                operation.durationMinutes ?? 0,
-              )
-            : CircalogStrings.interruptionSaved(
-                clockLabel(operation.start!),
-                clockLabel(operation.end!),
-              );
-        await _commitInterruption(operation, () => text, retrying: true);
-      default:
-        return;
-    }
+    String Function() savedText,
+  ) {
+    return _submit(_LogWrite(
+      operation: operation,
+      label: switch (operation) {
+        StartInterruption() => CircalogStrings.startInterruption,
+        ResumeSleep() => CircalogStrings.resumeSleep,
+        _ => CircalogStrings.addInterruption,
+      },
+      failure: CircalogStrings.interruptionNotSaved(_operationTime(operation)),
+      onSaved: (_) => Noted(savedText()),
+    ));
   }
 
   Future<void> _commit(
     DiaryOperation operation,
     EventType type, {
     required bool isEnd,
-    bool retrying = false,
-  }) async {
-    pendingOperation = operation;
-    receipt = retrying
-        ? RetryPending(CircalogStrings.retryingReceipt(_operationTime(operation)))
-        : const Saving();
-    _notify();
-    try {
-      final result = await store.apply(operation);
-      switch (result) {
-        case Committed(:final event):
-          await _refreshFromStore();
-          if (isEnd) {
-            lastClosed = event;
-          }
-          receipt = Saved(event: event, text: _savedText(event, type, isEnd));
-          pendingOperation = null;
-          _rememberLastAction(operation, event);
-          await _queuePrompts(operation, event, type);
-        case AlreadyApplied(:final event):
-          await _refreshFromStore();
-          if (isEnd) {
-            lastClosed = event;
-          }
-          receipt = Saved(event: event, text: _savedText(event, type, isEnd));
-          pendingOperation = null;
-          _rememberLastAction(operation, event);
-          await _queuePrompts(operation, event, type);
-        case RevisionConflict():
-          await _refreshFromStore();
-          receipt = const Failed('This entry changed. Review history.');
-          pendingOperation = null;
-        case Rejected(:final issue):
-          receipt = Failed(issue.message);
-      }
-    } catch (_) {
-      receipt = Failed(
-        isEnd
-            ? CircalogStrings.endFailedReceipt(_operationTime(operation))
-            : CircalogStrings.failedReceipt(_operationTime(operation)),
+  }) {
+    final time = _operationTime(operation);
+    return _submit(_LogWrite(
+      operation: operation,
+      label: isEnd ? CircalogStrings.endType(type.name) : type.name,
+      failure: isEnd
+          ? CircalogStrings.endFailedReceipt(time)
+          : CircalogStrings.failedReceipt(time),
+      onSaved: (event) {
+        if (isEnd) lastClosed = event;
+        _rememberLastAction(operation, event);
+        return Saved(event: event, text: _savedText(event, type, isEnd));
+      },
+      promptType: type,
+    ));
+  }
+
+  Future<void> retry() async {
+    final write = _pending;
+    if (write == null || write.status is! Failed) return;
+    await _submit(write, retrying: true);
+  }
+
+  Future<void> _submit(_LogWrite write, {bool retrying = false}) async {
+    final operation = write.operation;
+    if (_disposed || person?.id != operation.personId) return;
+    // Claim the slot before notifying listeners or yielding to SQLite. Only Retry may reuse it; optional readings do not hold it.
+    if (!retrying && !canSubmit) return;
+    _writes[operation.personId] = write;
+    _receipt = null;
+    _receiptOperation = operation.operationId;
+    receiptLight = null;
+    lightNotSaved = false;
+    if (retrying) {
+      final time = _operationTime(operation);
+      write.status = RetryPending(
+        time.isEmpty ? CircalogStrings.retrying : CircalogStrings.retryingReceipt(time),
       );
+    }
+    _notify();
+    CommitResult? result;
+    try {
+      result = await _applyLogOperation(operation, retrying);
+    } catch (_) {
+      // The store may have committed before losing the acknowledgement. Reuse its idempotency key even if this profile is no longer visible.
+    }
+    if (result == null || result is Rejected && result.issue.field == 'store') {
+      write.status = Failed(write.failure);
+      _notify();
+      return;
+    }
+    // Validation refusals need corrected input, not a retry of the same invalid operation.
+    _writes.remove(operation.personId);
+    if (!_ownsReceipt(operation)) return;
+    switch (result) {
+      case Committed(:final event):
+      case AlreadyApplied(:final event):
+        final saved = write.onSaved(event);
+        _receipt = saved;
+        _notify();
+        final type = write.promptType;
+        if (saved is Saved && type != null && _ownsReceipt(operation)) {
+          try {
+            await _queuePrompts(operation, event, type);
+          } catch (_) {
+            // Optional questions must never turn a confirmed entry into a second save attempt.
+            if (!_ownsReceipt(operation)) return;
+            _receipt = Saved(event: event, text: '${saved.text} · ${CircalogStrings.detailsUnavailable}');
+            _notify();
+          }
+        }
+        return;
+      case RevisionConflict():
+        _receipt = const Failed(CircalogStrings.changedElsewhere);
+      case Rejected(:final issue):
+        _receipt = Failed(issue.message);
     }
     _notify();
   }
@@ -607,6 +644,7 @@ class LogController extends ChangeNotifier {
       return;
     }
     final records = await store.history(currentPerson.id);
+    if (_disposed || person?.id != currentPerson.id) return;
     final kindById = <String, EventTypeKind>{
       for (final type in types) type.id.value: type.kind,
     };
@@ -634,6 +672,7 @@ class LogController extends ChangeNotifier {
         lastClosed!.id,
       );
     }
+    if (_disposed || person?.id != currentPerson.id) return;
     _interruptions = interruptions;
     await _refreshTypes();
   }
@@ -693,6 +732,7 @@ class LogController extends ChangeNotifier {
         ),
       );
     }
+    if (!_ownsReceipt(operation)) return;
     _promptQueue.addAll(prompts);
     _notify();
   }
@@ -752,15 +792,17 @@ class LogController extends ChangeNotifier {
   /// writes when the entry changed; [pendingUndoDifference] must be shown and
   /// [confirmUndo] called first.
   Future<void> undoLastStep() async {
+    if (!canSubmit) return;
     final action = _lastAction;
     if (action == null) {
-      receipt = const Failed(CircalogStrings.nothingToUndo);
+      _receipt = const Failed(CircalogStrings.nothingToUndo);
       _notify();
       return;
     }
     final current = await store.eventById(action.event.id);
+    if (!canSubmit || !identical(action, _lastAction)) return;
     if (current == null) {
-      receipt = const Failed(CircalogStrings.nothingToUndo);
+      _receipt = const Failed(CircalogStrings.nothingToUndo);
       _notify();
       return;
     }
@@ -774,9 +816,9 @@ class LogController extends ChangeNotifier {
     );
     switch (decision) {
       case UndoExpired(:final windowMinutes):
-        receipt = Failed(CircalogStrings.undoExpired(windowMinutes));
+        _receipt = Failed(CircalogStrings.undoExpired(windowMinutes));
       case UndoBlocked(:final reason):
-        receipt = Failed(reason);
+        _receipt = Failed(reason);
       case UndoAvailable(:final requiresConfirmation, :final difference):
         if (requiresConfirmation) {
           _pendingUndoCurrent = current;
@@ -830,26 +872,21 @@ class LogController extends ChangeNotifier {
             eventId: current.id,
             expectedRevision: current.revisionId,
           );
-    final result = await store.apply(operation);
-    switch (result) {
-      case Committed(:final event):
-      case AlreadyApplied(:final event):
+    await _submit(_LogWrite(
+      operation: operation,
+      label: '${CircalogStrings.undo} ${_typeNameFor(current.typeId)}',
+      failure: CircalogStrings.notSavedNoTime,
+      onSaved: (event) {
         _lastAction = null;
         _promptQueue.clear();
-        pendingUndoDifference = null;
-        await _refreshFromStore();
         final typeName = _typeNameFor(event.typeId);
-        receipt = Undone(
+        return Undone(
           kind == UndoActionKind.end
               ? CircalogStrings.undoEnded(typeName)
               : CircalogStrings.undoStarted(typeName),
         );
-      case RevisionConflict():
-        receipt = const Failed(CircalogStrings.changedElsewhere);
-      case Rejected(:final issue):
-        receipt = Failed(issue.message);
-    }
-    _notify();
+      },
+    ));
   }
 
   String _typeNameFor(EventTypeId typeId) {
@@ -880,74 +917,6 @@ class LogController extends ChangeNotifier {
     for (final type in types) {
       if (type.id == event.typeId) {
         return type;
-      }
-    }
-    return null;
-  }
-
-  EventType? _typeFor(DiaryOperation operation) {
-    EventTypeId? typeId;
-    EventId? eventId;
-    switch (operation) {
-      case CreateEvent():
-        typeId = operation.typeId;
-      case StartEvent():
-        typeId = operation.typeId;
-      case EndEvent():
-        eventId = operation.eventId;
-      case CorrectStart():
-        eventId = operation.eventId;
-      case SetStage():
-        eventId = operation.eventId;
-      case EndAtWake():
-        eventId = operation.eventId;
-      case AddInterruption():
-        eventId = operation.eventId;
-      case StartInterruption():
-        eventId = operation.eventId;
-      case ResumeSleep():
-        eventId = operation.eventId;
-      case LinkSessions():
-        eventId = operation.earlierId;
-      case SetEventNote():
-        eventId = operation.eventId;
-      case SetEventTags():
-        eventId = operation.eventId;
-      case SetEventLinks():
-        eventId = operation.eventId;
-      case AnswerQuestion():
-        eventId = operation.eventId;
-      case UndoEnd():
-        eventId = operation.eventId;
-      case UndoStart():
-        eventId = operation.eventId;
-      case DeleteEvent():
-        eventId = operation.eventId;
-      case RestoreEvent():
-        eventId = operation.eventId;
-    }
-    if (typeId != null) {
-      for (final type in types) {
-        if (type.id == typeId) {
-          return type;
-        }
-      }
-      return null;
-    }
-    if (eventId == null) {
-      return null;
-    }
-    final candidates = <EventRecord>[
-      ...activeEvents,
-      ?lastClosed,
-    ];
-    for (final event in candidates) {
-      if (event.id == eventId) {
-        for (final type in types) {
-          if (type.id == event.typeId) {
-            return type;
-          }
-        }
       }
     }
     return null;
@@ -995,6 +964,7 @@ class LogController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _capture?.cancelAll();
     super.dispose();
   }
 }

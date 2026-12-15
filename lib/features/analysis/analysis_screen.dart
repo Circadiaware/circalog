@@ -287,6 +287,7 @@ class AnalysisScreenState extends State<AnalysisScreen> {
         );
       case AnalysisView.lightSessions:
         return LightSessionsChart(
+          hasReading: controller.hasLightSessionReading,
           events: controller.filteredEvents,
           types: controller.types,
           disputedIds: controller.disputedIds,

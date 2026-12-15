@@ -45,7 +45,10 @@ class ProfilesScreen extends StatelessWidget {
                   subtitle: person.id == controller.person?.id
                       ? const Text(CircalogStrings.selected)
                       : null,
-                  onTap: () => _select(context, person),
+                  enabled: !controller.isSaving,
+                  onTap: controller.isSaving
+                      ? null
+                      : () => _select(context, person),
                   trailing: IconButton(
                     key: Key('profile-rename-${person.id.value}'),
                     tooltip: CircalogStrings.renamePerson,

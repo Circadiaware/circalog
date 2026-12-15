@@ -15,6 +15,7 @@ import '../../domain/instant.dart';
 import '../../domain/interruption.dart';
 import '../../domain/person.dart';
 import '../../domain/question.dart';
+import '../light/light_capture.dart';
 import '../log/log_controller.dart';
 
 /// The Log destination. A tap becomes an operation, the receipt appears only
@@ -50,6 +51,8 @@ class LogScreen extends StatefulWidget {
 
 class _LogScreenState extends State<LogScreen> {
   QuestionPrompt? _shownPrompt;
+  final _receiptAnchor = GlobalKey();
+  LogReceipt? _shownReceipt;
 
   @override
   void initState() {
@@ -73,6 +76,15 @@ class _LogScreenState extends State<LogScreen> {
         final controller = widget.controller;
         final person = controller.person;
         final hideTime = widget.nightMode?.hidesTime ?? false;
+        if (_shownReceipt != controller.receipt) {
+          _shownReceipt = controller.receipt;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            final anchor = _receiptAnchor.currentContext;
+            if (anchor != null) {
+              Scrollable.ensureVisible(anchor, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
+            }
+          });
+        }
         if (person == null) {
           if (controller.loadError != null) {
             return _LoadFailure(controller: controller);
@@ -98,21 +110,39 @@ class _LogScreenState extends State<LogScreen> {
               }
             },
           },
-          child: Column(
+          child: LayoutBuilder(builder: (context, constraints) => Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              _PersonHeader(
-                controller: controller,
-                nightMode: widget.nightMode,
-                onManagePeople: widget.onManagePeople,
-              ),
-              if (controller.receipt != null)
-                _Receipt(
-                  controller: controller,
-                  hideTime: hideTime,
-                  onEditEvent: widget.onEditEvent,
-                  onUndoEvent: widget.onUndoEvent,
+              // Keep the tiles reachable in short landscape windows, including with enlarged text and an additional measurement line.
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: (constraints.maxHeight - 120).clamp(
+                    constraints.maxHeight * 0.42,
+                    constraints.maxHeight * 0.8,
+                  ),
                 ),
+                child: SingleChildScrollView(
+                  primary: false,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _PersonHeader(
+                        controller: controller,
+                        nightMode: widget.nightMode,
+                        onManagePeople: widget.onManagePeople,
+                      ),
+                      if (controller.receipt != null)
+                        _Receipt(
+                          statusKey: _receiptAnchor,
+                          controller: controller,
+                          hideTime: hideTime,
+                          onEditEvent: widget.onEditEvent,
+                          onUndoEvent: widget.onUndoEvent,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
               Expanded(
                 child: ResponsivePanes(
                   secondaryWidth: 320,
@@ -137,7 +167,7 @@ class _LogScreenState extends State<LogScreen> {
                 ),
               ),
             ],
-          ),
+          )),
         );
       },
     );
@@ -204,7 +234,9 @@ class _PersonHeader extends StatelessWidget {
                   minimumSize: const Size(48, 48),
                   foregroundColor: Theme.of(context).colorScheme.onSurface,
                 ),
-                onPressed: () => _openPersonMenu(buttonContext, person),
+                onPressed: controller.isSaving
+                    ? null
+                    : () => _openPersonMenu(buttonContext, person),
                 // The visible name and arrow are replaced by one complete
                 // spoken label. Keep the label on the bounded button node
                 // itself: a container here would split it into an unlabeled
@@ -243,6 +275,21 @@ class _PersonHeader extends StatelessWidget {
               ),
             ),
           ),
+          for (final other in controller.people)
+            if (other.id != person.id && controller.needsRetry(other.id))
+              TextButton(
+                onPressed: controller.isSaving
+                    ? null
+                    : () => controller.switchPerson(other.id),
+                child: Text(
+                  '${other.displayName} · ${CircalogStrings.notSavedNoTime}',
+                  semanticsLabel: formatSemanticsLabel([
+                    other.displayName,
+                    CircalogStrings.notSavedNoTime,
+                    CircalogStrings.switchPersonSpoken,
+                  ]),
+                ),
+              ),
           if (night != null) ...<Widget>[
             if (night.enabled)
               // The badge is visual only. The Night toggle already exposes the
@@ -285,6 +332,20 @@ class _PersonHeader extends StatelessWidget {
                 child: const Text(CircalogStrings.hideTime),
               ),
           ],
+          if (controller.supportsLightSetting)
+            Semantics(
+              toggled: controller.lightEnabled,
+              label: CircalogStrings.autoLightHint,
+              child: TextButton(
+                key: const Key('light-toggle'),
+                onPressed: () => controller.setLightEnabled(!controller.lightEnabled),
+                child: Text(controller.lightEnabled
+                    ? CircalogStrings.autoLightOn
+                    : CircalogStrings.autoLightOff),
+              ),
+            ),
+          if (controller.lightSettingNotSaved)
+            const Text(CircalogStrings.lightSettingError),
         ],
       ),
     );
@@ -351,6 +412,7 @@ class _PersonHeader extends StatelessWidget {
 
 class _Receipt extends StatelessWidget {
   const _Receipt({
+    required this.statusKey,
     required this.controller,
     required this.hideTime,
     this.onEditEvent,
@@ -358,6 +420,7 @@ class _Receipt extends StatelessWidget {
   });
 
   final LogController controller;
+  final Key statusKey;
   final bool hideTime;
   final void Function(EventRecord event)? onEditEvent;
   final void Function(EventRecord event)? onUndoEvent;
@@ -366,8 +429,10 @@ class _Receipt extends StatelessWidget {
   Widget build(BuildContext context) {
     final receipt = controller.receipt!;
     final person = controller.person?.displayName ?? '';
-    final text = _statusText(receipt, person, hideTime);
-    final busy = receipt is Saving || receipt is RetryPending;
+    final status = _statusText(receipt, person, hideTime);
+    final label = controller.pendingLabel;
+    final text = label == null ? status : '$label · $status';
+    final busy = controller.isSaving;
     final undoDifference = controller.pendingUndoDifference;
     final actions = _actions(context, receipt, person);
     return Padding(
@@ -388,6 +453,7 @@ class _Receipt extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Row(
+                key: statusKey,
                 children: <Widget>[
                   if (busy) ...<Widget>[
                     const SizedBox(
@@ -415,6 +481,15 @@ class _Receipt extends StatelessWidget {
                   ),
                 ],
               ),
+              if (receipt is Saved || receipt is Noted)
+                if (controller.lightNotSaved)
+                  const Text(CircalogStrings.lightSaveError)
+                else if (controller.receiptLight case final reading?)
+                  Text(
+                    lightLabel(reading, hideTime: hideTime),
+                    key: const Key('receipt-light'),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
               if (undoDifference != null) ...<Widget>[
                 const SizedBox(height: 8),
                 Text(
@@ -551,7 +626,7 @@ class _Receipt extends StatelessWidget {
       );
       return actions;
     }
-    if (receipt is Failed) {
+    if (receipt is Failed && controller.pendingOperation != null) {
       actions.add(
         _SpokenAction(
           key: const Key('receipt-retry'),
@@ -710,7 +785,9 @@ class _TypeTile extends StatelessWidget {
             child: FilledButton.tonal(
               key: Key('tile-${type.id.value}'),
               focusNode: focusNode,
-              onPressed: () => controller.onTapType(type.id),
+              onPressed: controller.canSubmit
+                  ? () => controller.onTapType(type.id)
+                  : null,
               style: FilledButton.styleFrom(
                 minimumSize: const Size(220, 112),
                 alignment: Alignment.centerLeft,
@@ -756,7 +833,7 @@ class _TypeTile extends StatelessWidget {
                 return TextButton(
                   key: action.key,
                   focusNode: node,
-                  onPressed: action.onPressed,
+                  onPressed: controller.canSubmit ? action.onPressed : null,
                   child: Text(action.label, semanticsLabel: action.spoken),
                 );
               },
@@ -857,7 +934,9 @@ class _AdditionalActiveTile extends StatelessWidget {
         subtitle: const Text(CircalogStrings.independentStart),
         trailing: TextButton(
           key: Key('end-active-${event.id.value}'),
-          onPressed: () => controller.endActive(event.id),
+          onPressed: controller.canSubmit
+              ? () => controller.endActive(event.id)
+              : null,
           child: Text(
             CircalogStrings.end,
             semanticsLabel: formatSemanticsLabel(<String>[
