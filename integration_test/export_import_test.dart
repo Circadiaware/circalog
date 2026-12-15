@@ -5,10 +5,12 @@ import 'package:circalog/app/app.dart';
 import 'package:circalog/data/export_service.dart';
 import 'package:circalog/data/sqlite_store.dart';
 import 'package:circalog/domain/ids.dart';
+import 'package:circalog/domain/instant.dart';
 import 'package:circalog/domain/operation.dart';
 import 'package:circalog/domain/question.dart';
 import 'package:circalog/domain/stage.dart';
 import 'package:circalog/domain/wake_series.dart';
+import 'package:circalog/features/analysis/analysis_screen.dart';
 import 'package:circalog/features/log/log_controller.dart';
 import 'package:circalog/features/log/log_screen.dart';
 import 'package:circalog/platform/exchange_files.dart';
@@ -17,6 +19,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import '../test/support/conflict_fixture.dart';
 import '../test/support/exchange_fixture.dart';
 import '../test/support/fixtures.dart';
 import '../test/support/temp_database.dart';
@@ -26,6 +29,155 @@ void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   // Decision 0006: verify spoken controls separately under the widget binding.
   binding.platformDispatcher.semanticsEnabledTestValue = false;
+
+  testWidgets(
+    'Friday file conflict: compare, defer, reopen, correct across midnight, return and replay',
+    (tester) => _Exchange.run(tester, (journey) async {
+      final a = await SqliteStore.open(journey.source);
+      final b = await SqliteStore.open(journey.target);
+      late EventId night;
+      try {
+        await a.ensureDefaultTypes();
+        await b.ensureDefaultTypes();
+        night = (await forkFriday(a, b)).id;
+      } finally {
+        await a.close();
+        await b.close();
+      }
+
+      Future<SqliteStore> open(String path) async {
+        await journey.launch(path, at: fixedEnd);
+        expect(journey.log.person!.id, inezPerson().id);
+        return journey.log.store as SqliteStore;
+      }
+
+      Future<void> preview(File file) async {
+        journey.selected = file;
+        await journey.data();
+        await journey.press('open-file');
+        await journey.press('map-p-inez-p-inez');
+        await journey.press('preview-import');
+      }
+
+      Future<void> compare() async {
+        await journey.press('differences');
+        await journey.tab('Inez · Sleep');
+        expect(
+          find.text(
+            'Two starts for Friday · This device 23:00 / File 23:15 · End 07:10',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Previous 23:10'), findsOneWidget);
+        expect(
+          find.textContaining('02:00–02:20', findRichText: true),
+          findsWidgets,
+        );
+      }
+
+      Future<void> analysis(bool disputed) async {
+        await journey.tab('Graphs');
+        await journey.press('graph-analysis');
+        final stats = tester
+            .state<AnalysisScreenState>(find.byType(AnalysisScreen))
+            .controller
+            .stats;
+        expect(stats.excludedDisputedIds, disputed ? [night] : isEmpty);
+        expect(stats.countsByType[sleepType().id], disputed ? isNull : 1);
+        final result = disputed
+            ? find.textContaining('Disputed night')
+            : find.byKey(const Key('stats-no-exclusions'));
+        await tester.scrollUntilVisible(
+          result,
+          300,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(result, findsOneWidget);
+      }
+
+      await open(journey.target);
+      await journey.data();
+      final originalFile = await journey.save('export-person');
+      final originalBytes = originalFile.readAsBytesSync();
+      final local = await open(journey.source);
+      await preview(originalFile);
+      expect(find.textContaining('1 new conflict'), findsOneWidget);
+      await journey.press('cancel-review');
+      expect(local.imports.conflicts, isEmpty);
+      expect(local.imports.hasRecovery, isFalse);
+      await open(journey.source);
+      await preview(originalFile);
+      await journey.press('confirm-import');
+      await compare();
+      await journey.press('another-start');
+      const field = Key('conflict-start');
+      const draft = '2026-12-12 00:05';
+      await tester.enterText(find.byKey(field), draft);
+      await tester.pumpAndSettle();
+      await journey.tab('Decide later');
+      final pending = await open(journey.source);
+      final conflict = pending.imports.conflicts.single;
+      expect(pending.imports.review(conflict).draft, draft);
+      expect((await pending.eventById(night))!.start, laptopStart);
+      final recovery = pending.imports.recovery!.bytes;
+      await analysis(true);
+      await open(journey.source);
+      await journey.data();
+      await compare();
+      expect(
+        tester.widget<TextField>(find.byKey(field)).controller!.text,
+        draft,
+      );
+      await journey.press('save-start');
+      expect(find.textContaining('Resolution saved'), findsOneWidget);
+      final file = await journey.save('export-person');
+      final portable = PortableSnapshot.verify(file.readAsBytesSync());
+      portable.read((db) {
+        final row = db
+            .select(
+              'SELECT * FROM event_revisions WHERE second_parent_id IS NOT NULL',
+            )
+            .single;
+        expect(
+          [row['parent_revision_id'], row['second_parent_id']],
+          [conflict.localId, conflict.incomingId],
+        );
+        expect(
+          db.select(
+            "SELECT name FROM sqlite_master WHERE name='conflict_drafts'",
+          ),
+          isEmpty,
+        );
+      });
+      final settled = await open(journey.source);
+      expect(settled.imports.recovery!.bytes, recovery);
+      await analysis(false);
+      await open(journey.target);
+      await preview(file);
+      expect(find.textContaining('Entries: 0 new · 1 updated'), findsOneWidget);
+      await journey.press('confirm-import');
+      final received = await open(journey.target);
+      final beforeReplay = received.imports.recovery!.bytes;
+      for (final replay in [originalFile, file]) {
+        await preview(replay);
+        expect(find.textContaining('Already present'), findsOneWidget);
+        await journey.press('confirm-import');
+        final reopened = await open(journey.target);
+        expect(reopened.imports.recovery!.bytes, beforeReplay);
+        expect(reopened.imports.conflicts, isEmpty);
+        final saved = (await reopened.history(inezPerson().id)).single;
+        expect(saved.id, night);
+        expect(saved.start, saturdayStart);
+        expect(saved.end, fixedEnd);
+        final gap = (await reopened.interruptionsFor(night)).single;
+        expect(gap.start, gapStart);
+        expect(gap.end, gapEnd);
+      }
+      expect(originalFile.readAsBytesSync(), originalBytes);
+      await analysis(false);
+    }),
+    semanticsEnabled: false,
+  );
 
   testWidgets(
     'one-tap correction, scoped backup, separate owner, deletion and replay on a second installation',
@@ -586,14 +738,14 @@ class _Exchange {
   LogController get log =>
       tester.widget<LogScreen>(find.byType(LogScreen)).controller;
 
-  Future<void> launch(String path) async {
+  Future<void> launch(String path, {Instant? at}) async {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
     // Replace only the interactive path selection. The app writes, closes, reads and verifies real files inside this test's own directory.
     await tester.pumpWidget(
       CircalogApp(
         databasePath: path,
-        clock: fakeClockAt(morning),
+        clock: fakeClockAt(at ?? morning),
         exchangeFiles: ExchangeFiles(
           choose: (save) => save ? folder.path : selected?.path,
         ),

@@ -126,7 +126,8 @@ void migrateToLatest(Database database, {int? targetVersion}) {
             CREATE INDEX revision_second_parent ON event_revisions(second_parent_id);
             CREATE TABLE conflict_drafts (
               revision_id TEXT PRIMARY KEY REFERENCES event_revisions(revision_id) ON DELETE CASCADE,
-              value TEXT NOT NULL
+              value TEXT NOT NULL,
+              occurrence_utc TEXT
             ) STRICT;
           ''');
           break;

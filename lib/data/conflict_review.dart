@@ -18,11 +18,13 @@ final class ConflictReview {
     final graph = revisionGraph(rows, (_) => item.recordId);
     previousId = graph.commonAncestor(item.localId, item.incomingId);
     if (family == null) {
-      _draft =
-          _db.select('SELECT value FROM conflict_drafts WHERE revision_id=?', [
-                item.incomingId,
-              ]).firstOrNull?['value']
-              as String?;
+      final saved = _db.select(
+        'SELECT value,occurrence_utc FROM conflict_drafts WHERE revision_id=?',
+        [item.incomingId],
+      ).firstOrNull;
+      _draft = saved?['value'] as String?;
+      final utc = saved?['occurrence_utc'] as String?;
+      if (utc != null) _occurrence = DateTime.parse(utc);
     }
   }
 
@@ -33,6 +35,8 @@ final class ConflictReview {
   late final String? previousId;
   String? _draft;
   String? get draft => _draft;
+  DateTime? _occurrence;
+  DateTime? get draftOccurrence => _occurrence;
   String? get previous => _versions[previousId]?['snapshot_json'] as String?;
   String? get previousDetails {
     if (item.family != null) return null;
@@ -57,6 +61,48 @@ final class ConflictReview {
   String? definition(VersionChoice choice) =>
       _versions[_id(choice)]!['snapshot_json'] as String?;
 
+  List<Interruption> interruptions(String? raw) => raw == null
+      ? []
+      : [
+          for (final row in jsonDecode(raw)['event_interruptions'] as List)
+            interruptionFromRow(row as DataRow),
+        ];
+
+  /// Never substitute the live entry's related records for a competing version.
+  String describeDetails(String? raw) {
+    if (raw == null) return 'Earlier details unavailable';
+    final data = jsonDecode(raw) as DataRow;
+    final answers = data['question_answers'] as List;
+    String label(String family, String column, String id) {
+      final row = _db.select('SELECT $column FROM $family WHERE id=?', [
+        id,
+      ]).firstOrNull;
+      if (row != null) return row[column] as String;
+      final archived = _db.select(
+        '''
+        SELECT DISTINCT snapshot_json FROM definition_revisions WHERE family=? AND definition_id=? AND snapshot_json IS NOT NULL
+      ''',
+        [family, id],
+      );
+      return archived.length == 1
+          ? jsonDecode(archived.single['snapshot_json'] as String)[column]
+                as String
+          : id;
+    }
+
+    return [
+      for (final tag in data['event_tag_links'] as List)
+        '#${label('tags', 'name', tag['tag_id'] as String)}',
+      for (final link in data['event_links'] as List)
+        '${link['label']} · ${link['url']}',
+      for (final answer in answers)
+        '${label('questions', 'prompt', answer['question_id'] as String)} → ${answer['value']}',
+      if (answers.isEmpty) 'No answers',
+      if (data['additional_data'] != '{}')
+        'Other data: ${data['additional_data']}',
+    ].join('\n');
+  }
+
   void _check() {
     if (diaryStamp(_db) != _stamp) {
       throw const ReviewRequired(
@@ -65,19 +111,21 @@ final class ConflictReview {
     }
   }
 
-  void saveDraft(String value) {
+  void saveDraft(String value, {DateTime? occurrence}) {
     if (item.family != null) {
       throw StateError('Only entries have a time draft.');
     }
     _stamp = transaction(_db, () {
       _check();
-      _db.execute('INSERT OR REPLACE INTO conflict_drafts VALUES (?,?)', [
+      _db.execute('INSERT OR REPLACE INTO conflict_drafts VALUES (?,?,?)', [
         item.incomingId,
         value,
+        occurrence?.toUtc().toIso8601String(),
       ]);
       return diaryStamp(_db);
     }, write: true);
     _draft = value;
+    _occurrence = occurrence;
   }
 
   void resolve(

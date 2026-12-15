@@ -42,6 +42,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   List<EventRecord> _events = const <EventRecord>[];
   Map<EventId, EventDetails> _details = const <EventId, EventDetails>{};
   Set<EventId> _incomplete = const <EventId>{};
+  Set<EventId> _disputed = const <EventId>{};
   List<Tag> _allTags = const <Tag>[];
   List<Question> _questions = const <Question>[];
   bool _showDeleted = false;
@@ -84,6 +85,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         _events = const <EventRecord>[];
         _details = const <EventId, EventDetails>{};
         _incomplete = const <EventId>{};
+        _disputed = const <EventId>{};
         _allTags = const <Tag>[];
         _questions = const <Question>[];
         _query = '';
@@ -112,6 +114,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
       final incomplete = await widget.store.incompleteEventIds(
         widget.person.id,
       );
+      final disputed = await widget.store.disputedEventIds(widget.person.id);
       final allTags = await widget.store.tags();
       final questions = await widget.store.questions();
       if (!mounted) {
@@ -121,6 +124,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         _events = events;
         _details = details;
         _incomplete = incomplete;
+        _disputed = disputed;
         _allTags = allTags;
         _questions = questions;
         if (_selectedId != null &&
@@ -445,6 +449,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text(_timeLine(event)),
+          if (_disputed.contains(event.id))
+            const Text('Disputed · Review in More → Data & devices'),
           if (details != null && details.tags.isNotEmpty)
             Text(
               CircalogStrings.tagsLine(

@@ -1200,7 +1200,7 @@ final class SqliteStore implements LocalStore {
         DiaryIssue('interruption', 'The interruption is not present.'),
       );
     }
-    final interruption = _interruptionFromRow(rows.first);
+    final interruption = interruptionFromRow(rows.first);
     if (interruption.placementUnknown || interruption.start == null) {
       return const Rejected(
         DiaryIssue('interruption', 'This interruption has no dated start.'),
@@ -1738,39 +1738,8 @@ final class SqliteStore implements LocalStore {
       <Object?>[eventId],
     );
     return sortInterruptions(<Interruption>[
-      for (final row in rows) _interruptionFromRow(row),
+      for (final row in rows) interruptionFromRow(row),
     ]);
-  }
-
-  Interruption _interruptionFromRow(Row row) {
-    Instant? instantFor(String prefix) {
-      final utc = row['${prefix}_utc'] as String?;
-      if (utc == null) {
-        return null;
-      }
-      return Instant(
-        utc: DateTime.parse(utc).toUtc(),
-        offsetMinutes: row['${prefix}_offset_minutes'] as int? ?? 0,
-        zoneName: row['${prefix}_zone'] as String?,
-      );
-    }
-
-    return Interruption(
-      id: InterruptionId(row['id']! as String),
-      eventId: EventId(row['event_id']! as String),
-      kind: InterruptionKind.values.firstWhere(
-        (kind) => kind.name == row['kind'],
-        orElse: () => InterruptionKind.awake,
-      ),
-      placementUnknown: (row['placement_unknown']! as int) == 1,
-      start: instantFor('start'),
-      end: instantFor('end'),
-      durationMinutes: row['duration_minutes'] as int?,
-      source: StageSource.values.firstWhere(
-        (source) => source.name == row['source'],
-        orElse: () => StageSource.manual,
-      ),
-    );
   }
 
   Person? _personById(String personId) {

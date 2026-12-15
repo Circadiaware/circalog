@@ -7,10 +7,13 @@ import '../../data/import_service.dart';
 import '../../data/legacy_import.dart';
 import '../../data/reset_service.dart';
 import '../../data/sqlite_store.dart';
+import '../../domain/clock.dart';
+import '../../domain/graph_model.dart';
 import '../../domain/ids.dart';
 import '../../domain/person.dart';
 import '../../platform/exchange_files.dart';
 import '../log/log_controller.dart';
+import 'conflict_screen.dart';
 import 'legacy_screen.dart';
 
 class DataScreen extends StatefulWidget {
@@ -105,6 +108,8 @@ class _DataScreenState extends State<DataScreen> {
     if (_busy) return;
     if (_step == _Step.home) {
       Navigator.of(context).pop();
+    } else if (_step == _Step.differences) {
+      _show(_Step.home);
     } else if (_step == _Step.write && _reset != null) {
       _out = null;
       _show(_Step.reset);
@@ -414,7 +419,7 @@ class _DataScreenState extends State<DataScreen> {
       if (_differences.isNotEmpty)
         _action(
           'differences',
-          'Review ${_differences.length} conflicts',
+          'Review ${_differences.length} ${_differences.length == 1 ? 'conflict' : 'conflicts'}',
           () => _show(_Step.differences),
         ),
       if (person != null)
@@ -615,21 +620,61 @@ class _DataScreenState extends State<DataScreen> {
     ];
   }
 
+  void _compare(Difference item) => _run(() async {
+    final review = store.imports.review(item);
+    final start = review.localEvent?.start;
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => ConflictScreen(
+          review: review,
+          zone: start == null || widget.controller.clock is SystemClock
+              ? null
+              : GraphZone(
+                  offsetMinutes: start.offsetMinutes,
+                  zoneName: start.zoneName,
+                ),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    _reload();
+    if (saved == true) {
+      _show(
+        _differences.isEmpty ? _Step.home : _Step.differences,
+        'Resolution saved. Both versions remain in history.',
+      );
+      await widget.controller.refreshAfterExchange();
+    } else {
+      _show(_differences.isEmpty ? _Step.home : _Step.differences);
+    }
+  });
+
   List<Widget> _versions(List<Difference> items) => [
     if (items.isNotEmpty)
-      const Text(
-        'Both versions are retained. The local version stays in use. Resolution is not available yet.',
+      Text(
+        _step == _Step.differences
+            ? 'Select a conflict to compare both versions. Disputed entries are excluded from settled totals.'
+            : 'Import keeps both versions. Review conflicts after importing to choose which to keep.',
       ),
     for (final item in items)
-      ExpansionTile(
-        title: Text(item.title),
-        children: [
-          _heading('On this device'),
-          SelectableText(item.local),
-          _heading('From file'),
-          SelectableText(item.incoming),
-        ],
-      ),
+      if (_step == _Step.differences)
+        ListTile(
+          key: ValueKey(item.incomingId),
+          title: Text(item.title),
+          subtitle: Text(conflictSummary(item)),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: _busy ? null : () => _compare(item),
+        )
+      else
+        ExpansionTile(
+          title: Text(item.title),
+          children: [
+            _heading('On this device'),
+            SelectableText(item.local),
+            _heading('From file'),
+            SelectableText(item.incoming),
+          ],
+        ),
   ];
 
   List<Widget> _resetReview() {

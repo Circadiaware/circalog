@@ -6,6 +6,7 @@ import 'package:sqlite3/sqlite3.dart';
 import '../domain/event.dart';
 import '../domain/ids.dart';
 import '../domain/instant.dart';
+import '../domain/interruption.dart';
 import '../domain/merge.dart';
 import '../domain/person.dart';
 import 'export_service.dart';
@@ -59,6 +60,9 @@ typedef Difference = ({
   String recordId,
   String localId,
   String incomingId,
+  String? owner,
+  Instant? start,
+  Instant? otherStart,
 });
 
 // data_version detects other connections; total_changes detects this connection's own commits (and conservatively refuses after a rollback). Both are meaningful only on the exact connection that staged the review.
@@ -330,6 +334,26 @@ class _Merge {
       }
       _advanceDefinition(head, prior);
       db.execute('DELETE FROM $table WHERE id=?', [id]);
+      if (table == 'questions' && source.userVersion >= 13) {
+        // A third diary can already hold these answers against an open prompt. Only retire that comparison once the chosen deletion is actually current and covers every local cell for that prompt.
+        for (final prompt in db.select(
+          'SELECT DISTINCT prompt_revision_id FROM held_answers WHERE question_id=?',
+          [id],
+        )) {
+          final revision = prompt['prompt_revision_id'] as String;
+          if (!_archivedAt(revision, head)) continue;
+          final held = db.select(
+            'SELECT * FROM held_answers WHERE prompt_revision_id=?',
+            [revision],
+          );
+          if (held.every((answer) => _sameAnswer(answer) != null)) {
+            db.execute(
+              "UPDATE definition_revisions SET state='history' WHERE revision_id=? AND state='conflict'",
+              [revision],
+            );
+          }
+        }
+      }
     }
     newOperations = _independent('operations', 'operation_id');
     newLinks = _independent('event_session_links', 'id');
@@ -350,6 +374,30 @@ class _Merge {
     );
   }
 
+  DataRow? _sameAnswer(DataRow answer) {
+    final row = source.select('SELECT * FROM held_answers WHERE id=?', [
+      answer['id'],
+    ]).firstOrNull;
+    return row != null && answer.keys.every((key) => answer[key] == row[key])
+        ? row
+        : null;
+  }
+
+  bool _archivedAt(String revision, String head) =>
+      source.userVersion >= 13 &&
+      source
+          .select(
+            '''
+      SELECT 1 FROM definition_revisions prompt JOIN definition_revisions tombstone
+        ON tombstone.family=prompt.family AND tombstone.definition_id=prompt.definition_id
+      WHERE prompt.revision_id=? AND prompt.state='history'
+        AND tombstone.revision_id=? AND tombstone.state='head'
+        AND tombstone.snapshot_json IS NULL AND tombstone.second_parent_id IS NOT NULL
+    ''',
+            [revision, head],
+          )
+          .isNotEmpty;
+
   // Only consent covering these exact answers can retire their prompt. A new answer on this device still needs its own review.
   bool _canRetire(String id, String head) {
     final answers = db.select(
@@ -367,12 +415,8 @@ class _Merge {
     }
     final held = <DataRow>[];
     for (final answer in answers) {
-      final row = source.select('SELECT * FROM held_answers WHERE id=?', [
-        answer['id'],
-      ]).firstOrNull;
-      if (row == null || answer.keys.any((key) => answer[key] != row[key])) {
-        return false;
-      }
+      final row = _sameAnswer(answer);
+      if (row == null) return false;
       held.add(row);
     }
     for (final row in held) {
@@ -678,13 +722,22 @@ class _Merge {
           [id],
         ).firstOrNull?['revision_id'];
     if (prompt == null) return null;
-    if (archived != null &&
-        source.select(
-              'SELECT state FROM definition_revisions WHERE revision_id=?',
-              [archived],
-            ).single['state'] ==
-            'history') {
-      return archived;
+    if (archived != null) {
+      final head =
+          db.select(
+                "SELECT revision_id FROM definition_revisions WHERE family='questions' AND definition_id=? AND state='head'",
+                [id],
+              ).firstOrNull?['revision_id']
+              as String?;
+      if (head != null && _archivedAt(archived, head) ||
+          _remove.any(
+            (d) =>
+                d.table == 'questions' &&
+                d.id == id &&
+                _archivedAt(archived, d.head),
+          )) {
+        return archived;
+      }
     }
     _conflict(prompt as String);
     return prompt;
@@ -769,6 +822,13 @@ List<Difference> _differences(Database db) {
 
     result.add((
       family: null,
+      owner: jsonDecode(row['saved'] as String)['personId'] as String,
+      start: Instant.fromJson(
+        jsonDecode(row['saved'] as String)['start'] as DataRow,
+      ),
+      otherStart: Instant.fromJson(
+        jsonDecode(row['incoming'] as String)['start'] as DataRow,
+      ),
       recordId: row['id'] as String,
       localId: row['revision_id'] as String,
       incomingId: row['other_id'] as String,
@@ -811,6 +871,9 @@ List<Difference> _differences(Database db) {
 
     result.add((
       family: row['family'] as String,
+      owner: null,
+      start: null,
+      otherStart: null,
       recordId: row['definition_id'] as String,
       localId: row['local_id'] as String,
       incomingId: row['revision_id'] as String,

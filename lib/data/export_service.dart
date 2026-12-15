@@ -499,6 +499,11 @@ void _validate(Database db, ExportScope scope) {
       for (final table in entryDetails) {
         for (final child in data[table] as List) {
           _require(child['event_id'] == event['id']);
+          // A competing snapshot can be displayed and chosen independently of today's live rows. Its dated details must be readable before we accept the file.
+          if (table == 'event_interruptions') {
+            interruptionFromRow(child as DataRow);
+          }
+          if (table == 'event_stages') instantFromRow(child as DataRow, 'at');
           if (table == 'question_answers') {
             _require(
               heads.contains(('questions', child['question_id'] as String)),

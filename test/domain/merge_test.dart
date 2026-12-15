@@ -17,6 +17,78 @@ import '../support/temp_database.dart';
 
 void main() {
   final owner = inezPerson().id;
+  test('an unreadable interruption in a competing revision is refused before it can disable comparison', () async {
+    final home = await diary(), remote = await diary(), third = await diary();
+    await forkFriday(home, remote);
+    previewFile(home, personFile(remote)).importApply();
+    final path = await tempDatabasePath();
+    addTearDown(() => removeDatabaseFiles(path));
+    File(path).writeAsBytesSync(personFile(home).bytes);
+    final raw = sqlite3.open(path);
+    raw.execute(
+      "UPDATE event_revisions SET details_json=json_set(details_json,'\$.event_interruptions[0].start_utc','not a time') WHERE revision_id=?",
+      [home.imports.conflicts.single.incomingId],
+    );
+    raw.close();
+    expect(
+      () => third.imports.stage(File(path).readAsBytesSync()),
+      throwsFormatException,
+    );
+    expect(await third.people(), isEmpty);
+    expect(third.imports.hasRecovery, isFalse);
+  });
+  test('a third diary that still holds a prompt conflict can accept retirement without stranding a held answer', () async {
+    final home = await diary(), remote = await diary(), third = await diary();
+    final event = await fridayNight(home);
+    await home.saveQuestion(mood);
+    previewFile(remote, personFile(home), first: true).importApply();
+    await home.deleteQuestion(mood.id);
+    await remote.apply(
+      AnswerQuestion(
+        operationId: const OperationId('away-answer'),
+        personId: owner,
+        requestedAt: fixedEnd.utc,
+        eventId: event.id,
+        questionId: mood.id,
+        value: 'Retained',
+      ),
+    );
+    previewFile(home, personFile(remote)).importApply();
+    previewFile(third, personFile(home), first: true).importApply();
+    expect(third.imports.conflicts, hasLength(1));
+    home.imports
+        .review(home.imports.conflicts.single)
+        .resolve(VersionChoice.local, approveShared: true);
+    final file = personFile(home);
+    previewFile(third, file).importApply();
+    expect(third.imports.conflicts, isEmpty);
+    expect(previewFile(third, file).counts.hasChanges, isFalse);
+    personFile(third).read((raw) {
+      expect(
+        raw.select('SELECT value FROM held_answers').single['value'],
+        'Retained',
+      );
+    });
+  });
+  test('an unresolved draft survives a resolution from elsewhere, then one local choice reconciles all three parents', () async {
+    final a = await diary(), b = await diary();
+    await forkFriday(a, b);
+    final left = personFile(a), right = personFile(b);
+    previewFile(a, right).importApply();
+    previewFile(b, left).importApply();
+    a.imports.review(a.imports.conflicts.single).saveDraft('2026-12-12 00:05');
+    b.imports.review(b.imports.conflicts.single).resolve(VersionChoice.local);
+    final resolution = personFile(b);
+    previewFile(a, resolution).importApply();
+    expect((await a.history(owner)).single.start, laptopStart);
+    final comparison = a.imports.review(a.imports.conflicts.single);
+    expect(comparison.draft, '2026-12-12 00:05');
+    expect(comparison.incomingEvent!.start, phoneStart);
+    comparison.resolve(VersionChoice.local, start: saturdayStart);
+    previewFile(b, personFile(a)).importApply();
+    expect(b.imports.conflicts, isEmpty);
+    expect((await b.history(owner)).single.start, saturdayStart);
+  });
   final graph = RevisionGraph({
     'previous': [],
     'laptop': ['previous'],

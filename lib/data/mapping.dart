@@ -4,8 +4,10 @@ import '../domain/event.dart';
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
 import '../domain/instant.dart';
+import '../domain/interruption.dart';
 import '../domain/light.dart';
 import '../domain/person.dart';
+import '../domain/stage.dart';
 
 /// Row to domain and domain to row mapping. Every stored event keeps its UTC
 /// instant, original offset and optional zone at each endpoint.
@@ -14,6 +16,36 @@ Instant instantFromRow(Map<String, Object?> row, String prefix) {
     utc: DateTime.parse(row['${prefix}_utc']! as String).toUtc(),
     offsetMinutes: row['${prefix}_offset_minutes']! as int,
     zoneName: row['${prefix}_zone'] as String?,
+  );
+}
+
+/// Live rows and the same rows stored with a revision must show identical dated gaps.
+Interruption interruptionFromRow(Map<String, Object?> row) {
+  Instant? endpoint(String prefix) {
+    final utc = row['${prefix}_utc'] as String?;
+    if (utc == null) return null;
+    return Instant(
+      utc: DateTime.parse(utc).toUtc(),
+      offsetMinutes: row['${prefix}_offset_minutes'] as int? ?? 0,
+      zoneName: row['${prefix}_zone'] as String?,
+    );
+  }
+
+  return Interruption(
+    id: InterruptionId(row['id']! as String),
+    eventId: EventId(row['event_id']! as String),
+    kind: InterruptionKind.values.firstWhere(
+      (kind) => kind.name == row['kind'],
+      orElse: () => InterruptionKind.awake,
+    ),
+    placementUnknown: (row['placement_unknown']! as int) == 1,
+    start: endpoint('start'),
+    end: endpoint('end'),
+    durationMinutes: row['duration_minutes'] as int?,
+    source: StageSource.values.firstWhere(
+      (source) => source.name == row['source'],
+      orElse: () => StageSource.manual,
+    ),
   );
 }
 
