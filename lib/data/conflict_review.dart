@@ -111,12 +111,26 @@ final class ConflictReview {
     }
   }
 
-  void saveDraft(String value, {DateTime? occurrence}) {
+  void saveDraft(String value, {DateTime? occurrence, bool retry = false}) {
     if (item.family != null) {
       throw StateError('Only entries have a time draft.');
     }
     _stamp = transaction(_db, () {
-      _check();
+      if (retry && diaryStamp(_db) != _stamp) {
+        // An unrelated write can invalidate the screen. Recheck both versions and the last saved draft under the write lock before accepting an explicit retry.
+        final current = _differences(_db).contains(item)
+            ? ConflictReview._(_db, item)
+            : null;
+        if (current == null ||
+            current.draft != _draft ||
+            current.draftOccurrence != _occurrence) {
+          throw const ReviewRequired(
+            'The comparison or saved draft changed. Reopen Review conflicts to see the latest versions.',
+          );
+        }
+      } else {
+        _check();
+      }
       _db.execute('INSERT OR REPLACE INTO conflict_drafts VALUES (?,?,?)', [
         item.incomingId,
         value,

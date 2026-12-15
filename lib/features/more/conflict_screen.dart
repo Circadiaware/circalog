@@ -49,6 +49,7 @@ class _ConflictScreenState extends State<ConflictScreen> {
   bool approved = false, committed = false;
   int? occurrence;
   String? message;
+  String? draftError;
   LocalTimeResolution? time;
   final scroll = ScrollController();
 
@@ -84,8 +85,9 @@ class _ConflictScreenState extends State<ConflictScreen> {
           );
   }
 
-  void _changed(String value, {int? selected}) {
+  void _changed(String value, {int? selected, bool retry = false}) {
     setState(() {
+      message = null;
       if (selected == null) {
         _preview();
       } else {
@@ -95,14 +97,38 @@ class _ConflictScreenState extends State<ConflictScreen> {
         review.saveDraft(
           value,
           occurrence: selected == null ? null : time!.occurrences[selected].utc,
+          retry: retry,
         );
-        message = null;
+        draftError = null;
       } on ReviewRequired catch (error) {
-        message = '${error.message} This draft was not saved.';
+        draftError = 'Draft not saved. ${error.message}';
       } catch (_) {
-        message = 'Draft not saved. Check storage and retry before leaving.';
+        draftError = 'Draft not saved. Check storage and retry before leaving.';
       }
     });
+  }
+
+  Future<void> _confirmDiscard() async {
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text(CircalogStrings.discardDraftTitle),
+        content: const Text(
+          'The latest time was not saved. Leaving will discard your unsaved changes. Any saved draft will stay on this device.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text(CircalogStrings.keepEditing),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text(CircalogStrings.discard),
+          ),
+        ],
+      ),
+    );
+    if (discard == true && mounted) Navigator.pop(context);
   }
 
   void _resolve(VersionChoice choice, {Instant? start}) {
@@ -201,7 +227,9 @@ class _ConflictScreenState extends State<ConflictScreen> {
                 style: OutlinedButton.styleFrom(
                   minimumSize: const Size(48, 48),
                 ),
-                onPressed: enabled ? () => _resolve(choice) : null,
+                onPressed: enabled && draftError == null
+                    ? () => _resolve(choice)
+                    : null,
                 child: Text(
                   deleted ? 'Keep deletion · $label' : 'Keep $label',
                   textAlign: TextAlign.center,
@@ -259,7 +287,16 @@ class _ConflictScreenState extends State<ConflictScreen> {
       if (entry.end != null) Text('Fixed end ${_stamp(entry.end!)}'),
       if (preview != null)
         for (final flag in preview.flags) Text(flag.message),
-      if (message == null && review.draft != null && review.draft == draft.text)
+      if (draftError != null) ...[
+        Semantics(liveRegion: true, child: Text(draftError!)),
+        OutlinedButton(
+          onPressed: () =>
+              _changed(draft.text, selected: occurrence, retry: true),
+          child: const Text('Retry saving draft'),
+        ),
+      ] else if (message == null &&
+          review.draft != null &&
+          review.draft == draft.text)
         const Text('Draft saved on this device.'),
       if (message != null) Text(message!),
       const SizedBox(height: 8),
@@ -272,7 +309,15 @@ class _ConflictScreenState extends State<ConflictScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope<bool>(
+    canPop: draftError == null,
+    onPopInvokedWithResult: (popped, _) {
+      if (!popped && draftError != null) _confirmDiscard();
+    },
+    child: _comparison(),
+  );
+
+  Widget _comparison() {
     final item = review.item;
     final previous = review.previousEvent;
     final shared = item.family != null;

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:circalog/app/app.dart';
 import 'package:circalog/data/import_service.dart';
 import 'package:circalog/data/sqlite_store.dart';
@@ -264,6 +266,123 @@ void main() {
       );
     },
   );
+  const savedTime = '2026-12-12 00:05';
+  const changedTime = '2026-12-12 00:12';
+  String? savedDraft() =>
+      local.imports.review(local.imports.conflicts.single).draft;
+  String? fieldText(WidgetTester tester) =>
+      tester.widget<TextField>(key('conflict-start')).controller!.text;
+
+  Future<void> startDraft(WidgetTester tester) async {
+    await launch(tester);
+    await compare(tester);
+    await tap(tester, key('another-start'));
+    await tester.enterText(key('conflict-start'), savedTime);
+    await tester.pumpAndSettle();
+    expect(savedDraft(), savedTime);
+  }
+
+  Future<void> changeDraft(WidgetTester tester) async {
+    await tester.enterText(key('conflict-start'), changedTime);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('not saved'), findsWidgets);
+    expect(find.text('Draft saved on this device.'), findsNothing);
+    expect(fieldText(tester), changedTime);
+  }
+
+  for (final exit in ['Decide later', 'Escape', 'Back', 'system Back']) {
+    testWidgets('$exit protects a failed draft until explicit discard', (
+      tester,
+    ) async {
+      await startDraft(tester);
+      final before = local.imports.recovery!.bytes;
+      final corrected = await annotate(
+        local,
+        (await local.history(owner)).single,
+        'Intervening edit',
+      );
+      await changeDraft(tester);
+      expect(savedDraft(), savedTime);
+      switch (exit) {
+        case 'Decide later':
+          await tap(tester, find.text(exit));
+        case 'Escape':
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        case 'Back':
+          await tester.pageBack();
+        case 'system Back':
+          await tester.binding.handlePopRoute();
+      }
+      await tester.pumpAndSettle();
+      if (find.text('Review conflicts').evaluate().isNotEmpty) {
+        await launch(tester);
+        await compare(tester);
+        fail(
+          '$exit closed without consent: typed $changedTime, reopened ${fieldText(tester)}',
+        );
+      }
+      expect(find.byType(AlertDialog), findsOneWidget);
+      await tap(tester, find.text('Keep editing'));
+      expect(fieldText(tester), changedTime);
+      await tap(tester, find.text('Retry saving draft'));
+      expect(savedDraft(), savedTime);
+      expect(find.textContaining('not saved'), findsWidgets);
+      await tap(tester, key('save-start'));
+      expect(find.textContaining('diary changed'), findsWidgets);
+      expect(fieldText(tester), changedTime);
+      await tap(tester, find.text('Decide later'));
+      await tap(tester, find.text('Discard'));
+      expect(find.text('Review conflicts'), findsOneWidget);
+      await launch(tester);
+      await compare(tester);
+      expect(fieldText(tester), savedTime);
+      expect(savedDraft(), savedTime);
+      final conflict = local.imports.review(local.imports.conflicts.single);
+      expect(conflict.localEvent!.revisionId, corrected.revisionId);
+      expect(conflict.incomingEvent!.start, phoneStart);
+      expect(local.imports.recovery!.bytes, before);
+      final bytes = latin1.decode(personFile(local).bytes);
+      expect(bytes, isNot(contains(savedTime)));
+      expect(bytes, isNot(contains(changedTime)));
+    });
+  }
+
+  testWidgets(
+    'retry saves the typed time after an unrelated write without resolving the entry',
+    (tester) async {
+      await startDraft(tester);
+      await local.createPerson(leoPerson());
+      await changeDraft(tester);
+      expect(savedDraft(), savedTime);
+      await tap(tester, find.text('Retry saving draft'));
+      expect(find.text('Draft saved on this device.'), findsOneWidget);
+      await tap(tester, find.text('Decide later'));
+      expect(find.text('Review conflicts'), findsOneWidget);
+      await launch(tester);
+      await compare(tester);
+      expect(fieldText(tester), changedTime);
+      expect(savedDraft(), changedTime);
+      expect((await local.history(owner)).single.start, laptopStart);
+      expect(await local.history(leoPerson().id), isEmpty);
+    },
+  );
+
+  testWidgets('retry never overwrites a newer draft on the same comparison', (
+    tester,
+  ) async {
+    await startDraft(tester);
+    const otherTime = '2026-12-12 00:19';
+    local.imports.review(local.imports.conflicts.single).saveDraft(otherTime);
+    await changeDraft(tester);
+    await tap(tester, find.text('Retry saving draft'));
+    expect(fieldText(tester), changedTime);
+    expect(savedDraft(), otherTime);
+    await tap(tester, find.text('Decide later'));
+    await tap(tester, find.text('Discard'));
+    await launch(tester);
+    await compare(tester);
+    expect(fieldText(tester), otherTime);
+  });
   testWidgets('intervening correction cannot be replaced from a stale screen', (
     tester,
   ) async {

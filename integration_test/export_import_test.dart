@@ -105,7 +105,7 @@ void main() {
       await journey.press('cancel-review');
       expect(local.imports.conflicts, isEmpty);
       expect(local.imports.hasRecovery, isFalse);
-      await open(journey.source);
+      final reopenedLocal = await open(journey.source);
       await preview(originalFile);
       await journey.press('confirm-import');
       await compare();
@@ -114,11 +114,28 @@ void main() {
       const draft = '2026-12-12 00:05';
       await tester.enterText(find.byKey(field), draft);
       await tester.pumpAndSettle();
+      await annotate(
+        reopenedLocal,
+        (await reopenedLocal.history(inezPerson().id)).single,
+        'Intervening edit',
+      );
+      const unsaved = '2026-12-12 00:12';
+      await tester.enterText(find.byKey(field), unsaved);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Draft not saved'), findsOneWidget);
       await journey.tab('Decide later');
+      await journey.tab('Keep editing');
+      expect(
+        tester.widget<TextField>(find.byKey(field)).controller!.text,
+        unsaved,
+      );
+      await journey.tab('Decide later');
+      await journey.tab('Discard');
       final pending = await open(journey.source);
       final conflict = pending.imports.conflicts.single;
       expect(pending.imports.review(conflict).draft, draft);
       expect((await pending.eventById(night))!.start, laptopStart);
+      expect((await pending.eventById(night))!.note, 'Intervening edit');
       final recovery = pending.imports.recovery!.bytes;
       await analysis(true);
       await open(journey.source);
