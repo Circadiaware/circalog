@@ -1,5 +1,11 @@
 # TODO
 
+## M8 portable exchange verification
+
+* [ ] With isolated local destinations on Windows and Android, drive the native folder/document picker for SQLite and CSV, reopen the saved backup, cancel each dialogue and check a failed or incomplete provider write. Verify readback, no false success, preservation of earlier files, accessibility focus and a safe retry. The [M8 app runs](docs/decisions/0010-m8-evidence.md) used real files with injected selections. Repeat Android packaging with the approved stock native input when available.
+* [ ] On iOS, macOS and Linux (GNOME and KDE, X11 and native Wayland), exercise local file grants, cancellation, readback, import and both resets with synthetic diaries. Check phone orientations, scaled text, keyboard and screen-reader navigation where applicable. Include native assistive access on Windows and Android.
+* [ ] Revisit automatic legacy file parsing only with an authoritative layout and approved synthetic examples covering headers, record boundaries, escaping, tag encoding and gap fields. Manual conversion already accepts original tag IDs, external start/end offsets and Circalog start/duration/tapped tuples. Before raising the 32 MiB limit, measure peak memory and responsiveness with a large synthetic household, preview and recovery.
+
 ## M7 measured light verification
 
 * [ ] With an authorized sensor-equipped phone, check [fresh readings and their limits](docs/decisions/0009-m7-evidence.md) on a synthetic diary. Change the illumination between Start and End, compare the sample and receipt clocks, then correct Start and reopen. Check that opting out and leaving the app end listening. An emulator reading does not establish physical illuminance or accuracy.

@@ -15,8 +15,12 @@ import '../domain/operation.dart';
 import '../domain/person.dart';
 import '../domain/question.dart';
 import '../domain/stage.dart';
+import 'export_service.dart';
+import 'import_service.dart';
+import 'legacy_import.dart';
 import 'local_store.dart';
 import 'mapping.dart';
+import 'reset_service.dart';
 import 'schema.dart';
 import 'settings_store.dart';
 
@@ -27,6 +31,10 @@ final class SqliteStore implements LocalStore {
   SqliteStore._(this._database);
 
   final Database _database;
+  ExportService get exports => ExportService(_database);
+  ImportService get imports => ImportService(_database);
+  LegacyImport get legacy => LegacyImport(_database);
+  ResetService get reset => ResetService(_database);
   final _observedEntries = StreamController<(PersonId, EventId)>.broadcast();
   static const _writerLimit = Duration(seconds: 5);
 
@@ -42,6 +50,7 @@ final class SqliteStore implements LocalStore {
     final database = sqlite3.open(path);
     try {
       database.execute('PRAGMA foreign_keys = ON');
+      database.execute('PRAGMA secure_delete = ON');
       database.execute('PRAGMA journal_mode = WAL');
       database.execute('PRAGMA synchronous = FULL');
       _restoreWriterLimit(database);
@@ -253,7 +262,7 @@ final class SqliteStore implements LocalStore {
       if (receipt != null) {
         final event = _eventById(receipt['event_id']! as String);
         _database.execute('COMMIT');
-        if (event == null) {
+        if (event == null || event.personId != operation.personId) {
           return const Rejected(
             DiaryIssue('event', 'The saved entry is no longer present.'),
           );
@@ -483,6 +492,7 @@ final class SqliteStore implements LocalStore {
           type.id.value,
         ],
       );
+      recordDefinition(_database, 'event_types', type.id.value);
       _database.execute('COMMIT');
       return type;
     } catch (_) {
@@ -650,6 +660,7 @@ final class SqliteStore implements LocalStore {
           _nowUtc().toIso8601String(),
         ],
       );
+      recordDefinition(_database, 'questions', question.id.value);
       _database.execute('COMMIT');
       return question;
     } catch (_) {
@@ -660,10 +671,22 @@ final class SqliteStore implements LocalStore {
 
   @override
   Future<void> deleteQuestion(QuestionId questionId) async {
-    _database.execute(
-      'DELETE FROM questions WHERE id = ?',
-      <Object?>[questionId.value],
-    );
+    _database.execute('BEGIN IMMEDIATE');
+    try {
+      final affected = _database.select(
+        'SELECT e.* FROM events e JOIN question_answers a ON a.event_id=e.id WHERE a.question_id=?',
+        [questionId.value],
+      );
+      _database.execute('DELETE FROM questions WHERE id = ?', [questionId.value]);
+      recordDefinition(_database, 'questions', questionId.value);
+      for (final row in affected) {
+        _reviseAnswers(eventFromRow(row), _nowUtc());
+      }
+      _database.execute('COMMIT');
+    } catch (_) {
+      _database.execute('ROLLBACK');
+      rethrow;
+    }
   }
 
   @override
@@ -1386,19 +1409,20 @@ final class SqliteStore implements LocalStore {
     if (event.revisionId != operation.expectedRevision) {
       return RevisionConflict(event);
     }
-    final tags = <Tag>[
-      for (final name in operation.tagNames) _ensureTagRow(name),
-    ];
+    final tagIds = <TagId>{
+      ...operation.tagIds,
+      for (final name in operation.tagNames) _ensureTagRow(name, eventId: event.id).id,
+    };
     _database.execute(
       'DELETE FROM event_tag_links WHERE event_id = ?',
       <Object?>[event.id.value],
     );
     final now = _nowUtc().toIso8601String();
-    for (final tag in tags) {
+    for (final tagId in tagIds) {
       _database.execute(
         'INSERT INTO event_tag_links (event_id, tag_id, created_at_utc) '
         'VALUES (?, ?, ?)',
-        <Object?>[event.id.value, tag.id.value, now],
+        <Object?>[event.id.value, tagId.value, now],
       );
     }
     final updated = event.withNote(
@@ -1527,8 +1551,18 @@ final class SqliteStore implements LocalStore {
         ],
       );
     }
+    final updated = _reviseAnswers(event, operation.requestedAt);
     _insertOperation(operation, event.id, 'answer');
-    return Committed(event);
+    return Committed(updated);
+  }
+
+  EventRecord _reviseAnswers(EventRecord event, DateTime at) {
+    final updated = event.withChildChange(
+      modifiedAtUtc: at, revisionId: RevisionId(newId()), parentRevisionId: event.revisionId,
+    );
+    _updateEventColumns(updated, ['modified_at_utc', 'revision_id', 'parent_revision_id']);
+    _insertRevision(updated, 'answer');
+    return updated;
   }
 
   CommitResult _applyUndoEnd(UndoEnd operation) {
@@ -1821,6 +1855,7 @@ final class SqliteStore implements LocalStore {
         _nowUtc().toIso8601String(),
       ],
     );
+    recordDefinition(_database, 'event_types', type.id.value);
   }
 
   void _insertEvent(EventRecord event) {
@@ -1849,13 +1884,14 @@ final class SqliteStore implements LocalStore {
     _database.execute(
       'INSERT INTO event_revisions '
       '(revision_id, event_id, parent_revision_id, snapshot_json, '
-      'created_at_utc) VALUES (?, ?, ?, ?, ?)',
+      'created_at_utc, details_json) VALUES (?, ?, ?, ?, ?, ?)',
       <Object?>[
         event.revisionId.value,
         event.id.value,
         event.parentRevisionId?.value,
         jsonEncode(event.toJson()),
         event.modifiedAtUtc.toIso8601String(),
+        revisionDetails(_database, event.id.value),
       ],
     );
     _database.execute(
@@ -1898,15 +1934,16 @@ final class SqliteStore implements LocalStore {
     );
   }
 
-  Tag _ensureTagRow(String name) {
+  Tag _ensureTagRow(String name, {EventId? eventId}) {
     final trimmed = name.trim();
     if (trimmed.isEmpty) {
       throw StateError('A tag needs a name.');
     }
     final key = trimmed.toLowerCase();
     final rows = _database.select(
-      'SELECT * FROM tags WHERE name_key = ?',
-      <Object?>[key],
+      'SELECT t.* FROM tags t LEFT JOIN event_tag_links l ON l.tag_id=t.id AND l.event_id=? '
+      'WHERE name_key=? ORDER BY l.tag_id IS NULL, t.rowid LIMIT 1',
+      <Object?>[eventId?.value, key],
     );
     if (rows.isNotEmpty) {
       return _tagFromRow(rows.first);
@@ -1922,6 +1959,7 @@ final class SqliteStore implements LocalStore {
         _nowUtc().toIso8601String(),
       ],
     );
+    recordDefinition(_database, 'tags', tag.id.value);
     return tag;
   }
 

@@ -1,16 +1,26 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/strings.dart';
+import '../../data/sqlite_store.dart';
+import '../../platform/exchange_files.dart';
 import '../log/log_controller.dart';
+import 'data_screen.dart';
 import 'profiles_screen.dart';
 import 'questions_screen.dart';
 import 'types_screen.dart';
 
 /// More groups local customization and device settings.
 class MoreScreen extends StatefulWidget {
-  const MoreScreen({super.key, required this.controller});
+  const MoreScreen({
+    super.key,
+    required this.controller,
+    this.files = const ExchangeFiles(),
+    this.onReset,
+  });
 
   final LogController controller;
+  final ExchangeFiles files;
+  final VoidCallback? onReset;
 
   @override
   State<MoreScreen> createState() => _MoreScreenState();
@@ -38,6 +48,26 @@ class _MoreScreenState extends State<MoreScreen> {
           },
         ),
         const Divider(),
+        if (controller.store case final SqliteStore store) ...[
+          ListTile(
+            key: const Key('more-data'),
+            leading: const Icon(Icons.folder_open_outlined),
+            title: const Text('Data & devices'),
+            subtitle: const Text('Back up, import or reset this device'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => DataScreen(
+                  store: store,
+                  controller: controller,
+                  files: widget.files,
+                  onReset: widget.onReset,
+                ),
+              ),
+            ),
+          ),
+          const Divider(),
+        ],
         ListTile(
           key: const Key('more-types'),
           leading: const Icon(Icons.category_outlined),
@@ -59,13 +89,13 @@ class _MoreScreenState extends State<MoreScreen> {
           title: const Text(CircalogStrings.questionsTitle),
           subtitle: const Text(CircalogStrings.questionsSubtitle),
           trailing: const Icon(Icons.chevron_right),
-          onTap: () {
-            Navigator.of(context).push(
+          onTap: () async {
+            await Navigator.of(context).push(
               MaterialPageRoute<void>(
-                builder: (context) =>
-                    QuestionsScreen(store: controller.store),
+                builder: (context) => QuestionsScreen(store: controller.store),
               ),
             );
+            if (mounted) await controller.load();
           },
         ),
         const Divider(),

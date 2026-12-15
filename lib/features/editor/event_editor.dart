@@ -565,7 +565,16 @@ class _EventEditorState extends State<EventEditor> {
   Widget _tagsSection(BuildContext context, EditorController controller) {
     final selected = controller.selectedTags;
     final query = _tagQuery.trim().toLowerCase();
-    final suggestions = <String>[];
+    final suggestions = <Tag>[];
+    final names = <String>{};
+    final duplicate = <String>{};
+    for (final tag in controller.allTags) {
+      final key = tag.name.toLowerCase();
+      if (!names.add(key)) duplicate.add(key);
+    }
+    String label(Tag tag) => duplicate.contains(tag.name.toLowerCase())
+        ? '${tag.name} · ${tag.id.value}'
+        : tag.name;
     for (final tag in controller.allTags) {
       if (controller.selectedTagIds.contains(tag.id)) {
         continue;
@@ -573,7 +582,7 @@ class _EventEditorState extends State<EventEditor> {
       if (query.isNotEmpty && !tag.name.toLowerCase().contains(query)) {
         continue;
       }
-      suggestions.add(tag.name);
+      suggestions.add(tag);
       if (suggestions.length >= 8) {
         break;
       }
@@ -596,7 +605,7 @@ class _EventEditorState extends State<EventEditor> {
               for (final tag in selected)
                 InputChip(
                   key: Key('editor-tag-${tag.id.value}'),
-                  label: Text(tag.name),
+                  label: Text(label(tag)),
                   onDeleted: () => controller.toggleTag(tag.id),
                 ),
             ],
@@ -628,15 +637,10 @@ class _EventEditorState extends State<EventEditor> {
                     label: Text('${CircalogStrings.addTag}: $_tagQuery'),
                     onPressed: () => controller.addTag(_tagQuery),
                   ),
-                for (final name in suggestions)
+                for (final tag in suggestions)
                   ActionChip(
-                    label: Text(name),
-                    onPressed: () {
-                      final tag = controller.allTags.firstWhere(
-                        (candidate) => candidate.name == name,
-                      );
-                      controller.toggleTag(tag.id);
-                    },
+                    label: Text(label(tag)),
+                    onPressed: () => controller.toggleTag(tag.id),
                   ),
               ],
             ),

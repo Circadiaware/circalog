@@ -252,12 +252,15 @@ final class SetEventTags extends DiaryOperation {
     required super.personId,
     required super.requestedAt,
     required this.eventId,
-    required this.tagNames,
+    this.tagNames = const [],
+    this.tagIds = const {},
     required this.expectedRevision,
   });
 
   final EventId eventId;
   final List<String> tagNames;
+  /// Existing selections travel by identity. Independently created tags can share a name.
+  final Set<TagId> tagIds;
   final RevisionId expectedRevision;
 }
 

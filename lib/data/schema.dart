@@ -1,10 +1,13 @@
+import 'dart:convert';
+
 import 'package:sqlite3/sqlite3.dart';
 
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
+import 'mapping.dart';
 
-/// Version 8 adds independent observations. A migration never measures or backfills an existing entry.
-const int currentSchemaVersion = 8;
+/// Version 12 keeps retired protocol links and answers whose prompt is no longer live.
+const int currentSchemaVersion = 12;
 
 /// Seed definitions. Markers live in schema_meta so a one-time seed is never
 /// repeated and deleted or renamed definitions are not resurrected.
@@ -72,6 +75,41 @@ void migrateToLatest(Database database, {int? targetVersion}) {
           break;
         case 8:
           _migrateTo8(database);
+          break;
+        case 9:
+          _migrateTo9(database);
+          break;
+        case 10:
+          _migrateTo10(database);
+          break;
+        case 11:
+          database.execute('''
+            CREATE TABLE local_pairings (
+              person_id TEXT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+              peer_id TEXT NOT NULL, key_handle TEXT NOT NULL,
+              PRIMARY KEY(person_id, peer_id)
+            ) STRICT
+          ''');
+          break;
+        case 12:
+          database.execute('''
+            CREATE TABLE shared_questions (
+              person_id TEXT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+              revision_id TEXT NOT NULL REFERENCES definition_revisions(revision_id) ON DELETE CASCADE,
+              PRIMARY KEY(person_id, revision_id)
+            ) STRICT;
+            CREATE TABLE held_answers (
+              id TEXT PRIMARY KEY,
+              question_id TEXT NOT NULL,
+              event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+              value TEXT NOT NULL,
+              created_at_utc TEXT NOT NULL,
+              modified_at_utc TEXT NOT NULL,
+              prompt_revision_id TEXT NOT NULL REFERENCES definition_revisions(revision_id),
+              UNIQUE (question_id, event_id)
+            ) STRICT;
+            CREATE INDEX held_by_event ON held_answers(event_id);
+          ''');
           break;
         default:
           throw StateError('No migration is defined to version $next.');
@@ -201,9 +239,7 @@ void _migrateTo2(Database database) {
       created_at_utc TEXT NOT NULL
     ) STRICT
   ''');
-  database.execute(
-    'CREATE INDEX event_stages_event ON event_stages(event_id)',
-  );
+  database.execute('CREATE INDEX event_stages_event ON event_stages(event_id)');
 }
 
 void _migrateTo3(Database database) {
@@ -379,4 +415,122 @@ void _migrateTo8(Database database) {
   );
 }
 
+const definitionTables = ['event_types', 'questions', 'tags'];
 
+void _migrateTo10(Database db) {
+  // Two independently created tags can have the same spelling. Keep both identities without reassigning historical links by name.
+  db.execute('''
+    CREATE TABLE incoming_tags (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL, created_at_utc TEXT NOT NULL
+    ) STRICT;
+    INSERT INTO incoming_tags SELECT * FROM tags;
+    CREATE TABLE incoming_links (
+      event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+      tag_id TEXT NOT NULL REFERENCES incoming_tags(id) ON DELETE RESTRICT,
+      created_at_utc TEXT NOT NULL, PRIMARY KEY (event_id, tag_id)
+    ) STRICT;
+    INSERT INTO incoming_links SELECT * FROM event_tag_links;
+    DROP TABLE event_tag_links;
+    DROP TABLE tags;
+    ALTER TABLE incoming_tags RENAME TO tags;
+    ALTER TABLE incoming_links RENAME TO event_tag_links;
+    CREATE INDEX tags_by_name ON tags(name_key);
+    CREATE INDEX event_tag_links_tag ON event_tag_links(tag_id);
+    CREATE INDEX revision_parent ON event_revisions(parent_revision_id);
+    CREATE TABLE owner_mappings (
+      source_id TEXT PRIMARY KEY, person_id TEXT NOT NULL REFERENCES persons(id) ON DELETE CASCADE
+    ) STRICT;
+    CREATE TABLE import_recovery (
+      id INTEGER PRIMARY KEY CHECK(id=1), snapshot BLOB NOT NULL
+    ) STRICT;
+  ''');
+}
+
+const entryDetails = [
+  'event_stages',
+  'event_interruptions',
+  'event_links',
+  'event_tag_links',
+  'question_answers',
+];
+
+void _migrateTo9(Database db) {
+  db.execute('''
+    ALTER TABLE events ADD COLUMN additional_data TEXT NOT NULL DEFAULT '{}';
+    ALTER TABLE event_revisions ADD COLUMN details_json TEXT;
+    CREATE TABLE definition_revisions (
+      revision_id TEXT PRIMARY KEY,
+      family TEXT NOT NULL CHECK (family IN ('event_types','questions','tags')),
+      definition_id TEXT NOT NULL,
+      parent_revision_id TEXT,
+      snapshot_json TEXT,
+      state TEXT NOT NULL CHECK (state IN ('head','history','conflict'))
+    ) STRICT;
+    CREATE UNIQUE INDEX current_definition ON definition_revisions(family, definition_id) WHERE state = 'head';
+    CREATE INDEX definition_history ON definition_revisions(family, definition_id);
+    CREATE INDEX answers_by_question ON question_answers(question_id);
+  ''');
+  for (final table in definitionTables) {
+    for (final row in db.select('SELECT id FROM $table')) {
+      recordDefinition(db, table, row['id'] as String);
+    }
+  }
+  // Only the current child rows survived in earlier files. Never attribute those rows to an earlier revision.
+  for (final row in db.select('SELECT id, revision_id FROM events')) {
+    db.execute(
+      'UPDATE event_revisions SET details_json = ? WHERE revision_id = ? AND event_id = ?',
+      [revisionDetails(db, row['id'] as String), row['revision_id'], row['id']],
+    );
+  }
+}
+
+// The storage location is local to the receiving protocol. Moving an answer out of the editor must not change its identity, timestamps or the canonical contents of an event revision.
+const heldAnswerFields =
+    'id,question_id,event_id,value,created_at_utc,modified_at_utc';
+
+String revisionDetails(Database db, String id) => jsonEncode({
+  for (final table in entryDetails)
+    table: db.select(
+      table == 'question_answers' && db.userVersion >= 12
+          ? 'SELECT * FROM question_answers WHERE event_id=?1 UNION ALL SELECT $heldAnswerFields FROM held_answers WHERE event_id=?1 ORDER BY id'
+          : 'SELECT * FROM $table WHERE event_id = ? ORDER BY ${table == 'event_tag_links' ? 'tag_id' : 'id'}',
+      [id],
+    ).toList(),
+  'additional_data': db.select(
+    'SELECT additional_data FROM events WHERE id=?',
+    [id],
+  ).single['additional_data'],
+});
+
+/// Called in the same transaction as the definition change. A null snapshot is a deletion, not an instruction to forget its identity.
+void recordDefinition(Database db, String family, String id) {
+  if (!definitionTables.contains(family)) throw ArgumentError.value(family);
+  final row = db.select('SELECT * FROM $family WHERE id=?', [id]).firstOrNull;
+  final previous = db.select(
+    "SELECT * FROM definition_revisions WHERE family=? AND definition_id=? AND state='head'",
+    [family, id],
+  ).firstOrNull;
+  final payload = row == null ? null : jsonEncode(row);
+  if (previous?['snapshot_json'] == payload) return;
+  // The two immutable seed templates have a common origin on independent installations. Custom definitions never share an origin by name.
+  final seed =
+      previous == null &&
+      family == 'event_types' &&
+      row != null &&
+      defaultEventTypes.any(
+        (type) =>
+            jsonEncode(type.toJson()) ==
+            jsonEncode(eventTypeFromRow(row).toJson()),
+      );
+  db.execute(
+    "UPDATE definition_revisions SET state='history' WHERE revision_id=?",
+    [previous?['revision_id']],
+  );
+  db.execute("INSERT INTO definition_revisions VALUES (?,?,?,?,?,'head')", [
+    seed ? 'seed-v1:$id' : newId(),
+    family,
+    id,
+    previous?['revision_id'],
+    payload,
+  ]);
+}

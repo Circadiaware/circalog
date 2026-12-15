@@ -115,7 +115,7 @@ void main() {
           expectedRevision: closed.revisionId,
         ),
       ) as Committed).event;
-      await store.apply(
+      closed = (await store.apply(
         AnswerQuestion(
           operationId: OperationId('op-$prefix-answer'),
           personId: person.id,
@@ -124,7 +124,7 @@ void main() {
           questionId: question.id,
           value: answer,
         ),
-      );
+      ) as Committed).event;
       return closed;
     }
 

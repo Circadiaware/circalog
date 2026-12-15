@@ -17,10 +17,11 @@ final class LightCapture {
   final LocalStore _store;
   final Clock _clock;
   final LightSensor Function() _create;
-  final _pending = <Completer<void>>{};
+  final _pending = <Completer<void>,PersonId>{};
 
-  void cancelAll() {
-    for (final cancellation in _pending) {
+  void cancelAll({PersonId? person}) {
+    for (final cancellation in _pending.keys) {
+      if (person != null && _pending[cancellation] != person) continue;
       if (!cancellation.isCompleted) cancellation.complete();
     }
   }
@@ -31,7 +32,7 @@ final class LightCapture {
     void Function(LightReading? saved) report,
   ) async {
     final cancellation = Completer<void>();
-    _pending.add(cancellation);
+    _pending[cancellation] = tap.personId;
     try {
       final reading = _read(tap, cancellation);
       final CommitResult result;

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../../app/format.dart';
 import '../../app/strings.dart';
 import '../../data/local_store.dart';
+import '../../data/reset_service.dart';
 import '../../domain/clock.dart';
 import '../../domain/event.dart';
 import '../../domain/event_type.dart';
@@ -167,6 +168,16 @@ class LogController extends ChangeNotifier {
 
   Person? person;
   List<Person> people = const <Person>[];
+  // One owner label across diary views. Never persist a disambiguator as a rename.
+  String ownerLabel(Person owner) => people.any((other) =>
+    other.id != owner.id && other.displayName.trim().toLowerCase() == owner.displayName.trim().toLowerCase())
+    ? '${owner.displayName} · ${owner.id.value}' : owner.displayName;
+  Person? get displayedPerson {
+    final owner = person;
+    if (owner == null) return null;
+    final label = ownerLabel(owner);
+    return label == owner.displayName ? owner : Person(id: owner.id, displayName: label);
+  }
   List<EventType> types = const <EventType>[];
   List<EventRecord> activeEvents = const <EventRecord>[];
 
@@ -273,6 +284,28 @@ class LogController extends ChangeNotifier {
     }
     store.settings.selectedPerson = personId;
     person = target;
+    _clearPresentation();
+    await _refreshFromStore();
+    _notify();
+  }
+
+  Future<void> refreshAfterExchange({ResetRequest? reset}) async {
+    if (reset is FullLocalReset) {
+      _capture?.cancelAll();
+      _writes.clear();
+      _lightEnabled = null;
+    } else if (reset is ResetPersonOnDevice) {
+      _capture?.cancelAll(person: reset.id);
+      _writes.remove(reset.id);
+    }
+    person = null;
+    people = const [];
+    types = const [];
+    _clearPresentation();
+    await load();
+  }
+
+  void _clearPresentation() {
     _receipt = null;
     _receiptOperation = pendingOperation?.operationId;
     receiptLight = null;
@@ -284,9 +317,8 @@ class LogController extends ChangeNotifier {
     _pendingUndoCurrent = null;
     _pendingUndoKind = null;
     activeEvents = const <EventRecord>[];
+    recentEvents = const [];
     _interruptions = <EventId, List<Interruption>>{};
-    await _refreshFromStore();
-    _notify();
   }
 
   Future<Person> createPerson(String displayName) async {
@@ -604,6 +636,7 @@ class LogController extends ChangeNotifier {
     } catch (_) {
       // The store may have committed before losing the acknowledgement. Reuse its idempotency key even if this profile is no longer visible.
     }
+    if (_writes[operation.personId] != write) return;
     if (result == null || result is Rejected && result.issue.field == 'store') {
       write.status = Failed(write.failure);
       _notify();
@@ -661,6 +694,12 @@ class LogController extends ChangeNotifier {
       }
     }
     activeEvents = active;
+    // An answer advances the revision just like an edit. Both Edit on the receipt and End on the tile must use the committed version.
+    final saved = _receipt;
+    if (saved is Saved) {
+      final current = records.where((row) => row.id == saved.eventId).firstOrNull;
+      _receipt = current == null ? null : Saved(event: current, text: saved.text);
+    }
     recentEvents = records.take(5).toList(growable: false);
     lastClosed = closed ?? lastClosed;
     final interruptions = <EventId, List<Interruption>>{};
@@ -760,7 +799,9 @@ class LogController extends ChangeNotifier {
         ),
       );
     }
+    if (pendingPrompt != prompt) return;
     _promptQueue.removeAt(0);
+    await _refreshFromStore();
     _notify();
   }
 
