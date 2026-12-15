@@ -227,17 +227,11 @@ class AnalysisController extends ChangeNotifier {
   }
 
   void _rebuildDerived() {
-    // Disputed nights are excluded from settled wake views as well as from
-    // statistics. Open sleeps stay in the input so they remain visibly counted
-    // as excluded rather than disappearing silently.
-    final seriesEvents = <EventRecord>[
-      for (final event in filteredEvents)
-        if (!disputedIds.contains(event.id)) event,
-    ];
     _wakeSeries = wakeMode == WakeSeriesMode.daily
         ? dailySeries(
             person: person.id,
-            events: seriesEvents,
+            events: filteredEvents,
+            disputedIds: disputedIds,
             sleepReports: sleepReports,
             links: sessionLinks,
             zone: zone,
@@ -246,7 +240,8 @@ class AnalysisController extends ChangeNotifier {
           )
         : episodesSeries(
             person: person.id,
-            events: seriesEvents,
+            events: filteredEvents,
+            disputedIds: disputedIds,
             sleepReports: sleepReports,
             links: sessionLinks,
             zone: zone,

@@ -180,6 +180,7 @@ final class WakeSeries {
 WakeSeries dailySeries({
   required PersonId person,
   required List<EventRecord> events,
+  Set<EventId> disputedIds = const {},
   Map<EventId, SleepReport> sleepReports = const {},
   List<EventSessionLink> links = const <EventSessionLink>[],
   GraphZone zone = const GraphZone(offsetMinutes: 0),
@@ -189,6 +190,7 @@ WakeSeries dailySeries({
   final built = _collectWakeData(
     person: person,
     events: events,
+    disputedIds: disputedIds,
     sleepReports: sleepReports,
     links: links,
     zone: zone,
@@ -334,6 +336,7 @@ WakeSeries dailySeries({
 WakeSeries episodesSeries({
   required PersonId person,
   required List<EventRecord> events,
+  Set<EventId> disputedIds = const {},
   Map<EventId, SleepReport> sleepReports = const {},
   List<EventSessionLink> links = const <EventSessionLink>[],
   GraphZone zone = const GraphZone(offsetMinutes: 0),
@@ -342,6 +345,7 @@ WakeSeries episodesSeries({
   final built = _collectWakeData(
     person: person,
     events: events,
+    disputedIds: disputedIds,
     sleepReports: sleepReports,
     links: links,
     zone: zone,
@@ -404,6 +408,7 @@ final class _WakeData {
 _WakeData _collectWakeData({
   required PersonId person,
   required List<EventRecord> events,
+  required Set<EventId> disputedIds,
   required Map<EventId, SleepReport> sleepReports,
   required List<EventSessionLink> links,
   required GraphZone zone,
@@ -412,6 +417,7 @@ _WakeData _collectWakeData({
   final sleeps = <EventId, EventRecord>{};
   for (final event in events) {
     if (event.isDeleted ||
+        disputedIds.contains(event.id) ||
         event.personId != person ||
         event.typeId != sleepTypeId) {
       continue;
@@ -423,6 +429,8 @@ _WakeData _collectWakeData({
   final adjacency = <EventId, Set<EventId>>{};
   for (final link in links) {
     if (link.earlierId == link.laterId) continue;
+    // A missing predecessor outside the window need not invalidate a visible final wake. A disputed predecessor leaves the night unresolved on both sides of that link.
+    if (disputedIds.contains(link.earlierId)) pending.add(link.laterId);
     if (!sleeps.containsKey(link.laterId)) {
       pending.add(link.earlierId);
       continue;
