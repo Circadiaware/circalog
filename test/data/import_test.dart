@@ -262,6 +262,44 @@ void main() {
     expect(await dst.history(owner), hasLength(2));
   });
 
+  test('mapping every owner does not approve rewriting a shared type for two local diaries', () async {
+    final src = await diary();
+    final dst = await diary();
+    await startNight(src);
+    final second = await src.createPerson(leoPerson());
+    await src.apply(
+      StartEvent(
+        operationId: const OperationId('second-night'),
+        personId: second.id,
+        requestedAt: bedtime.utc,
+        typeId: sleepType().id,
+        start: bedtime,
+      ),
+    );
+    PortableSnapshot all() => src.exports.exportSnapshot(ExportScope.household);
+    dst.imports.stage(all().bytes).importPreview({
+      owner: null,
+      second.id: null,
+    }).importApply();
+    final sleep = (await src.types()).firstWhere(
+      (type) => type.id == sleepType().id,
+    );
+    await src.updateEventType(sleep.copyWith(name: 'Changed elsewhere'));
+    final shared = all();
+    final review = dst.imports.stage(shared.bytes).importPreview({
+      owner: owner,
+      second.id: second.id,
+    });
+    expect(review.counts.updatedDefinitions, 0);
+    expect(review.counts.conflicts, 1);
+    review.importApply();
+    expect((await dst.types()).map((type) => type.name), contains('Sleep'));
+    expect(
+      dst.imports.conflicts.single.incoming,
+      contains('Changed elsewhere'),
+    );
+  });
+
   test('definition successor applied only when it does not change another diary; isolated version survives repeat', () async {
     final src = await diary();
     await startNight(src);

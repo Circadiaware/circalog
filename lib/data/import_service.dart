@@ -63,7 +63,8 @@ void checkDiary(Database db, DiaryStamp expected) {
 final class ImportService {
   ImportService(this._db);
   final Database _db;
-  bool get hasRecovery => _db.select('SELECT 1 FROM import_recovery').isNotEmpty;
+  bool get hasRecovery =>
+      _db.select('SELECT 1 FROM import_recovery').isNotEmpty;
 
   PortableSnapshot? get recovery {
     final row = _db.select('SELECT snapshot FROM import_recovery').firstOrNull;
@@ -341,9 +342,11 @@ class _Merge {
   }
 
   void _definitions() {
-    final otherPeople = db
-        .select('SELECT id FROM persons')
-        .any((row) => !mapping.containsValue(row['id']));
+    // Choosing all owners in a household is not approval to rename a shared type or change another person's questions. Only a sole, explicitly mapped participant can accept a successor without separate review.
+    final people = db.select('SELECT id FROM persons LIMIT 2');
+    final otherPeople =
+        people.length > 1 ||
+        (people.isNotEmpty && !mapping.containsValue(people.single['id']));
     final rows = source.select('SELECT * FROM definition_revisions');
     final parents = {
       for (final row in rows) row['revision_id']: row['parent_revision_id'],
