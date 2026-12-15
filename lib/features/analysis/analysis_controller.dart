@@ -202,8 +202,7 @@ class AnalysisController extends ChangeNotifier {
       filteredEvents = List<EventRecord>.unmodifiable(matches);
       _wakeReports = Map.unmodifiable(reports);
       sleepReports = Map.unmodifiable({
-        for (final id in visible)
-          if (reports[id] case final report?) id: report,
+        for (final id in visible) id: ?reports[id],
       });
       tagsByEvent = Map.unmodifiable({for (final id in visible) id: tags[id]!});
       disputedIds = Set<EventId>.unmodifiable(disputed);
