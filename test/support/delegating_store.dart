@@ -6,6 +6,7 @@ import 'package:circalog/domain/event_type.dart';
 import 'package:circalog/domain/ids.dart';
 import 'package:circalog/domain/instant.dart';
 import 'package:circalog/domain/interruption.dart';
+import 'package:circalog/domain/light.dart';
 import 'package:circalog/domain/operation.dart';
 import 'package:circalog/domain/person.dart';
 import 'package:circalog/domain/question.dart';
@@ -18,6 +19,14 @@ class DelegatingLocalStore implements LocalStore {
   DelegatingLocalStore(this.delegate);
 
   final LocalStore delegate;
+
+  @override
+  Future<void> saveObservation(Observation observation) =>
+      delegate.saveObservation(observation);
+
+  @override
+  Future<List<Observation>> observationsFor(PersonId personId, {EventId? eventId}) =>
+      delegate.observationsFor(personId, eventId: eventId);
 
   @override
   Future<CommitResult> apply(DiaryOperation operation) => delegate.apply(operation);

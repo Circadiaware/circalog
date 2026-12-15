@@ -4,6 +4,7 @@ import '../domain/event.dart';
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
 import '../domain/instant.dart';
+import '../domain/light.dart';
 import '../domain/person.dart';
 
 /// Row to domain and domain to row mapping. Every stored event keeps its UTC
@@ -20,6 +21,22 @@ Person personFromRow(Map<String, Object?> row) {
   return Person(
     id: PersonId(row['id']! as String),
     displayName: row['display_name']! as String,
+  );
+}
+
+Observation observationFromRow(Map<String, Object?> row) {
+  final source = row['source']! as String;
+  final lux = row['lux'] as double?;
+  final received = instantFromRow(row, 'received');
+  final sampled = row['sampled_utc'] == null ? null : instantFromRow(row, 'sampled');
+  return Observation(
+    id: ObservationId.fromJson(row['id']),
+    personId: PersonId.fromJson(row['person_id']),
+    eventId: row['event_id'] == null ? null : EventId.fromJson(row['event_id']),
+    operationId: row['operation_id'] == null ? null : OperationId.fromJson(row['operation_id']),
+    reading: lux == null
+        ? LightReading.missing(LightStatus.values.byName(row['status']! as String), source: source, received: received, sampled: sampled)
+        : LightReading.measured(source: source, lux: lux, received: received, sampled: sampled),
   );
 }
 

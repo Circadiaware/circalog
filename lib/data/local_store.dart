@@ -4,6 +4,7 @@ import '../domain/ids.dart';
 import '../domain/instant.dart';
 import '../domain/correction.dart';
 import '../domain/interruption.dart';
+import '../domain/light.dart';
 import '../domain/operation.dart';
 import '../domain/person.dart';
 import '../domain/question.dart';
@@ -43,6 +44,10 @@ abstract interface class LocalStore {
   );
 
   Future<CommitResult> apply(DiaryOperation operation);
+
+  Future<void> saveObservation(Observation observation);
+
+  Future<List<Observation>> observationsFor(PersonId personId, {EventId? eventId});
 
   Future<EventRecord?> eventById(EventId eventId);
 

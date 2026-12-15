@@ -3,11 +3,8 @@ import 'package:sqlite3/sqlite3.dart';
 import '../domain/event_type.dart';
 import '../domain/ids.dart';
 
-/// Schema version 7 adds linked sessions. The existing event_links table stores
-/// user-entered labelled URLs from M2, so session relationships live in their
-/// own table and the M2 rows are untouched. The link records the gap; it never
-/// fills it with a new event.
-const int currentSchemaVersion = 7;
+/// Version 8 adds independent observations. A migration never measures or backfills an existing entry.
+const int currentSchemaVersion = 8;
 
 /// Seed definitions. Markers live in schema_meta so a one-time seed is never
 /// repeated and deleted or renamed definitions are not resurrected.
@@ -72,6 +69,9 @@ void migrateToLatest(Database database, {int? targetVersion}) {
           break;
         case 7:
           _migrateTo7(database);
+          break;
+        case 8:
+          _migrateTo8(database);
           break;
         default:
           throw StateError('No migration is defined to version $next.');
@@ -324,6 +324,7 @@ void _migrateTo6(Database database) {
   );
 }
 
+/// Session relationships are separate from labelled URLs in event_links. A link records the gap without filling it with a new event.
 void _migrateTo7(Database database) {
   database.execute('''
     CREATE TABLE event_session_links (
@@ -338,6 +339,43 @@ void _migrateTo7(Database database) {
   database.execute(
     'CREATE INDEX event_session_links_later '
     'ON event_session_links(later_event_id)',
+  );
+}
+
+void _migrateTo8(Database database) {
+  // Two independent foreign keys would allow a callback for one person's tap to be attributed to a different person or event.
+  database.execute('CREATE UNIQUE INDEX events_owner ON events(id, person_id)');
+  database.execute(
+    'CREATE UNIQUE INDEX operations_event ON operations(operation_id, event_id)',
+  );
+  database.execute('''
+    CREATE TABLE light_observations (
+      id TEXT PRIMARY KEY,
+      person_id TEXT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+      event_id TEXT,
+      operation_id TEXT UNIQUE,
+      source TEXT NOT NULL CHECK (length(trim(source)) > 0),
+      status TEXT NOT NULL,
+      lux REAL,
+      sampled_utc TEXT,
+      sampled_offset_minutes INTEGER,
+      sampled_zone TEXT,
+      received_utc TEXT NOT NULL,
+      received_offset_minutes INTEGER NOT NULL,
+      received_zone TEXT,
+      FOREIGN KEY (event_id, person_id) REFERENCES events(id, person_id) ON DELETE CASCADE,
+      FOREIGN KEY (operation_id, event_id) REFERENCES operations(operation_id, event_id) ON DELETE CASCADE,
+      CHECK ((event_id IS NULL) = (operation_id IS NULL)),
+      CHECK ((sampled_utc IS NULL) = (sampled_offset_minutes IS NULL)),
+      CHECK (
+        (status = 'ok' AND lux IS NOT NULL AND lux > 0 AND lux <= 1.7976931348623157e308)
+        OR (status = 'zero' AND lux IS NOT NULL AND lux = 0)
+        OR (status IN ('unavailable', 'denied', 'stale', 'error') AND lux IS NULL)
+      )
+    ) STRICT
+  ''');
+  database.execute(
+    'CREATE INDEX light_by_event ON light_observations(person_id, event_id, received_utc)',
   );
 }
 

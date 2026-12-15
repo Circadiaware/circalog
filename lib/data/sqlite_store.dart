@@ -9,6 +9,7 @@ import '../domain/ids.dart';
 import '../domain/instant.dart';
 import '../domain/correction.dart';
 import '../domain/interruption.dart';
+import '../domain/light.dart';
 import '../domain/operation.dart';
 import '../domain/person.dart';
 import '../domain/question.dart';
@@ -32,12 +33,17 @@ final class SqliteStore implements LocalStore {
     // futures, which matters for widget tests under a fake-async zone.
     file.parent.createSync(recursive: true);
     final database = sqlite3.open(path);
-    database.execute('PRAGMA foreign_keys = ON');
-    database.execute('PRAGMA journal_mode = WAL');
-    database.execute('PRAGMA synchronous = FULL');
-    database.execute('PRAGMA busy_timeout = 5000');
-    migrateToLatest(database);
-    return SqliteStore._(database);
+    try {
+      database.execute('PRAGMA foreign_keys = ON');
+      database.execute('PRAGMA journal_mode = WAL');
+      database.execute('PRAGMA synchronous = FULL');
+      database.execute('PRAGMA busy_timeout = 5000');
+      migrateToLatest(database);
+      return SqliteStore._(database);
+    } catch (_) {
+      database.close();
+      rethrow;
+    }
   }
 
   @override
@@ -50,6 +56,43 @@ final class SqliteStore implements LocalStore {
   @override
   Future<void> close() async {
     _database.close();
+  }
+
+  @override
+  Future<void> saveObservation(Observation observation) async {
+    final reading = observation.reading;
+    final sampled = reading.sampled;
+    final received = reading.received;
+    // A single atomic insert, independent of the already committed event. Never wait behind a competing writer for an optional observation.
+    _database.execute('PRAGMA busy_timeout = 0');
+    try {
+      _database.execute('''
+        INSERT INTO light_observations (
+          id, person_id, event_id, operation_id, source, status, lux,
+          sampled_utc, sampled_offset_minutes, sampled_zone,
+          received_utc, received_offset_minutes, received_zone
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO NOTHING
+      ''', [
+        observation.id.value, observation.personId.value, observation.eventId?.value,
+        observation.operationId?.value, reading.source, reading.status.name, reading.lux,
+        sampled?.utc.toIso8601String(), sampled?.offsetMinutes, sampled?.zoneName,
+        received.utc.toIso8601String(), received.offsetMinutes, received.zoneName,
+      ]);
+    } finally {
+      _database.execute('PRAGMA busy_timeout = 5000');
+    }
+  }
+
+  @override
+  Future<List<Observation>> observationsFor(PersonId personId, {EventId? eventId}) async {
+    final rows = _database.select(
+      'SELECT * FROM light_observations WHERE person_id = ? '
+      '${eventId == null ? '' : 'AND event_id = ? '}'
+      'ORDER BY received_utc, id',
+      [personId.value, if (eventId != null) eventId.value],
+    );
+    return rows.map(observationFromRow).toList(growable: false);
   }
 
   @override
