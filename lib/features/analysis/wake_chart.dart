@@ -268,6 +268,31 @@ class SleepClockChart extends StatelessWidget {
                         grid: theme.colorScheme.outlineVariant,
                         surface: theme.colorScheme.surface,
                       ),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          for (final (label, position) in const [
+                            ('00:00', Alignment(0, -0.4)),
+                            ('06:00', Alignment(0.44, 0)),
+                            ('12:00', Alignment(0, 0.4)),
+                            ('18:00', Alignment(-0.44, 0)),
+                          ])
+                            Align(
+                              alignment: position,
+                              child: SizedBox(
+                                width: diameter * 0.20,
+                                height: diameter * 0.11,
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    label,
+                                    style: theme.textTheme.labelLarge,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -275,18 +300,6 @@ class SleepClockChart extends StatelessWidget {
             },
           ),
         const SizedBox(height: 8),
-        Wrap(
-          spacing: 12,
-          runSpacing: 4,
-          alignment: WrapAlignment.center,
-          children: const <Widget>[
-            Text('00:00'),
-            Text('06:00'),
-            Text('12:00'),
-            Text('18:00'),
-          ],
-        ),
-        const SizedBox(height: 4),
         Center(
           child: Text(
             CircalogStrings.sleepClockLocalTime,

@@ -167,6 +167,33 @@ void main() {
     },
   );
 
+  testWidgets('sleep dial quarter labels sit on the corresponding tick rays', (
+    tester,
+  ) async {
+    await render(
+      tester,
+      SleepClockChart(
+        events: [_interval(8, 0, 360)],
+        types: [sleepType()],
+        disputedIds: const {},
+        zone: zone,
+      ),
+    );
+    final center = tester.getCenter(find.byKey(const Key('sleep-clock-paint')));
+    final midnight = tester.getCenter(find.text('00:00'));
+    final morning = tester.getCenter(find.text('06:00'));
+    final noon = tester.getCenter(find.text('12:00'));
+    final evening = tester.getCenter(find.text('18:00'));
+    expect(midnight.dx, closeTo(center.dx, 1));
+    expect(midnight.dy, lessThan(center.dy));
+    expect(noon.dx, closeTo(center.dx, 1));
+    expect(noon.dy, greaterThan(center.dy));
+    expect(morning.dy, closeTo(center.dy, 1));
+    expect(morning.dx, greaterThan(center.dx));
+    expect(evening.dy, closeTo(center.dy, 1));
+    expect(evening.dx, lessThan(center.dx));
+  });
+
   testWidgets(
     'the repeated hour is painted twice and ends at the second 02:30',
     (tester) async {
