@@ -41,8 +41,7 @@ final class WakeSample {
   /// sleep has no recorded wake and no end is ever invented for it.
   final Instant? wake;
 
-  /// The event whose end is this wake; for a linked chain this is the final
-  /// session. For an open sample it is the open sleep event.
+  /// The event that recorded this wake (or the open sleep for an excluded sample).
   final EventId eventId;
 
   /// Every sleep session in a linked chain, ordered by session start. A single
@@ -495,17 +494,31 @@ _WakeData _collectWakeData({
       continue;
     }
     if (linkedIds.any(pending.contains)) continue;
-    final finalSession = component.last;
-    final report = sleepReports[finalSession.id];
-    final wake = report == null ? finalSession.end : report.wake;
-    if (wake == null) continue;
+    // A start correction can reorder sessions. Compare recorded wakes, not starts or bed ends, and keep the event that actually supplied the latest instant.
+    ({EventId id, Instant wake})? latest;
+    for (final record in component) {
+      final report = sleepReports[record.id];
+      final wake = report == null ? record.end : report.wake;
+      if (wake == null) {
+        // A bed-only end cannot establish that the other wakes are final.
+        latest = null;
+        break;
+      }
+      if (latest == null ||
+          wake.utc.isAfter(latest.wake.utc) ||
+          (wake.utc == latest.wake.utc &&
+              record.id.value.compareTo(latest.id.value) > 0)) {
+        latest = (id: record.id, wake: wake);
+      }
+    }
+    if (latest == null) continue;
     closedSamples.add(
       WakeSample(
         person: person,
-        wake: wake,
-        eventId: finalSession.id,
+        wake: latest.wake,
+        eventId: latest.id,
         linkedEventIds: linkedIds,
-        diaryDay: _dayInZone(zone, wake.utc),
+        diaryDay: _dayInZone(zone, latest.wake.utc),
         kind: component.length > 1 ? WakeKind.linked : WakeKind.independent,
         clear: true,
       ),
