@@ -220,8 +220,9 @@ void main() {
       Future<SqliteStore> open(String path) async {
         await journey.launch(path, at: fixedEnd);
         expect(journey.log.person!.id, owner);
+        final store = journey.log.store as SqliteStore;
         await journey.data();
-        return journey.log.store as SqliteStore;
+        return store;
       }
 
       Future<void> preview(File file) async {
