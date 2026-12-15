@@ -7,6 +7,7 @@ import 'package:circalog/data/sqlite_store.dart';
 import 'package:circalog/domain/ids.dart';
 import 'package:circalog/domain/light.dart';
 import 'package:circalog/domain/operation.dart';
+import 'package:circalog/domain/question.dart';
 import 'package:circalog/features/log/log_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -17,6 +18,99 @@ import '../../support/fixtures.dart';
 import '../../support/temp_database.dart';
 
 void main() {
+  test('mixed recovery history must be reviewed even if absent from the live protocol', () async {
+    final db = await diary();
+    final owner = await db.createPerson(inezPerson());
+    final leo = await db.createPerson(leoPerson());
+    await closedSleep(db, leo.id, 'leo-sleep');
+    await db.saveQuestion(mood.copyWith(prompt: 'EarlierInezProtocol'));
+    await db.saveQuestion(mood);
+    final extra = await diary();
+    await extra.ensureTag('Study tag');
+    db.imports
+        .stage(extra.exports.exportSnapshot(ExportScope.definitions).bytes)
+        .importPreview({})
+        .importApply();
+    await db.deleteQuestion(mood.id);
+    final reset = db.reset.review(ResetPersonOnDevice(owner.id));
+    expect(reset.historical.join(), contains('EarlierInezProtocol'));
+    expect(() => reset.confirm(), throwsA(isA<ReviewRequired>()));
+    expect(await db.countPersons(), 2);
+    expect(db.imports.recovery!.counts['persons'], 2);
+    reset.confirm(approveHistory: true);
+    final recovery = db.imports.recovery!;
+    expect(recovery.counts['persons'], 1);
+    expect(recovery.counts['questions'], 1);
+    expect(latin1.decode(recovery.bytes), contains('EarlierInezProtocol'));
+    expect(latin1.decode(recovery.bytes), isNot(contains(owner.id.value)));
+  });
+
+  for (final route in ['personal backup', 'another reset', 'mixed recovery']) {
+    test(
+      '$route preserves missing required answers and their timing',
+      () async {
+        final db = await diary();
+        final owner = await db.createPerson(inezPerson());
+        final leo = await db.createPerson(leoPerson());
+        final night = await closedSleep(db, leo.id, 'leo-sleep');
+        final required = mood.copyWith(
+          required: true,
+          askTiming: AskTiming.afterEnd,
+          position: 4,
+        );
+        await db.saveQuestion(required);
+        await db.createEventType(mealType().copyWith(name: 'PrivateMeal'));
+        await db.ensureTag('PrivateTag');
+        expect(await db.incompleteEventIds(leo.id), contains(night.id));
+        final one = db.exports.exportSnapshot(
+          ExportScope.person,
+          personId: leo.id,
+        );
+        final extra = await diary();
+        await extra.ensureTag('Study tag');
+        db.imports
+            .stage(extra.exports.exportSnapshot(ExportScope.definitions).bytes)
+            .importPreview({})
+            .importApply();
+        expect(db.imports.recovery!.counts['persons'], 2);
+        final reset = db.reset.review(ResetPersonOnDevice(owner.id));
+        if (route != 'personal backup') reset.confirm();
+        final SqliteStore restored;
+        if (route == 'another reset') {
+          expect(
+            reset.optional,
+            isNot(contains(('questions', required.id.value))),
+          );
+          restored = db;
+        } else {
+          final file = route == 'mixed recovery' ? db.imports.recovery! : one;
+          for (final marker in ['PrivateMeal', 'PrivateTag', 'Inez']) {
+            expect(latin1.decode(file.bytes), isNot(contains(marker)));
+          }
+          restored = await diary();
+          restored.imports.stage(file.bytes).importPreview({
+            leo.id: null,
+          }).importApply();
+        }
+        expect((await restored.history(leo.id)).single.id, night.id);
+        expect(await restored.incompleteEventIds(leo.id), {night.id});
+        expect(
+          (await restored.dueQuestionsFor(leo.id, night)).single.toJson(),
+          required.toJson(),
+        );
+        expect(await restored.answersFor(night.id), isEmpty);
+        expect(
+          restored.imports
+              .stage(one.bytes)
+              .importPreview({leo.id: leo.id})
+              .counts
+              .hasChanges,
+          isFalse,
+        );
+      },
+    );
+  }
+
   test('scoped reset revokes local links, strips recovery and keeps other records and approved study definitions after reopen', () async {
     final path = await tempDatabasePath();
     addTearDown(() => removeDatabaseFiles(path));
@@ -86,7 +180,9 @@ void main() {
       unorderedEquals([fresh.id, other.id]),
     );
     expect((await reopened.types()).map((t) => t.id), contains(study.id));
-    expect(await reopened.questions(), isEmpty);
+    // The question is shared by the remaining diary's editor; only the reset participant's answer disappears.
+    expect((await reopened.questions()).single.toJson(), mood.toJson());
+    expect(await reopened.answersFor(night.id), isEmpty);
     expect((await reopened.tags()).map((t) => t.name), isNot(contains('Rest')));
     final remaining = reopened.imports.recovery!;
     expect(remaining.counts['persons'], 1);

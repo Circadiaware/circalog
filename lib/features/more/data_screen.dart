@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -41,6 +39,9 @@ class _DataScreenState extends State<DataScreen> {
   String? _notice;
   PortableSnapshot? _out;
   bool _csv = false;
+  bool _hasEarlierLabels = false;
+  bool _approveSharing = false;
+  bool _approveRetention = false;
   ResetReview? _reset;
   final _approved = <DefinitionKey>{};
   StagedImport? _stage;
@@ -216,12 +217,13 @@ class _DataScreenState extends State<DataScreen> {
   void _request(ResetRequest request) => _run(() async {
     _reset = store.reset.review(request);
     _approved.clear();
+    _approveRetention = false;
     _show(_Step.reset);
   });
 
   void _erase() => _run(() async {
     final review = _reset!;
-    review.confirm(approved: _approved);
+    review.confirm(approved: _approved, approveHistory: _approveRetention);
     _show(
       _Step.home,
       'Local reset complete. Other devices and saved files are unchanged.',
@@ -446,15 +448,14 @@ class _DataScreenState extends State<DataScreen> {
           .map((p) => '${p['display_name']} · ${p['id']}')
           .join('\n');
       final labels = <String>{};
+      _hasEarlierLabels = false;
+      _approveSharing = false;
       for (final row in db.select(
         'SELECT state,snapshot_json FROM definition_revisions WHERE snapshot_json IS NOT NULL',
       )) {
         if (!preview && _csv && row['state'] != 'head') continue;
-        final value =
-            jsonDecode(row['snapshot_json'] as String) as Map<String, Object?>;
-        labels.add(
-          '${definitionLabel(value)}${row['state'] == 'head' ? '' : ' (other version)'}',
-        );
+        if (row['state'] != 'head') _hasEarlierLabels = true;
+        labels.add(revisionLabel(row));
       }
       _definitions = labels.isEmpty ? 'No definitions' : labels.join(' · ');
       if (!preview) return;
@@ -499,10 +500,21 @@ class _DataScreenState extends State<DataScreen> {
       const Text(
         'Continue only if this information is approved for the destination. Choose a local folder or a new document.',
       ),
+      if (_hasEarlierLabels)
+        CheckboxListTile(
+          key: const Key('approve-sharing'),
+          title: const Text(
+            'I approve sharing the earlier and alternative labels shown above.',
+          ),
+          value: _approveSharing,
+          onChanged: _busy
+              ? null
+              : (value) => setState(() => _approveSharing = value!),
+        ),
       _action(
         'write-file',
         'Choose destination and save',
-        _write,
+        _hasEarlierLabels && !_approveSharing ? null : _write,
         primary: true,
       ),
     ];
@@ -636,6 +648,24 @@ class _DataScreenState extends State<DataScreen> {
           _show(_Step.write);
         }),
       ),
+      if (review.retained.isNotEmpty || review.historical.isNotEmpty) ...[
+        _heading('Shared definitions that will stay'),
+        const Text(
+          'Other diaries or their recovery copy need these definitions. Confirm only if the labels are safe to keep on this device. Otherwise cancel the reset.',
+        ),
+        Text([...review.retained, ...review.historical].join('\n')),
+        if (review.historical.isNotEmpty)
+          CheckboxListTile(
+            key: const Key('approve-retention'),
+            title: const Text(
+              'I approve keeping the earlier and alternative labels shown above.',
+            ),
+            value: _approveRetention,
+            onChanged: _busy
+                ? null
+                : (value) => setState(() => _approveRetention = value!),
+          ),
+      ],
       if (review.optional.isNotEmpty) ...[
         _heading('Keep approved, non-personal definitions'),
         const Text('Unchecked custom definitions below will be removed.'),
@@ -659,7 +689,7 @@ class _DataScreenState extends State<DataScreen> {
         full
             ? 'Confirm full local reset'
             : 'Confirm reset for ${_name(person)}',
-        _erase,
+        review.historical.isNotEmpty && !_approveRetention ? null : _erase,
         primary: true,
       ),
     ];

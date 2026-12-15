@@ -33,12 +33,37 @@ final class ResetService {
         .toList();
     Person? person;
     final optional = <DefinitionKey, String>{};
+    final retained = <String>{};
+    final historical = <String>{};
     if (request is ResetPersonOnDevice) {
       person = people.where((p) => p.id == request.id).firstOrNull;
       if (person == null) {
         throw const ReviewRequired('Choose a person still on this device.');
       }
       final protected = _protected(_db, request.id.value);
+      void describe(Database db, Set<DefinitionKey> keys) {
+        for (final row in db.select(
+          'SELECT * FROM definition_revisions WHERE snapshot_json IS NOT NULL',
+        )) {
+          final key = (row['family'] as String, row['definition_id'] as String);
+          if (!keys.contains(key) || row['revision_id'] == 'seed-v1:${key.$2}') {
+            continue;
+          }
+          (row['state'] == 'head' ? retained : historical).add(
+            revisionLabel(row),
+          );
+        }
+      }
+
+      describe(_db, protected);
+      // The recovery copy can contain a different protocol, including earlier names absent from the current diary.
+      ImportService(_db).recovery?.read((source) {
+        if (source.select('SELECT 1 FROM persons WHERE id=?', [
+          request.id.value,
+        ]).isNotEmpty) {
+          describe(source, _protected(source, request.id.value));
+        }
+      });
       for (final family in definitionTables) {
         for (final row in _db.select('SELECT * FROM $family')) {
           final key = (family, row['id'] as String);
@@ -56,6 +81,8 @@ final class ResetService {
       person,
       List.unmodifiable(people),
       Map.unmodifiable(optional),
+      List.unmodifiable(retained),
+      List.unmodifiable(historical),
     );
   }
 }
@@ -119,6 +146,8 @@ final class ResetReview {
     this.person,
     this.people,
     this.optional,
+    this.retained,
+    this.historical,
   );
   final Database _db;
   final DiaryStamp _stamp;
@@ -126,6 +155,7 @@ final class ResetReview {
   final Person? person;
   final List<Person> people;
   final Map<DefinitionKey, String> optional;
+  final List<String> retained, historical;
 
   PortableSnapshot backup() {
     checkDiary(_db, _stamp);
@@ -160,9 +190,17 @@ final class ResetReview {
     }
   }
 
-  Person? confirm({Set<DefinitionKey> approved = const {}}) {
+  Person? confirm({
+    Set<DefinitionKey> approved = const {},
+    bool approveHistory = false,
+  }) {
     final result = transaction(_db, () {
       checkDiary(_db, _stamp);
+      if (historical.isNotEmpty && !approveHistory) {
+        throw const ReviewRequired(
+          'Review the shared history before resetting.',
+        );
+      }
       if (!optional.keys.toSet().containsAll(approved)) {
         throw const ReviewRequired('Review the study definitions again.');
       }

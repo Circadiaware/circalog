@@ -48,6 +48,25 @@ Future<EventRecord> startNight(SqliteStore store) async {
   ) as Committed).event;
 }
 
+Future<EventRecord> closedSleep(
+  SqliteStore store,
+  PersonId person,
+  String operation, {
+  int hour = 3,
+}) async {
+  final start = atUtc(2026, 10, 25, hour, 0, 60, 'Europe/Paris');
+  return (await store.apply(
+    CreateEvent(
+      operationId: OperationId(operation),
+      personId: person,
+      requestedAt: start.utc,
+      typeId: sleepType().id,
+      start: start,
+      end: atUtc(2026, 10, 25, hour + 1, 0, 60, 'Europe/Paris'),
+    ),
+  ) as Committed).event;
+}
+
 Future<EventRecord> annotate(
   SqliteStore store,
   EventRecord event,

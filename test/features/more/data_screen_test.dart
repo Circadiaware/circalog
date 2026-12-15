@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:circalog/app/app.dart';
 import 'package:circalog/data/export_service.dart';
+import 'package:circalog/data/import_service.dart';
 import 'package:circalog/data/sqlite_store.dart';
 import 'package:circalog/domain/ids.dart';
 import 'package:circalog/domain/person.dart';
@@ -79,6 +80,64 @@ void main() {
     );
     await tap(tester, 'more-data');
   }
+
+  testWidgets('shared ancestry requires approval before retention and export', (
+    tester,
+  ) async {
+    const marker = 'EarlierInezProtocol';
+    final db = await SqliteStore.open(path);
+    await db.ensureDefaultTypes();
+    final first = await startNight(db);
+    final sleep = (await db.types()).firstWhere(
+      (type) => type.id == first.typeId,
+    );
+    await db.updateEventType(sleep.copyWith(name: marker));
+    await db.updateEventType(sleep.copyWith(name: 'Shared rest'));
+    final leo = await db.createPerson(leoPerson());
+    await closedSleep(db, leo.id, 'leo-sleep');
+    final prior = db.exports.exportSnapshot(
+      ExportScope.person,
+      personId: leo.id,
+    );
+    expect(String.fromCharCodes(prior.bytes), contains(marker));
+    db.settings.selectedPerson = first.personId;
+    await db.close();
+    await start(
+      tester,
+      ExchangeFiles(choose: (_) => folder.path),
+      const Size(360, 720),
+    );
+    await tap(tester, 'reset-person');
+    expect(find.textContaining(marker), findsOneWidget);
+    await tap(tester, 'confirm-reset');
+    final check = await SqliteStore.open(path);
+    addTearDown(check.close);
+    expect(await check.history(first.personId), hasLength(1));
+    await tap(tester, 'approve-retention');
+    await tap(tester, 'confirm-reset');
+    expect(await check.history(first.personId), isEmpty);
+    expect(await check.history(leo.id), hasLength(1));
+    expect(
+      check.imports
+          .stage(prior.bytes)
+          .importPreview({leo.id: leo.id})
+          .counts
+          .hasChanges,
+      isFalse,
+    );
+    await tap(tester, 'export-household');
+    expect(find.textContaining(marker), findsOneWidget);
+    await tap(tester, 'write-file');
+    Iterable<File> saved() => folder.listSync().whereType<File>().where(
+      (f) => f.path.endsWith('.sqlite') && f.path != path,
+    );
+    expect(saved(), isEmpty);
+    await tap(tester, 'approve-sharing');
+    await tap(tester, 'write-file');
+    final shared = PortableSnapshot.verify(saved().single.readAsBytesSync());
+    expect(String.fromCharCodes(shared.bytes), contains(marker));
+    expect(String.fromCharCodes(shared.bytes), isNot(contains(first.id.value)));
+  });
 
   testWidgets(
     'review includes stage labels before sharing or reusing a template',

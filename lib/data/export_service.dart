@@ -34,6 +34,12 @@ String definitionLabel(DataRow row) {
   return labels.isEmpty ? name : '$name: ${labels.join(' → ')}';
 }
 
+/// Include the actual free text of older versions, even when the current template looks anonymous.
+String revisionLabel(DataRow row) {
+  final value = jsonDecode(row['snapshot_json'] as String) as DataRow;
+  return '${definitionLabel(value)}${row['state'] == 'head' ? '' : ' (other version)'}';
+}
+
 /// All table and column names come from the local schema, never an input file.
 void insertRow(Database db, String table, DataRow row) {
   db.execute(
@@ -268,6 +274,12 @@ Set<DefinitionKey> referencedDefinitions(Database db, String person) {
     }
     for (final answer in details['question_answers'] as List) {
       keys.add(('questions', answer['question_id'] as String));
+    }
+  }
+  // The editor offers every live question on every entry. Timing determines when an answer is due, not which questions belong to the entry. Historical answers above also retain deleted questions.
+  if (keys.isNotEmpty) {
+    for (final row in db.select('SELECT id FROM questions')) {
+      keys.add(('questions', row['id'] as String));
     }
   }
   return keys;
