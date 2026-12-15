@@ -69,6 +69,17 @@ Future<EventRecord> reviseStart(
   ),
 ) as Committed).event;
 
+Future<EventRecord> deleteNight(SqliteStore db, EventRecord event) async =>
+    (await db.apply(
+      DeleteEvent(
+        operationId: OperationId(newId()),
+        personId: event.personId,
+        requestedAt: fixedEnd.utc,
+        eventId: event.id,
+        expectedRevision: event.revisionId,
+      ),
+    ) as Committed).event;
+
 Future<EventRecord> forkFriday(SqliteStore laptop, SqliteStore phone) async {
   final original = await fridayNight(laptop);
   previewFile(phone, personFile(laptop), first: true).importApply();

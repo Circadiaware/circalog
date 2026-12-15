@@ -488,7 +488,10 @@ class _DataScreenState extends State<DataScreen> {
                 : row['end_utc'] == null && row['kind'] == 'interval'
                 ? ' · open'
                 : '';
-            return '${row['display_name']} · ${row['person_id']} · ${row['name']} · ${local.toIso8601String().substring(0, 16).replaceFirst('T', ' ')} (UTC${offset < 0 ? '-' : '+'}${offset.abs() ~/ 60}:${(offset.abs() % 60).toString().padLeft(2, '0')})$state';
+            final action = _plan!.restored.contains(row['id'])
+                ? ' · Restore deleted entry'
+                : '';
+            return '${row['display_name']} · ${row['person_id']} · ${row['name']} · ${local.toIso8601String().substring(0, 16).replaceFirst('T', ' ')} (UTC${offset < 0 ? '-' : '+'}${offset.abs() ~/ 60}:${(offset.abs() % 60).toString().padLeft(2, '0')})$state$action';
           })
           .toList();
     });
@@ -601,6 +604,10 @@ class _DataScreenState extends State<DataScreen> {
         for (final issue in report.issues) Text(issue),
       ],
       _heading('Changes on this device'),
+      if (plan.restored.isNotEmpty)
+        Text(
+          'Previously deleted entries to restore: ${plan.restored.length}. The file contains a decision to keep them.',
+        ),
       if (c.newQuestionLinks > 0)
         Text('${c.newQuestionLinks} new shared question links'),
       Text(

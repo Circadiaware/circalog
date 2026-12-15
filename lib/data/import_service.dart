@@ -235,7 +235,10 @@ final class StagedImport {
     try {
       copy.execute('PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY');
       final before = _differences(copy).toSet();
-      final result = file.read((source) => _Merge(copy, source, mapping).run());
+      final (result, restored) = file.read((source) {
+        final merge = _Merge(copy, source, mapping);
+        return (merge.run(), merge.restored);
+      });
       final differences = _differences(copy)
           .where((d) => !before.contains(d))
           .toList();
@@ -245,6 +248,7 @@ final class StagedImport {
         Map.unmodifiable(mapping),
         result,
         List.unmodifiable(differences),
+        Set.unmodifiable(restored),
       );
     } on SqliteException {
       throw const ReviewRequired(
@@ -257,11 +261,18 @@ final class StagedImport {
 }
 
 final class ImportPreview {
-  ImportPreview._(this.stage, this.mapping, this.counts, this.differences);
+  ImportPreview._(
+    this.stage,
+    this.mapping,
+    this.counts,
+    this.differences,
+    this.restored,
+  );
   final StagedImport stage;
   final Map<String, String> mapping;
   final ImportCounts counts;
   final List<Difference> differences;
+  final Set<String> restored;
   bool _spent = false;
   void cancel() {
     _spent = true;
@@ -315,6 +326,7 @@ class _Merge {
   _Merge(this.db, this.source, this.mapping);
   final Database db, source;
   final Map<String, String> mapping;
+  final restored = <String>{};
   int newOwners = 0,
       newEvents = 0,
       updatedEvents = 0,
@@ -606,6 +618,12 @@ class _Merge {
     }
     final revisions = source.select('SELECT * FROM event_revisions');
     final graph = revisionGraph(revisions, (row) => row['event_id']);
+    late final snapshots = {
+      for (final row in revisions)
+        row['revision_id']: row['snapshot_json'] as String,
+    };
+    bool isDeleted(String id) =>
+        jsonDecode(snapshots[id]!)['deletedAtUtc'] != null;
     final drafts = {
       for (final row in db.select('SELECT revision_id FROM conflict_drafts'))
         row['revision_id'],
@@ -634,11 +652,14 @@ class _Merge {
         id,
       ]).firstOrNull;
       final head = row['revision_id'] as String;
+      final prior = old?['revision_id'] as String?;
+      final restoring =
+          old?['deleted_at_utc'] != null && row['deleted_at_utc'] == null;
       final decision = graph.decide(
-        old?['revision_id'] as String?,
+        prior,
         head,
         restoring:
-            old?['deleted_at_utc'] != null && row['deleted_at_utc'] == null,
+            restoring && !graph.resolvesDeletion(prior!, head, isDeleted),
       );
       if (old != null) {
         _compatible(
@@ -661,6 +682,7 @@ class _Merge {
         }
         _replace(db, 'events', next);
         updatedEvents++;
+        if (restoring) restored.add(id);
         for (final table in [...entryDetails, 'held_answers']) {
           db.execute('DELETE FROM $table WHERE event_id=?', [id]);
         }

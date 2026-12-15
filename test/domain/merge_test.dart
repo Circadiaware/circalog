@@ -248,6 +248,166 @@ void main() {
       expect((await db.interruptionsFor(original.id)).single.end, gapEnd);
     }
   });
+  for (final deletionFirst in [false, true]) {
+    test(
+      'return a kept edit over the exact deletion (deletion first: $deletionFirst)',
+      () async {
+        final left = await tempDatabasePath(), right = await tempDatabasePath();
+        addTearDown(() => removeDatabaseFiles(left));
+        addTearDown(() => removeDatabaseFiles(right));
+        final editor = await diary(path: left),
+            receiver = await diary(path: right);
+        final night = await fridayNight(editor);
+        final base = personFile(editor);
+        previewFile(receiver, base, first: true).importApply();
+        final edit = await annotate(editor, night, 'Keep this correction');
+        final deletion = await deleteNight(receiver, night);
+        final edited = personFile(editor), deleted = personFile(receiver);
+        // Resolve on a copy of the deleting diary to reverse the parent order without changing the receiver.
+        final deciding = deletionFirst ? await diary() : editor;
+        if (deletionFirst) {
+          previewFile(deciding, deleted, first: true).importApply();
+        }
+        final first = previewFile(deciding, deletionFirst ? edited : deleted);
+        expect(first.counts.conflicts, 1);
+        first.importApply();
+        final comparison = deciding.imports.review(
+          deciding.imports.conflicts.single,
+        );
+        expect(comparison.previousEvent!.revisionId, night.revisionId);
+        comparison.resolve(
+          deletionFirst ? VersionChoice.incoming : VersionChoice.local,
+        );
+        final kept = (await deciding.history(owner)).single;
+        final decision = personFile(deciding);
+        final before = receiver.imports.recovery!.bytes;
+        final plan = previewFile(receiver, decision);
+        expect((plan.counts.updatedEvents, plan.counts.conflicts), (1, 0));
+        expect(plan.restored, {night.id.value});
+        expect(plan.differences, isEmpty);
+        plan.cancel();
+        expect(await receiver.history(owner), isEmpty);
+        expect(receiver.imports.recovery!.bytes, before);
+        expect(receiver.imports.conflicts, isEmpty);
+        previewFile(receiver, decision).importApply();
+        if (deletionFirst) previewFile(editor, decision).importApply();
+        await editor.close();
+        await receiver.close();
+        for (final path in [left, right]) {
+          final db = await diary(path: path);
+          final recovery = db.imports.recovery!.bytes;
+          for (final file in [base, edited, deleted, decision]) {
+            final repeat = previewFile(db, file);
+            expect(repeat.counts.hasChanges, isFalse);
+            expect(repeat.restored, isEmpty);
+            repeat.importApply();
+          }
+          expect(db.imports.recovery!.bytes, recovery);
+          expect(db.imports.conflicts, isEmpty);
+          final entry = (await db.history(owner)).single;
+          expect(entry.id, night.id);
+          expect(entry.revisionId, kept.revisionId);
+          expect(entry.note, 'Keep this correction');
+          expect(entry.end, fixedEnd);
+          final gap = (await db.interruptionsFor(entry.id)).single;
+          expect((gap.start, gap.end), (gapStart, gapEnd));
+          personFile(db).read((raw) {
+            final row = raw.select(
+              'SELECT * FROM event_revisions WHERE revision_id=?',
+              [entry.revisionId.value],
+            ).single;
+            final ids = [edit.revisionId.value, deletion.revisionId.value];
+            expect([
+              row['parent_revision_id'],
+              row['second_parent_id'],
+            ], deletionFirst ? ids.reversed : ids);
+          });
+        }
+      },
+    );
+  }
+  test(
+    'a later edit carries the decision but cannot undo a new deletion',
+    () async {
+      final a = await diary(), b = await diary();
+      final night = await fridayNight(a);
+      previewFile(b, personFile(a), first: true).importApply();
+      await annotate(a, night, 'Edited');
+      await deleteNight(b, night);
+      previewFile(a, personFile(b)).importApply();
+      a.imports.review(a.imports.conflicts.single).resolve(VersionChoice.local);
+      final kept = (await a.history(owner)).single;
+      final decision = personFile(a);
+      final next = await annotate(a, kept, 'Later');
+      final plan = previewFile(b, personFile(a));
+      expect((plan.counts.updatedEvents, plan.counts.conflicts), (1, 0));
+      plan.importApply();
+      expect((await b.history(owner)).single.revisionId, next.revisionId);
+      await deleteNight(b, next);
+      expect(previewFile(b, decision).counts.hasChanges, isFalse);
+      await annotate(a, next, 'Independent correction');
+      final newer = previewFile(b, personFile(a));
+      expect((newer.counts.updatedEvents, newer.counts.conflicts), (0, 1));
+      newer.importApply();
+      expect(await b.history(owner), isEmpty);
+      expect(b.imports.conflicts, hasLength(1));
+    },
+  );
+  test('a merge of edits after an unreviewed restore does not approve the deletion', () async {
+    final a = await diary(), b = await diary(), c = await diary();
+    final night = await fridayNight(a);
+    final deleted = await deleteNight(a, night);
+    previewFile(b, personFile(a), first: true).importApply();
+    final restored = (await a.apply(
+      RestoreEvent(
+        operationId: const OperationId('restore'),
+        personId: owner,
+        requestedAt: fixedEnd.utc,
+        eventId: night.id,
+        expectedRevision: deleted.revisionId,
+      ),
+    ) as Committed).event;
+    previewFile(c, personFile(a), first: true).importApply();
+    await annotate(a, restored, 'Left');
+    await annotate(c, restored, 'Right');
+    previewFile(a, personFile(c)).importApply();
+    a.imports.review(a.imports.conflicts.single).resolve(VersionChoice.local);
+    final plan = previewFile(b, personFile(a));
+    expect((plan.counts.updatedEvents, plan.counts.conflicts), (0, 1));
+    plan.importApply();
+    expect(await b.history(owner), isEmpty);
+    expect(b.imports.conflicts, hasLength(1));
+  });
+  test(
+    'an ordinary undo after keeping a deletion still needs review',
+    () async {
+      final a = await diary(), b = await diary();
+      final night = await fridayNight(a);
+      previewFile(b, personFile(a), first: true).importApply();
+      await annotate(a, night, 'Edited');
+      await deleteNight(b, night);
+      previewFile(a, personFile(b)).importApply();
+      a.imports
+          .review(a.imports.conflicts.single)
+          .resolve(VersionChoice.incoming);
+      final kept = (await a.history(owner, includeDeleted: true)).single;
+      await a.apply(
+        RestoreEvent(
+          operationId: const OperationId('ordinary-undo'),
+          personId: owner,
+          requestedAt: fixedEnd.utc,
+          eventId: night.id,
+          expectedRevision: kept.revisionId,
+        ),
+      );
+      expect(await a.history(owner), hasLength(1));
+      final plan = previewFile(b, personFile(a));
+      expect((plan.counts.updatedEvents, plan.counts.conflicts), (0, 1));
+      plan.importApply();
+      expect(await b.history(owner), isEmpty);
+      expect(b.imports.conflicts, hasLength(1));
+    },
+  );
   test('edit versus delete: keep the deletion without resurrection or losing the edited note', () async {
     final a = await diary(), b = await diary();
     final event = await fridayNight(a);
@@ -255,15 +415,7 @@ void main() {
     previewFile(b, base, first: true).importApply();
     await annotate(a, event, 'Competing note');
     final edit = personFile(a);
-    await b.apply(
-      DeleteEvent(
-        operationId: const OperationId('delete-night'),
-        personId: owner,
-        requestedAt: fixedEnd.utc,
-        eventId: event.id,
-        expectedRevision: event.revisionId,
-      ),
-    );
+    await deleteNight(b, event);
     previewFile(a, personFile(b)).importApply();
     final conflict = a.imports.review(a.imports.conflicts.single);
     expect(conflict.incomingEvent!.isDeleted, isTrue);

@@ -41,11 +41,12 @@ final class RevisionGraph {
   late final Set<String> leaves;
 
   /// Breadth first, including the tip itself. A shared definition may be held for consent even when it is a linear successor.
-  Iterable<String> ancestry(String tip) sync* {
+  Iterable<String> ancestry(String tip, {bool Function(String)? stopAt}) sync* {
     final seen = {tip};
     final queue = [tip];
     for (var index = 0; index < queue.length; index++) {
       final id = queue[index];
+      if (stopAt != null && stopAt(id)) continue;
       yield id;
       for (final parent in _parents[id] ?? const <String>[]) {
         if (seen.add(parent)) queue.add(parent);
@@ -56,6 +57,22 @@ final class RevisionGraph {
   String? commonAncestor(String local, String incoming) {
     final saved = ancestry(local).toSet();
     return ancestry(incoming).where(saved.contains).firstOrNull;
+  }
+
+  // Only a live choice between this exact deletion and a live alternative can restore the entry. Later edits carry that decision, but an ordinary undo must not borrow a decision from before another deletion.
+  bool resolvesDeletion(
+    String deletion,
+    String incoming,
+    bool Function(String) isDeleted,
+  ) {
+    for (final id in ancestry(incoming, stopAt: isDeleted)) {
+      final parents = _parents[id]!;
+      if (parents.length == 2 && parents.contains(deletion)) {
+        final other = parents.first == deletion ? parents.last : parents.first;
+        if (!isDeleted(other)) return true;
+      }
+    }
+    return false;
   }
 
   MergeDecision decide(

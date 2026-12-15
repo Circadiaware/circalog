@@ -180,6 +180,108 @@ void main() {
   );
 
   testWidgets(
+    'Return the kept Friday edit to the diary that deleted it, cancel, confirm and replay',
+    (tester) => _Exchange.run(tester, (journey) async {
+      final a = await SqliteStore.open(journey.source);
+      final b = await SqliteStore.open(journey.target);
+      final owner = inezPerson().id;
+      late EventId night;
+      late RevisionId edit, deletion;
+      try {
+        await a.ensureDefaultTypes();
+        await b.ensureDefaultTypes();
+        final original = await fridayNight(a);
+        night = original.id;
+        previewFile(b, personFile(a), first: true).importApply();
+        edit = (await annotate(a, original, 'Keep this correction')).revisionId;
+        deletion = (await deleteNight(b, original)).revisionId;
+      } finally {
+        await a.close();
+        await b.close();
+      }
+
+      Future<SqliteStore> open(String path) async {
+        await journey.launch(path, at: fixedEnd);
+        expect(journey.log.person!.id, owner);
+        await journey.data();
+        return journey.log.store as SqliteStore;
+      }
+
+      Future<void> preview(File file) async {
+        journey.selected = file;
+        await journey.press('open-file');
+        await journey.press('map-p-inez-p-inez');
+        await journey.press('preview-import');
+      }
+
+      final receiver = await open(journey.target);
+      final before = receiver.imports.recovery!.bytes;
+      final deleted = await journey.save('export-person');
+      final editor = await open(journey.source);
+      final edited = await journey.save('export-person');
+      await preview(deleted);
+      expect(find.textContaining('1 new conflict'), findsOneWidget);
+      await journey.press('confirm-import');
+      await journey.press('differences');
+      await journey.tab('Inez · Sleep');
+      expect(find.text('Keep deletion · File'), findsOneWidget);
+      expect(
+        find.textContaining('Keep this correction', findRichText: true),
+        findsWidgets,
+      );
+      await journey.tab('Keep This device');
+      expect(find.textContaining('Resolution saved'), findsOneWidget);
+      final decision = (await editor.history(owner)).single.revisionId;
+      final file = await journey.save('export-person');
+      await open(journey.target);
+      await preview(file);
+      expect(find.textContaining('Entries: 0 new · 1 updated'), findsOneWidget);
+      expect(find.textContaining('0 new conflicts'), findsOneWidget);
+      expect(find.textContaining('Restore deleted entry'), findsOneWidget);
+      await journey.press('cancel-review');
+      final cancelled = await open(journey.target);
+      expect(cancelled.imports.recovery!.bytes, before);
+      expect(await cancelled.history(owner), isEmpty);
+      expect(cancelled.imports.conflicts, isEmpty);
+      await preview(file);
+      await journey.press('confirm-import');
+      final received = await open(journey.target);
+      final recovery = received.imports.recovery!.bytes;
+      for (final prior in [deleted, edited, file]) {
+        await preview(prior);
+        expect(find.textContaining('Already present'), findsOneWidget);
+        expect(find.textContaining('Restore deleted entry'), findsNothing);
+        await journey.press('confirm-import');
+      }
+      for (final path in [journey.target, journey.source]) {
+        final db = await open(path);
+        if (path == journey.target) {
+          expect(db.imports.recovery!.bytes, recovery);
+        }
+        expect(db.imports.conflicts, isEmpty);
+        final saved = (await db.history(owner)).single;
+        expect(saved.id, night);
+        expect(saved.revisionId, decision);
+        expect(saved.note, 'Keep this correction');
+        expect(saved.end, fixedEnd);
+        final gap = (await db.interruptionsFor(night)).single;
+        expect((gap.start, gap.end), (gapStart, gapEnd));
+        personFile(db).read((raw) {
+          final row = raw.select(
+            'SELECT * FROM event_revisions WHERE revision_id=?',
+            [decision.value],
+          ).single;
+          expect(
+            [row['parent_revision_id'], row['second_parent_id']],
+            [edit.value, deletion.value],
+          );
+        });
+      }
+    }),
+    semanticsEnabled: false,
+  );
+
+  testWidgets(
     'one-tap correction, scoped backup, separate owner, deletion and replay on a second installation',
     (tester) => _Exchange.run(tester, (journey) async {
       final source = await SqliteStore.open(journey.source);
