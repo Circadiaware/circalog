@@ -1409,19 +1409,20 @@ final class SqliteStore implements LocalStore {
     if (event.revisionId != operation.expectedRevision) {
       return RevisionConflict(event);
     }
-    final tags = <Tag>[
-      for (final name in operation.tagNames) _ensureTagRow(name, eventId: event.id),
-    ];
+    final tagIds = <TagId>{
+      ...operation.tagIds,
+      for (final name in operation.tagNames) _ensureTagRow(name, eventId: event.id).id,
+    };
     _database.execute(
       'DELETE FROM event_tag_links WHERE event_id = ?',
       <Object?>[event.id.value],
     );
     final now = _nowUtc().toIso8601String();
-    for (final tag in tags) {
+    for (final tagId in tagIds) {
       _database.execute(
         'INSERT INTO event_tag_links (event_id, tag_id, created_at_utc) '
         'VALUES (?, ?, ?)',
-        <Object?>[event.id.value, tag.id.value, now],
+        <Object?>[event.id.value, tagId.value, now],
       );
     }
     final updated = event.withNote(

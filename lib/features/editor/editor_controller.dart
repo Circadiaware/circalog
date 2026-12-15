@@ -536,16 +536,13 @@ class EditorController extends ChangeNotifier {
         currentEvent = updated;
       }
       if (!_sameTagIds(selectedTagIds, _initialTagIds)) {
-        final names = <String>[
-          for (final tag in selectedTags) tag.name,
-        ]..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
         final result = await store.apply(
           SetEventTags(
             operationId: OperationId(newId()),
             personId: person.id,
             requestedAt: clock.now().utc,
             eventId: currentEvent.id,
-            tagNames: names,
+            tagIds: Set.unmodifiable(selectedTagIds),
             expectedRevision: currentEvent.revisionId,
           ),
         );
