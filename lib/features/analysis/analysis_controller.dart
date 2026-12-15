@@ -49,7 +49,8 @@ class AnalysisController extends ChangeNotifier {
   WakeSeriesMode wakeMode = WakeSeriesMode.daily;
 
   List<EventRecord> filteredEvents = const <EventRecord>[];
-  List<EventSessionLink> sessionLinks = const <EventSessionLink>[];
+  List<EventSessionLink> _sessionLinks = const [];
+  Map<EventId, SleepReport> _wakeReports = const {};
   Set<EventId> disputedIds = const <EventId>{};
   Map<EventId, SleepReport> sleepReports = const {};
   Map<DateTime, EventId> chosenByDay = const <DateTime, EventId>{};
@@ -166,29 +167,47 @@ class AnalysisController extends ChangeNotifier {
         return a.id.value.compareTo(b.id.value);
       });
       final disputed = await store.disputedEventIds(person.id);
-      final linksByKey = <String, EventSessionLink>{};
+      // Traverse from every matching sleep once, following indexed links in either direction even across a tag or window boundary. Only matching records can become chart or statistics contributions.
+      final links = <SessionLinkId, EventSessionLink>{};
       final reports = <EventId, SleepReport>{};
       final sleepId = sleepTypeId;
-      for (final event in matches) {
-        if (event.typeId != sleepId) {
-          continue;
-        }
+      final known = {for (final event in rawEvents) event.id: event};
+      final visible = {for (final event in matches) event.id};
+      final pending = matches.where((e) => e.typeId == sleepId).toList();
+      final seen = {for (final event in pending) event.id};
+      while (pending.isNotEmpty) {
+        final event = pending.removeLast();
         if (!disputed.contains(event.id)) {
           reports[event.id] = SleepReport.from(
             event,
             stages: await store.stagesFor(event.id),
-            interruptions: await store.interruptionsFor(event.id),
+            interruptions: visible.contains(event.id)
+                ? await store.interruptionsFor(event.id)
+                : const [],
           );
         }
         for (final link in await store.sessionLinksFor(event.id)) {
-          linksByKey['${link.earlierId.value}|${link.laterId.value}'] = link;
+          links[link.id] = link;
+          final id = link.earlierId == event.id ? link.laterId : link.earlierId;
+          if (!seen.add(id)) continue;
+          final other = known[id] ?? await store.eventById(id);
+          if (other != null &&
+              other.personId == person.id &&
+              !other.isDeleted &&
+              other.typeId == sleepId) {
+            pending.add(other);
+          }
         }
       }
       filteredEvents = List<EventRecord>.unmodifiable(matches);
-      sleepReports = Map.unmodifiable(reports);
-      tagsByEvent = Map<EventId, List<String>>.unmodifiable(tags);
+      _wakeReports = Map.unmodifiable(reports);
+      sleepReports = Map.unmodifiable({
+        for (final id in visible)
+          if (reports[id] case final report?) id: report,
+      });
+      tagsByEvent = Map.unmodifiable({for (final id in visible) id: tags[id]!});
       disputedIds = Set<EventId>.unmodifiable(disputed);
-      sessionLinks = List<EventSessionLink>.unmodifiable(linksByKey.values);
+      _sessionLinks = List.unmodifiable(links.values);
       _rebuildDerived();
       loading = false;
       notifyListeners();
@@ -232,8 +251,8 @@ class AnalysisController extends ChangeNotifier {
             person: person.id,
             events: filteredEvents,
             disputedIds: disputedIds,
-            sleepReports: sleepReports,
-            links: sessionLinks,
+            sleepReports: _wakeReports,
+            links: _sessionLinks,
             zone: zone,
             chosenByDay: chosenByDay,
             sleepTypeId: sleepTypeId,
@@ -242,8 +261,8 @@ class AnalysisController extends ChangeNotifier {
             person: person.id,
             events: filteredEvents,
             disputedIds: disputedIds,
-            sleepReports: sleepReports,
-            links: sessionLinks,
+            sleepReports: _wakeReports,
+            links: _sessionLinks,
             zone: zone,
             sleepTypeId: sleepTypeId,
           );

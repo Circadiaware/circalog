@@ -44,8 +44,7 @@ final class WakeSample {
   /// The event that recorded this wake (or the open sleep for an excluded sample).
   final EventId eventId;
 
-  /// Every sleep session in a linked chain, ordered by session start. A single
-  /// independent wake lists only its own event. Open samples list nothing.
+  /// Visible sessions in the chain, ordered by session start. Hidden sessions can prevent a comparison but never become entry links.
   final List<EventId> linkedEventIds;
 
   /// The local calendar date of waking in the graph zone, represented as a
@@ -424,17 +423,9 @@ _WakeData _collectWakeData({
     sleeps[event.id] = event;
   }
 
-  final pending = <EventId>{};
   final adjacency = <EventId, Set<EventId>>{};
   for (final link in links) {
     if (link.earlierId == link.laterId) continue;
-    // A missing predecessor outside the window need not invalidate a visible final wake. A disputed predecessor leaves the night unresolved on both sides of that link.
-    if (disputedIds.contains(link.earlierId)) pending.add(link.laterId);
-    if (!sleeps.containsKey(link.laterId)) {
-      pending.add(link.earlierId);
-      continue;
-    }
-    if (!sleeps.containsKey(link.earlierId)) continue;
     adjacency.putIfAbsent(link.earlierId, () => <EventId>{}).add(link.laterId);
     adjacency.putIfAbsent(link.laterId, () => <EventId>{}).add(link.earlierId);
   }
@@ -454,19 +445,19 @@ _WakeData _collectWakeData({
     if (!visited.add(session.id)) {
       continue;
     }
-    final component = <EventRecord>[];
-    final stack = <EventRecord>[session];
+    // Follow IDs, not just displayed records. A hidden middle session still connects the visible end to an open or disputed night.
+    final component = <EventId>[];
+    final visible = <EventRecord>[];
+    final stack = <EventId>[session.id];
     while (stack.isNotEmpty) {
       final current = stack.removeLast();
       component.add(current);
-      for (final neighbour in adjacency[current.id] ?? const <EventId>{}) {
-        final next = sleeps[neighbour];
-        if (next != null && visited.add(neighbour)) {
-          stack.add(next);
-        }
+      if (sleeps[current] case final record?) visible.add(record);
+      for (final neighbour in adjacency[current] ?? const <EventId>{}) {
+        if (visited.add(neighbour)) stack.add(neighbour);
       }
     }
-    component.sort((a, b) {
+    visible.sort((a, b) {
       final byStart = a.start.utc.compareTo(b.start.utc);
       if (byStart != 0) {
         return byStart;
@@ -474,9 +465,9 @@ _WakeData _collectWakeData({
       return a.id.value.compareTo(b.id.value);
     });
     final linkedIds = List<EventId>.unmodifiable(<EventId>[
-      for (final record in component) record.id,
+      for (final record in visible) record.id,
     ]);
-    final open = component.where((event) => event.end == null);
+    final open = visible.where((event) => event.end == null);
     if (open.isNotEmpty) {
       for (final event in open) {
         openSamples.add(
@@ -493,25 +484,25 @@ _WakeData _collectWakeData({
       }
       continue;
     }
-    if (linkedIds.any(pending.contains)) continue;
+    if (component.any(disputedIds.contains)) continue;
     // A start correction can reorder sessions. Compare recorded wakes, not starts or bed ends, and keep the event that actually supplied the latest instant.
     ({EventId id, Instant wake})? latest;
-    for (final record in component) {
-      final report = sleepReports[record.id];
-      final wake = report == null ? record.end : report.wake;
+    for (final id in component) {
+      final report = sleepReports[id];
+      final wake = report == null ? sleeps[id]?.end : report.wake;
       if (wake == null) {
-        // A bed-only end cannot establish that the other wakes are final.
+        // An open, missing or bed-only session cannot establish that the other wakes are final.
         latest = null;
         break;
       }
       if (latest == null ||
           wake.utc.isAfter(latest.wake.utc) ||
           (wake.utc == latest.wake.utc &&
-              record.id.value.compareTo(latest.id.value) > 0)) {
-        latest = (id: record.id, wake: wake);
+              id.value.compareTo(latest.id.value) > 0)) {
+        latest = (id: id, wake: wake);
       }
     }
-    if (latest == null) continue;
+    if (latest == null || !sleeps.containsKey(latest.id)) continue;
     closedSamples.add(
       WakeSample(
         person: person,
