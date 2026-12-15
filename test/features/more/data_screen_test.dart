@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:circalog/app/app.dart';
@@ -6,6 +7,7 @@ import 'package:circalog/data/import_service.dart';
 import 'package:circalog/data/sqlite_store.dart';
 import 'package:circalog/domain/ids.dart';
 import 'package:circalog/domain/person.dart';
+import 'package:circalog/domain/stage.dart';
 import 'package:circalog/platform/exchange_files.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -212,6 +214,140 @@ void main() {
       await tap(tester, 'confirm-reset');
       expect((await check.people()).single.displayName, 'Me');
       expect(saved.readAsBytesSync(), backup.bytes);
+    },
+  );
+
+  testWidgets(
+    'phone: review duration tuples, their source and an unknown tag before committing and exporting once',
+    (tester) async {
+      await start(
+        tester,
+        ExchangeFiles(choose: (_) => folder.path),
+        const Size(360, 720),
+        scale: 1.55,
+      );
+      final check = await SqliteStore.open(path);
+      addTearDown(check.close);
+      final owner = check.settings.selectedPerson!;
+      Future<void> field(String key, String value) async {
+        final input = find.byKey(Key('legacy-$key'));
+        expect(input, findsOneWidget);
+        await tester.ensureVisible(input);
+        await tester.enterText(input, value);
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> preview({bool validate = false}) async {
+        await tap(tester, 'convert-legacy');
+        await field('id', 'documented-night');
+        await field('start', '2026-10-25 01:30+02:00');
+        await field('end', '2026-10-25 03:30+02:00');
+        if (validate) {
+          await field('gaps', '10,30,2');
+          await tap(tester, 'preview-legacy');
+          expect(find.text('Review import'), findsNothing);
+          expect(await check.history(owner), isEmpty);
+        }
+        await field('gaps', '10,30,1|60,5,0');
+        await field('extra', '{"legacy":"original","score":7}');
+        await field('tag-ids', 'unlisted-tag');
+        await tap(tester, 'preview-legacy');
+        expect(find.text('Review import'), findsOneWidget);
+        expect(find.textContaining('2 matched · 1 uncertain'), findsOneWidget);
+        expect(find.textContaining('30 min · tapped'), findsOneWidget);
+        expect(find.textContaining('5 min · manual'), findsOneWidget);
+        expect(
+          find.textContaining('unknown tag ID unlisted-tag'),
+          findsOneWidget,
+        );
+      }
+
+      await preview(validate: true);
+      await tap(tester, 'cancel-review');
+      expect(await check.history(owner), isEmpty);
+      expect(check.imports.hasRecovery, isFalse);
+      await preview();
+      await tap(tester, 'confirm-import');
+      await preview();
+      expect(find.textContaining('Already present'), findsOneWidget);
+      await tap(tester, 'confirm-import');
+      final event = (await check.history(owner)).single;
+      final gaps = await check.interruptionsFor(event.id);
+      expect(gaps.map((g) => g.knownDuration!.inMinutes), [30, 5]);
+      expect(
+        gaps.map((g) => g.start!.utc.difference(event.start.utc).inMinutes),
+        [10, 60],
+      );
+      expect(gaps.map((g) => g.source), [StageSource.tap, StageSource.manual]);
+      expect(await check.tags(), isEmpty);
+      await tap(tester, 'export-person');
+      await tap(tester, 'write-file');
+      final file = folder.listSync().whereType<File>().singleWhere(
+        (f) => f.path.endsWith('.sqlite') && f.path != path,
+      );
+      final backup = PortableSnapshot.verify(file.readAsBytesSync());
+      backup.read((db) {
+        final extra = jsonDecode(
+          db
+                  .select('SELECT additional_data FROM events')
+                  .single['additional_data']
+              as String,
+        );
+        expect(extra['legacy'], 'original');
+        expect(extra['score'], 7);
+        expect(extra['_legacy']['unmatched_tags'], ['unlisted-tag']);
+        expect(
+          db
+              .select(
+                'SELECT source FROM event_interruptions ORDER BY start_utc',
+              )
+              .map((r) => r['source']),
+          ['tap', 'manual'],
+        );
+      });
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'documented duration tuples reach review instead of the endpoint error',
+    (tester) async {
+      await start(
+        tester,
+        ExchangeFiles(choose: (_) => null),
+        const Size(360, 720),
+      );
+      await tap(tester, 'convert-legacy');
+      for (final (key, value) in [
+        ('id', 'uncertain-night'),
+        ('start', '2026-10-25 01:30+02:00'),
+        ('end', '2026-10-25 03:30+01:00'),
+        ('gaps', '10,30,1|60,5,0'),
+      ]) {
+        final field = find.byKey(Key('legacy-$key'));
+        await tester.ensureVisible(field);
+        await tester.enterText(field, value);
+        await tester.pumpAndSettle();
+      }
+      await tap(tester, 'preview-legacy');
+      expect(find.text('Review import'), findsOneWidget);
+      expect(find.textContaining('0 matched · 2 uncertain'), findsOneWidget);
+      await tap(tester, 'confirm-import');
+      final check = await SqliteStore.open(path);
+      addTearDown(check.close);
+      final event = (await check.history(check.settings.selectedPerson!))
+          .single;
+      expect(await check.interruptionsFor(event.id), isEmpty);
+      final backup = check.exports.exportSnapshot(ExportScope.household);
+      backup.read((db) {
+        final extra = jsonDecode(
+          db
+                  .select('SELECT additional_data FROM events')
+                  .single['additional_data']
+              as String,
+        );
+        expect(extra['legacy']['holes'], '10,30,1|60,5,0');
+      });
     },
   );
 

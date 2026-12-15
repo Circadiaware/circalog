@@ -74,7 +74,10 @@ class _LegacyScreenState extends State<LegacyScreen> {
   void _preview() {
     try {
       final gaps = <(int?, int?)>[];
-      for (final line in const LineSplitter().convert(_fields['gaps'] ?? '')) {
+      final input = _fields['gaps']?.trim() ?? '';
+      // The grammars do not overlap. Never guess a duration from a two-column pair or discard an invalid provenance flag.
+      final tuples = input.contains(',') || input.contains('|');
+      for (final line in const LineSplitter().convert(tuples ? '' : input)) {
         if (line.trim().isEmpty) continue;
         final pair = line.trim().split(RegExp(r'\s+'));
         if (pair.length != 2 ||
@@ -94,8 +97,15 @@ class _LegacyScreenState extends State<LegacyScreen> {
         id: _fields['id']?.trim() ?? '',
         start: _instant('start'),
         end: _instant('end'),
-        tagIds: _tags.toList(),
+        tagIds: [
+          ..._tags,
+          for (final line in const LineSplitter().convert(
+            _fields['tag-ids'] ?? '',
+          ))
+            if (line.trim().isNotEmpty) TagId(line.trim()),
+        ],
         gaps: gaps,
+        holes: tuples ? input : '',
         note: _fields['note'] ?? '',
         additionalData: extra,
       );
@@ -155,11 +165,18 @@ class _LegacyScreenState extends State<LegacyScreen> {
               _field('start', 'Start'),
               _field('end', 'End (blank if still open)'),
               const Text(
-                'For each gap, enter start and end minutes from the original start, one pair per line. Example: 10 40 means a 30-minute gap.',
+                'Use one gap format. External offsets: start and end minutes from the original start, one pair per line. Example: 10 40 means a 30-minute gap.',
               ),
-              _field('gaps', 'Gap offsets', lines: true),
+              const Text(
+                'Circalog: start minute,duration in minutes,tapped (1 for tapped, 0 for manual). Separate gaps with |. Example: 10,30,1|60,5,0.',
+              ),
+              _field('gaps', 'Gaps', lines: true),
               _field('note', 'Note', lines: true),
               _field('extra', 'Extra fields (JSON object)', lines: true),
+              const Text(
+                'Enter one original tag ID per line or select an existing tag. Unknown IDs stay with the entry as extra data.',
+              ),
+              _field('tag-ids', 'Original tag IDs', lines: true),
               FutureBuilder(
                 future: _available,
                 builder: (_, snapshot) => Column(

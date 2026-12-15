@@ -5,12 +5,13 @@ import 'package:sqlite3/sqlite3.dart';
 import '../domain/event.dart';
 import '../domain/ids.dart';
 import '../domain/instant.dart';
+import '../domain/stage.dart';
 import 'export_service.dart';
 import 'import_service.dart';
 import 'mapping.dart';
 import 'schema.dart';
 
-/// Values from an explicitly identified entry, not a guessed external file layout. Each pair is start and end in elapsed minutes from the original start, never start and duration.
+/// Values from an explicitly identified entry, not a guessed external file layout. External pairs are elapsed start/end offsets. Circalog holes encode start, duration and tapped provenance instead.
 final class LegacyEntry {
   const LegacyEntry({
     required this.id,
@@ -20,6 +21,7 @@ final class LegacyEntry {
     this.modified,
     this.tagIds = const [],
     this.gaps = const [],
+    this.holes = '',
     this.note = '',
     this.additionalData = const {},
   });
@@ -28,7 +30,38 @@ final class LegacyEntry {
   final DateTime? created, modified;
   final List<TagId> tagIds;
   final List<(int?, int?)> gaps;
+  final String holes;
   final DataRow additionalData;
+
+  Iterable<(int?, int?, StageSource)> get interruptions sync* {
+    if (holes.isEmpty) {
+      for (final (start, end) in gaps) {
+        yield (start, end, StageSource.import);
+      }
+      return;
+    }
+    if (gaps.isNotEmpty) {
+      throw const FormatException('Use one gap format per entry.');
+    }
+    for (final tuple in holes.split('|')) {
+      final parts = tuple.split(',').map((s) => s.trim()).toList();
+      final from = int.tryParse(parts.first, radix: 10);
+      final duration = parts.length == 3
+          ? int.tryParse(parts[1], radix: 10)
+          : null;
+      final source = switch (parts.last) {
+        '1' || 'true' => StageSource.tap,
+        '0' || 'false' => StageSource.manual,
+        _ => null,
+      };
+      if (from == null || duration == null || duration <= 0 || source == null) {
+        throw const FormatException(
+          'Use start,duration,tapped with a positive duration and 1 or 0, for example 10,30,1|60,5,0.',
+        );
+      }
+      yield (from, from + duration, source);
+    }
+  }
 }
 
 typedef LegacyReview = ({
@@ -36,6 +69,7 @@ typedef LegacyReview = ({
   int uncertain,
   int lost,
   List<String> issues,
+  List<String> placements,
   ImportPreview? importPlan,
 });
 
@@ -83,6 +117,7 @@ class LegacyImport {
         );
       }
       final issues = <String>[];
+      final placements = <String>[];
       var matched = 0, uncertain = 0, lost = 0;
       final ids = <String>{};
       for (final entry in entries) {
@@ -137,7 +172,7 @@ class LegacyImport {
             ]);
           }
         }
-        for (final (index, (from, to)) in entry.gaps.indexed) {
+        for (final (index, (from, to, source)) in entry.interruptions.indexed) {
           if (from == null ||
               to == null ||
               from < 0 ||
@@ -153,10 +188,16 @@ class LegacyImport {
             continue;
           }
           matched++;
+          final provenance = switch (source) {
+            StageSource.tap => 'tapped',
+            StageSource.manual => 'manual',
+            StageSource.import => 'imported offsets',
+          };
+          placements.add('$id: +$from min · ${to - from} min · $provenance');
           stage.execute(
             '''INSERT INTO event_interruptions
             (id,event_id,kind,start_utc,start_offset_minutes,start_zone,end_utc,end_offset_minutes,end_zone,placement_unknown,source,created_at_utc)
-            VALUES (?,?,'awake',?,?,?,?,?,?,0,'import',?)''',
+            VALUES (?,?,'awake',?,?,?,?,?,?,0,?,?)''',
             [
               '$revision:gap:$index',
               id,
@@ -165,6 +206,7 @@ class LegacyImport {
                 start.offsetMinutes,
                 start.zoneName,
               ],
+              source.name,
               created.toIso8601String(),
             ],
           );
@@ -178,6 +220,7 @@ class LegacyImport {
         extra[metadata] = {
           'unmatched_tags': unmatched,
           'uncertain_gaps': unclear,
+          if (entry.holes.isNotEmpty) 'holes': entry.holes,
           if (entry.created == null) 'created_at_import': true,
         };
         stage.execute('UPDATE events SET additional_data=? WHERE id=?', [
@@ -201,6 +244,7 @@ class LegacyImport {
         uncertain: uncertain,
         lost: lost,
         issues: List<String>.unmodifiable(issues),
+        placements: List<String>.unmodifiable(placements),
         importPlan: file == null
             ? null
             : ImportService(_db)

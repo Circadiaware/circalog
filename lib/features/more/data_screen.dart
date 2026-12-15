@@ -583,6 +583,7 @@ class _DataScreenState extends State<DataScreen> {
         Text(
           '${report.matched} matched · ${report.uncertain} uncertain · ${report.lost} skipped entries',
         ),
+        for (final gap in report.placements) Text(gap),
         for (final issue in report.issues) Text(issue),
       ],
       _heading('Changes on this device'),
