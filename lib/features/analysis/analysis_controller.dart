@@ -28,9 +28,10 @@ class AnalysisController extends ChangeNotifier {
     required List<EventType> types,
     required this.clock,
     GraphZone? zone,
+    this.window,
     this.filters = const GraphFilters(),
   }) : types = List<EventType>.unmodifiable(types),
-       zone = zone ?? _defaultZone(clock) {
+       zone = window?.zone ?? zone ?? _defaultZone(clock) {
     _rebuildDerived();
   }
 
@@ -38,6 +39,7 @@ class AnalysisController extends ChangeNotifier {
   final Person person;
   final Clock clock;
   final GraphZone zone;
+  final GraphWindow? window;
   final GraphFilters filters;
 
   List<EventType> types;
@@ -126,7 +128,15 @@ class AnalysisController extends ChangeNotifier {
     notifyListeners();
     try {
       types = List<EventType>.unmodifiable(await store.types());
-      final rawEvents = await store.history(person.id);
+      // Requery the same half-open graph window after a correction. A crossing interval contributes its full recorded duration once, even if it appears in multiple rows.
+      final range = window;
+      final rawEvents = range == null
+          ? await store.history(person.id)
+          : await store.eventsInRange(
+              person.id,
+              range.rangeStartUtc,
+              range.rangeEndUtc,
+            );
       final tags = <EventId, List<String>>{};
       final answerMaps = <EventId, Map<QuestionId, String>>{};
       for (final event in rawEvents) {

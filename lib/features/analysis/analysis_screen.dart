@@ -29,6 +29,7 @@ class AnalysisScreen extends StatefulWidget {
     required this.types,
     required this.clock,
     this.zone,
+    this.window,
     this.filters = const GraphFilters(),
     this.onChanged,
   });
@@ -38,6 +39,7 @@ class AnalysisScreen extends StatefulWidget {
   final List<EventType> types;
   final Clock clock;
   final GraphZone? zone;
+  final GraphWindow? window;
   final GraphFilters filters;
   final VoidCallback? onChanged;
 
@@ -64,6 +66,7 @@ class AnalysisScreenState extends State<AnalysisScreen> {
       types: widget.types,
       clock: widget.clock,
       zone: widget.zone,
+      window: widget.window,
       filters: widget.filters,
     );
   }
@@ -74,6 +77,7 @@ class AnalysisScreenState extends State<AnalysisScreen> {
     if (oldWidget.person.id != widget.person.id ||
         oldWidget.store != widget.store ||
         oldWidget.zone != widget.zone ||
+        oldWidget.window != widget.window ||
         oldWidget.filters != widget.filters) {
       _controller.dispose();
       _controller = _createController();
@@ -139,6 +143,11 @@ class AnalysisScreenState extends State<AnalysisScreen> {
                   ),
                 ],
               ),
+              Text(
+                _scopeLabel(controller),
+                key: const Key('analysis-scope'),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
               const SizedBox(height: 12),
               Wrap(
                 spacing: 8,
@@ -200,6 +209,27 @@ class AnalysisScreenState extends State<AnalysisScreen> {
       selected: controller.view == view,
       onSelected: (_) => controller.setView(view),
     );
+  }
+
+  String _scopeLabel(AnalysisController controller) {
+    final range = controller.window;
+    final zone = controller.zone;
+    String boundary(DateTime utc) =>
+        '${shortDateAt(zone, utc)} ${zone.localAt(utc).year} ${clockTextAt(zone, utc)}';
+    final filters = controller.filters;
+    final selected = [
+      for (final id in filters.typeIds)
+        controller.typeFor(id)?.name ?? CircalogStrings.entry,
+      for (final tag in filters.tagNames) '#$tag',
+      for (final value in filters.answers.values) 'Answer: $value',
+    ];
+    return [
+      if (range == null)
+        'All dates'
+      else
+        'From ${boundary(range.rangeStartUtc)} until ${boundary(range.rangeEndUtc)} (end excluded). Overlapping intervals count in full.',
+      if (selected.isNotEmpty) 'Filters: ${selected.join(', ')}',
+    ].join('\n');
   }
 
   Widget _buildView(BuildContext context, AnalysisController controller) {

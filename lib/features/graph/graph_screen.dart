@@ -146,6 +146,11 @@ class GraphScreenState extends State<GraphScreen> {
   }
 
   Widget _buildHeader(BuildContext context, GraphController controller) {
+    final analysis = OutlinedButton(
+      key: const Key('graph-analysis'),
+      onPressed: () => _openAnalysis(controller),
+      child: const Text(CircalogStrings.analysisTitle),
+    );
     final controls = <Widget>[
       Text(
         widget.person.displayName,
@@ -224,11 +229,6 @@ class GraphScreenState extends State<GraphScreen> {
         onPressed: () => _openViewSettings(controller),
         child: const Text(CircalogStrings.personalView),
       ),
-      OutlinedButton(
-        key: const Key('graph-analysis'),
-        onPressed: () => _openAnalysis(controller),
-        child: const Text(CircalogStrings.analysisTitle),
-      ),
     ];
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
@@ -241,16 +241,24 @@ class GraphScreenState extends State<GraphScreen> {
               spacing: 8,
               runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
-              children: controls,
+              children: [...controls, analysis],
             );
           }
-          return SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              spacing: 8,
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: controls,
-            ),
+          // Keep the destination in reach even after scrolling to change the date or filters.
+          return Row(
+            spacing: 8,
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(spacing: 8, children: controls),
+                ),
+              ),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.55),
+                child: analysis,
+              ),
+            ],
           );
         },
       ),
@@ -550,7 +558,7 @@ class GraphScreenState extends State<GraphScreen> {
           person: widget.person,
           types: widget.types,
           clock: widget.clock,
-          zone: controller.zone,
+          window: controller.window,
           filters: controller.filters,
           onChanged: () {
             unawaited(controller.refresh());
