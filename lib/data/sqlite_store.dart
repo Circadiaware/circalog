@@ -26,6 +26,11 @@ final class SqliteStore implements LocalStore {
   SqliteStore._(this._database);
 
   final Database _database;
+  static const _writerLimit = Duration(seconds: 5);
+
+  static void _restoreWriterLimit(Database database) {
+    database.execute('PRAGMA busy_timeout = ${_writerLimit.inMilliseconds}');
+  }
 
   static Future<SqliteStore> open(String path) async {
     final file = File(path);
@@ -37,7 +42,7 @@ final class SqliteStore implements LocalStore {
       database.execute('PRAGMA foreign_keys = ON');
       database.execute('PRAGMA journal_mode = WAL');
       database.execute('PRAGMA synchronous = FULL');
-      database.execute('PRAGMA busy_timeout = 5000');
+      _restoreWriterLimit(database);
       migrateToLatest(database);
       return SqliteStore._(database);
     } catch (_) {
@@ -80,7 +85,7 @@ final class SqliteStore implements LocalStore {
         received.utc.toIso8601String(), received.offsetMinutes, received.zoneName,
       ]);
     } finally {
-      _database.execute('PRAGMA busy_timeout = 5000');
+      _restoreWriterLimit(_database);
     }
   }
 
@@ -215,7 +220,23 @@ final class SqliteStore implements LocalStore {
 
   @override
   Future<CommitResult> apply(DiaryOperation operation) async {
-    _database.execute('BEGIN IMMEDIATE');
+    // SQLite's busy handler sleeps on the calling isolate. Yield between failed lock attempts so native replies, timeouts and cancellation can run during contention. Never yield inside a transaction or replay a write.
+    final waiting = Stopwatch()..start();
+    while (true) {
+      _database.execute('PRAGMA busy_timeout = 0');
+      try {
+        _database.execute('BEGIN IMMEDIATE');
+        break;
+      } on SqliteException catch (error) {
+        if (error.resultCode != SqlError.SQLITE_BUSY ||
+            waiting.elapsed >= _writerLimit) {
+          rethrow;
+        }
+      } finally {
+        _restoreWriterLimit(_database);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
     try {
       final receipt = _receiptFor(operation.operationId);
       if (receipt != null) {

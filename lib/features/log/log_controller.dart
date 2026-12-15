@@ -130,7 +130,8 @@ class LogController extends ChangeNotifier {
     receiptLight = null;
     lightNotSaved = false;
     _receiptOperation = operation.operationId;
-    final commit = store.apply(operation);
+    // apply() may enter SQLite synchronously. Queue it now so capture dispatches readOnce on this tap's stack, without waiting for a sensor reply before saving.
+    final commit = Future<CommitResult>.microtask(() => store.apply(operation));
     if (!retrying && !_disposed && _foreground && lightEnabled &&
         (operation is StartEvent || operation is EndEvent || operation is EndAtWake ||
          operation is StartInterruption || operation is ResumeSleep)) {
