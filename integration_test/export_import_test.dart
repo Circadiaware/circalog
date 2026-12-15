@@ -4,6 +4,11 @@ import 'dart:io';
 import 'package:circalog/app/app.dart';
 import 'package:circalog/data/export_service.dart';
 import 'package:circalog/data/sqlite_store.dart';
+import 'package:circalog/domain/ids.dart';
+import 'package:circalog/domain/operation.dart';
+import 'package:circalog/domain/question.dart';
+import 'package:circalog/domain/stage.dart';
+import 'package:circalog/domain/wake_series.dart';
 import 'package:circalog/features/log/log_controller.dart';
 import 'package:circalog/features/log/log_screen.dart';
 import 'package:circalog/platform/exchange_files.dart';
@@ -15,6 +20,7 @@ import 'package:sqlite3/sqlite3.dart';
 import '../test/support/exchange_fixture.dart';
 import '../test/support/fixtures.dart';
 import '../test/support/temp_database.dart';
+import '../test/support/wake_fixtures.dart';
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -183,6 +189,220 @@ void main() {
     }),
     semanticsEnabled: false,
   );
+
+  testWidgets(
+    'retain an unanswered protocol through reset and backup, then combine independent session links',
+    (tester) => _Exchange.run(tester, (journey) async {
+      final source = await SqliteStore.open(journey.source);
+      await source.ensureDefaultTypes();
+      final inez = await source.createPerson(inezPerson());
+      final leo = await source.createPerson(leoPerson());
+      source.settings.selectedPerson = inez.id;
+      await source.saveQuestion(mood.copyWith(prompt: 'EarlierInezProtocol'));
+      await source.saveQuestion(
+        mood.copyWith(required: true, askTiming: AskTiming.afterEnd),
+      );
+      final a = await closedSleep(source, leo.id, 'early');
+      final b = await closedSleep(source, leo.id, 'late', hour: 6);
+      await source.close();
+      await journey.launch(journey.source);
+      await journey.data();
+      await journey.press('reset-person');
+      expect(find.textContaining('EarlierInezProtocol'), findsOneWidget);
+      await journey.press('approve-retention');
+      await journey.press('confirm-reset');
+      await journey.launch(journey.source);
+      expect(await journey.log.store.incompleteEventIds(leo.id), {a.id, b.id});
+      await journey.press('person-switcher');
+      await journey.press('switch-p-leo');
+      await journey.data();
+      final file = await journey.save('export-person', approveHistory: true);
+      final bytes = file.readAsBytesSync();
+      expect(PortableSnapshot.verify(bytes).counts['questions'], 1);
+      expect(latin1.decode(bytes), isNot(contains(inez.id.value)));
+      await journey.launch(journey.target);
+      await journey.data();
+      await journey.press('open-file');
+      await journey.press('separate-p-leo');
+      await journey.press('preview-import');
+      await journey.press('confirm-import');
+      await journey.launch(journey.target);
+      expect(await journey.log.store.incompleteEventIds(leo.id), {a.id, b.id});
+      LinkSessions link(String id) => LinkSessions(
+        operationId: OperationId(id),
+        personId: leo.id,
+        requestedAt: b.end!.utc,
+        earlierId: a.id,
+        laterId: b.id,
+        expectedEarlierRevision: a.revisionId,
+        expectedLaterRevision: b.revisionId,
+      );
+      expect(
+        await journey.log.store.apply(link('second-link')),
+        isA<Committed>(),
+      );
+      final first = await SqliteStore.open(journey.source);
+      expect(await first.apply(link('first-link')), isA<Committed>());
+      final next = await closedSleep(first, leo.id, 'next-day', hour: 27);
+      await first.close();
+      await journey.launch(journey.source);
+      await journey.data();
+      await journey.save('export-person', approveHistory: true);
+      await journey.launch(journey.target);
+      await journey.data();
+      await journey.press('open-file');
+      await journey.press('map-p-leo-p-leo');
+      await journey.press('preview-import');
+      expect(find.textContaining('Entries: 1 new'), findsOneWidget);
+      await journey.press('confirm-import');
+      await journey.launch(journey.target);
+      final store = journey.log.store;
+      expect(await store.incompleteEventIds(leo.id), {a.id, b.id, next.id});
+      final links = await store.sessionLinksFor(a.id);
+      expect(links, hasLength(1));
+      final daily = dailySeries(
+        person: leo.id,
+        events: await store.history(leo.id),
+        links: links,
+        zone: wakeZone(),
+      );
+      expect(daily.samples.first.kind, WakeKind.linked);
+      expect(daily.samples.first.wake, b.end);
+      expect(file.readAsBytesSync(), bytes);
+    }),
+    semanticsEnabled: false,
+  );
+
+  testWidgets(
+    'review a deleted question against an edited answer and reopen both conflicts',
+    (tester) => _Exchange.run(tester, (journey) async {
+      final source = await SqliteStore.open(journey.source);
+      await source.ensureDefaultTypes();
+      final night = await richNight(source);
+      final initial = source.exports.exportSnapshot(
+        ExportScope.person,
+        personId: night.personId,
+      );
+      final target = await SqliteStore.open(journey.target);
+      target.imports.stage(initial.bytes).importPreview({
+        night.personId: null,
+      }).importApply();
+      expect(
+        await target.apply(
+          AnswerQuestion(
+            operationId: const OperationId('edit-answer'),
+            personId: night.personId,
+            requestedAt: morning.utc,
+            eventId: night.id,
+            questionId: mood.id,
+            value: 'Kept answer',
+          ),
+        ),
+        isA<Committed>(),
+      );
+      await target.close();
+      await source.deleteQuestion(mood.id);
+      final extra = await closedSleep(source, night.personId, 'separate-night');
+      await source.close();
+      await journey.launch(journey.source);
+      await journey.data();
+      await journey.save('export-person', approveHistory: true);
+      await journey.launch(journey.target);
+      await journey.data();
+      await journey.press('open-file');
+      await journey.press('map-p-inez-p-inez');
+      await journey.press('preview-import');
+      expect(find.textContaining('2 new conflicts'), findsOneWidget);
+      expect(find.textContaining('Shared question · Mood?'), findsOneWidget);
+      await journey.press('confirm-import');
+      await journey.launch(journey.target);
+      expect(
+        (await journey.log.store.answersFor(night.id)).single.value,
+        'Kept answer',
+      );
+      expect(
+        (await journey.log.store.eventById(extra.id))!.personId,
+        night.personId,
+      );
+      await journey.data();
+      await journey.press('differences');
+      await journey.tab('Inez · Sleep');
+      expect(
+        find.textContaining('Mood? → Kept answer', findRichText: true),
+        findsWidgets,
+      );
+      expect(
+        find.textContaining('No answers', findRichText: true),
+        findsWidgets,
+      );
+    }),
+    semanticsEnabled: false,
+  );
+
+  testWidgets(
+    'convert a tapped and a manual gap, cancel, then preserve unknown input through a file',
+    (tester) => _Exchange.run(tester, (journey) async {
+      await journey.launch(journey.source);
+      final owner = journey.log.person!.id;
+      await journey.data();
+      Future<void> preview() async {
+        await journey.press('convert-legacy');
+        for (final (key, value) in [
+          ('id', 'documented-night'),
+          ('start', '2026-10-25 01:30+02:00'),
+          ('end', '2026-10-25 03:30+02:00'),
+          ('gaps', '10,30,1|60,5,0'),
+          ('tag-ids', 'unlisted-tag'),
+          ('extra', '{"score":7}'),
+        ]) {
+          final field = find.byKey(Key('legacy-$key'));
+          await tester.ensureVisible(field);
+          await tester.pumpAndSettle();
+          expect(field.hitTestable(), findsOneWidget);
+          await tester.enterText(field, value);
+          await tester.pumpAndSettle();
+        }
+        await journey.press('preview-legacy');
+        expect(find.textContaining('2 matched · 1 uncertain'), findsOneWidget);
+        expect(find.textContaining('30 min · tapped'), findsOneWidget);
+        expect(find.textContaining('5 min · manual'), findsOneWidget);
+      }
+
+      await preview();
+      await journey.press('cancel-review');
+      await journey.launch(journey.source);
+      expect(await journey.log.store.history(owner), isEmpty);
+      await journey.data();
+      await preview();
+      await journey.press('confirm-import');
+      final file = await journey.save('export-person');
+      PortableSnapshot.verify(file.readAsBytesSync()).read((raw) {
+        final extra = jsonDecode(
+          raw
+                  .select('SELECT additional_data FROM events')
+                  .single['additional_data']
+              as String,
+        );
+        expect(extra['legacy']['unmatched_tags'], ['unlisted-tag']);
+        expect(extra['score'], 7);
+      });
+      await journey.launch(journey.target);
+      await journey.data();
+      await journey.press('open-file');
+      await journey.press('separate-${owner.value}');
+      await journey.press('preview-import');
+      await journey.press('confirm-import');
+      await journey.launch(journey.target);
+      final night = (await journey.log.store.history(owner)).single;
+      final gaps = await journey.log.store.interruptionsFor(night.id);
+      expect(gaps.map((gap) => gap.knownDuration!.inMinutes), [30, 5]);
+      expect(gaps.map((gap) => gap.source), [
+        StageSource.tap,
+        StageSource.manual,
+      ]);
+    }),
+    semanticsEnabled: false,
+  );
 }
 
 class _Exchange {
@@ -253,9 +473,10 @@ class _Exchange {
     await press('more-data');
   }
 
-  Future<File> save(String action) async {
+  Future<File> save(String action, {bool approveHistory = false}) async {
     final before = folder.listSync().map((f) => f.path).toSet();
     await press(action);
+    if (approveHistory) await press('approve-sharing');
     await press('write-file');
     expect(find.textContaining('Verified'), findsWidgets);
     return selected = folder.listSync().whereType<File>().singleWhere(
