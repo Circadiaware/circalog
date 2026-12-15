@@ -1,0 +1,562 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:sqlite3/sqlite3.dart';
+
+import '../domain/ids.dart';
+import '../domain/person.dart';
+import 'export_service.dart';
+import 'mapping.dart';
+import 'schema.dart';
+
+final class ReviewRequired implements Exception {
+  const ReviewRequired(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+typedef ImportCounts = ({
+  int newOwners,
+  int newEvents,
+  int updatedEvents,
+  int newDefinitions,
+  int updatedDefinitions,
+  int newObservations,
+  int newLinks,
+  int newVersions,
+  int newOperations,
+  int conflicts,
+});
+
+extension ImportChanges on ImportCounts {
+  bool get hasChanges =>
+      newOwners +
+          newEvents +
+          updatedEvents +
+          newDefinitions +
+          updatedDefinitions +
+          newObservations +
+          newLinks +
+          newVersions +
+          newOperations +
+          conflicts >
+      0;
+}
+
+typedef Difference = ({String title, String local, String incoming});
+
+// data_version detects other connections; total_changes detects this connection's own commits (and conservatively refuses after a rollback). Both are meaningful only on the exact connection that staged the review.
+typedef _Stamp = (int, int);
+_Stamp _stamp(Database db) => (
+  db.select('PRAGMA data_version').single.values.single as int,
+  db.select('SELECT total_changes()').single.values.single as int,
+);
+void _check(Database db, _Stamp expected) {
+  if (_stamp(db) != expected) {
+    throw const ReviewRequired(
+      'This diary changed. Open the file again and review the new preview.',
+    );
+  }
+}
+
+final class ImportService {
+  ImportService(this._db);
+  final Database _db;
+
+  PortableSnapshot? get recovery {
+    final row = _db.select('SELECT snapshot FROM import_recovery').firstOrNull;
+    return row == null
+        ? null
+        : PortableSnapshot.verify(row['snapshot'] as Uint8List);
+  }
+
+  StagedImport stage(Uint8List bytes) {
+    final file = PortableSnapshot.verify(bytes);
+    final stamp = _stamp(_db);
+    final people = _db
+        .select('SELECT * FROM persons ORDER BY created_at_utc,id')
+        .map(personFromRow)
+        .toList();
+    return file.read((source) {
+      final owners = source
+          .select('SELECT * FROM persons ORDER BY created_at_utc,id')
+          .map(personFromRow);
+      final warnings = <String>[];
+      final missing = source
+          .select(
+            '''SELECT count(*) FROM events WHERE start_zone IS NULL OR (end_utc IS NOT NULL AND end_zone IS NULL)''',
+          )
+          .single
+          .values
+          .single;
+      if (missing != 0) {
+        warnings.add(
+          '$missing entries lack a named time zone. Recorded offsets will be kept.',
+        );
+      }
+      final outside = source
+          .select(
+            '''SELECT count(*) FROM event_interruptions i JOIN events e ON i.event_id=e.id
+        WHERE i.start_utc < e.start_utc OR i.end_utc > e.end_utc OR i.start_utc > e.end_utc''',
+          )
+          .single
+          .values
+          .single;
+      if (outside != 0) {
+        warnings.add(
+          '$outside gaps fall outside the entry. Their original times will be kept.',
+        );
+      }
+      final deleted = source
+          .select(
+            'SELECT count(*) FROM events WHERE deleted_at_utc IS NOT NULL',
+          )
+          .single
+          .values
+          .single;
+      if (deleted != 0) {
+        warnings.add(
+          '$deleted deletion markers in this file. Newer deletions can hide entries.',
+        );
+      }
+      return StagedImport._(
+        _db,
+        stamp,
+        file,
+        List.unmodifiable(owners),
+        List.unmodifiable(people),
+        List.unmodifiable(warnings),
+      );
+    });
+  }
+
+  List<Difference> get conflicts => _differences(_db);
+}
+
+final class StagedImport {
+  StagedImport._(
+    this._db,
+    this._stampAtReview,
+    this.file,
+    this.owners,
+    this.localPeople,
+    this.warnings,
+  );
+  final Database _db;
+  final _Stamp _stampAtReview;
+  final PortableSnapshot file;
+  final List<Person> owners, localPeople;
+  final List<String> warnings;
+
+  /// A missing choice is not consent. An explicit null means keep separate using the original stable ID.
+  ImportPreview importPreview(Map<PersonId, PersonId?> choices) {
+    _check(_db, _stampAtReview);
+    if (choices.length != owners.length ||
+        owners.any((p) => !choices.containsKey(p.id))) {
+      throw const ReviewRequired('Choose a destination for each person.');
+    }
+    final mapping = <String, String>{};
+    final localIds = localPeople.map((p) => p.id).toSet();
+    for (final owner in owners) {
+      final id = owner.id;
+      final target = choices[id];
+      final previous = _db.select(
+        'SELECT person_id FROM owner_mappings WHERE source_id=?',
+        [id.value],
+      ).firstOrNull?['person_id'];
+      if ((target == null && localIds.contains(id)) ||
+          (target != null && !localIds.contains(target)) ||
+          (localIds.contains(id) && target != id) ||
+          (previous != null && previous != target?.value)) {
+        throw const ReviewRequired(
+          'This identity is already linked or unavailable. Choose its existing profile.',
+        );
+      }
+      mapping[id.value] = (target ?? id).value;
+    }
+    if (mapping.values.toSet().length != mapping.length) {
+      throw const ReviewRequired(
+        'Choose a different destination for each person.',
+      );
+    }
+    // Exercise the same constraints and revision decisions on a disposable database. A cancelled preview never touches live rows, pending changes, or the previous recovery.
+    final copy = sqlite3.copyIntoMemory(_db);
+    try {
+      copy.execute('PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY');
+      final before = _differences(copy).toSet();
+      final result = file.read((source) => _Merge(copy, source, mapping).run());
+      final differences = _differences(copy)
+          .where((d) => !before.contains(d))
+          .toList();
+      _check(_db, _stampAtReview);
+      return ImportPreview._(
+        this,
+        Map.unmodifiable(mapping),
+        result,
+        List.unmodifiable(differences),
+      );
+    } on SqliteException {
+      throw const ReviewRequired(
+        'Some records cannot be combined safely. Check the owners or choose another file.',
+      );
+    } finally {
+      copy.close();
+    }
+  }
+}
+
+final class ImportPreview {
+  ImportPreview._(this.stage, this.mapping, this.counts, this.differences);
+  final StagedImport stage;
+  final Map<String, String> mapping;
+  final ImportCounts counts;
+  final List<Difference> differences;
+  bool _spent = false;
+  void cancel() {
+    _spent = true;
+  }
+
+  void importApply({void Function()? beforeCommit}) {
+    if (_spent) {
+      throw const ReviewRequired('Review the file again before importing.');
+    }
+    _spent = true;
+    final db = stage._db;
+    transaction(db, () {
+      _check(db, stage._stampAtReview);
+      if (!counts.hasChanges) return;
+      final copy = ExportService(db)
+          .snapshotInTransaction(ExportScope.household);
+      // Store the verified pre-image in the same durable transaction as the merge. A power loss keeps either the old pair or the new pair, never a partial file.
+      db.execute('INSERT OR REPLACE INTO import_recovery VALUES (1,?)', [
+        copy.bytes,
+      ]);
+      final actual = stage.file.read(
+        (source) => _Merge(db, source, mapping).run(),
+      );
+      if (actual != counts) {
+        throw const ReviewRequired(
+          'The preview changed. Review the file again.',
+        );
+      }
+      beforeCommit?.call();
+    }, write: true);
+  }
+}
+
+void _compatible(bool condition) {
+  if (!condition) {
+    throw const ReviewRequired(
+      'A saved ID refers to different data. Check the owners and choose the matching file.',
+    );
+  }
+}
+
+/// Never derive priority from device clocks. Repeating a known fork has no effect, even when its timestamp is newer.
+bool _descends(String head, String prior, Map<Object?, Object?> parents) {
+  Object? cursor = head;
+  while (cursor != null) {
+    if (cursor == prior) return true;
+    cursor = parents[cursor];
+  }
+  return false;
+}
+
+void _replace(Database db, String table, DataRow row) {
+  final columns = row.keys.where((k) => k != 'id');
+  db.execute(
+    'UPDATE $table SET ${columns.map((k) => '$k=?').join(',')} WHERE id=?',
+    [for (final key in columns) row[key], row['id']],
+  );
+}
+
+class _Merge {
+  _Merge(this.db, this.source, this.mapping);
+  final Database db, source;
+  final Map<String, String> mapping;
+  int newOwners = 0,
+      newEvents = 0,
+      updatedEvents = 0,
+      newDefinitions = 0,
+      updatedDefinitions = 0,
+      newObservations = 0,
+      newLinks = 0,
+      newVersions = 0,
+      newOperations = 0,
+      conflicts = 0;
+  final _remove = <DefinitionKey>[];
+
+  ImportCounts run() {
+    _people();
+    _definitions();
+    _events();
+    for (final (table, id) in _remove) {
+      // Deleting a question must never cascade into another entry's answers.
+      if (table == 'questions') {
+        _compatible(
+          db.select(
+            'SELECT 1 FROM question_answers WHERE question_id=? LIMIT 1',
+            [id],
+          ).isEmpty,
+        );
+      }
+      db.execute('DELETE FROM $table WHERE id=?', [id]);
+    }
+    newOperations = _independent('operations', 'operation_id');
+    newLinks = _independent('event_session_links', 'id');
+    newObservations = _independent('light_observations', 'id');
+    _compatible(db.select('PRAGMA foreign_key_check').isEmpty);
+    return (
+      newOwners: newOwners,
+      newEvents: newEvents,
+      updatedEvents: updatedEvents,
+      newDefinitions: newDefinitions,
+      updatedDefinitions: updatedDefinitions,
+      newObservations: newObservations,
+      newLinks: newLinks,
+      newVersions: newVersions,
+      newOperations: newOperations,
+      conflicts: conflicts,
+    );
+  }
+
+  void _people() {
+    for (final owner in source.select('SELECT * FROM persons')) {
+      final id = owner['id'] as String;
+      final mapped = mapping[id]!;
+      if (db.select('SELECT 1 FROM persons WHERE id=?', [mapped]).isEmpty) {
+        _compatible(mapped == id);
+        insertRow(db, 'persons', owner);
+        newOwners++;
+      }
+      if (mapped != id) {
+        db.execute('INSERT OR IGNORE INTO owner_mappings VALUES (?,?)', [
+          id,
+          mapped,
+        ]);
+      }
+    }
+  }
+
+  void _definitions() {
+    final otherPeople = db
+        .select('SELECT id FROM persons')
+        .any((row) => !mapping.containsValue(row['id']));
+    final rows = source.select('SELECT * FROM definition_revisions');
+    final parents = {
+      for (final row in rows) row['revision_id']: row['parent_revision_id'],
+    };
+    final incoming = <String>{};
+    for (final row in rows) {
+      final id = row['revision_id'] as String;
+      final old = db.select(
+        'SELECT * FROM definition_revisions WHERE revision_id=?',
+        [id],
+      ).firstOrNull;
+      if (old != null) {
+        _compatible(
+          old['family'] == row['family'] &&
+              old['definition_id'] == row['definition_id'] &&
+              old['parent_revision_id'] == row['parent_revision_id'],
+        );
+        if (old['snapshot_json'] != row['snapshot_json']) {
+          // Each factory installation writes its own creation timestamp for the same two templates.
+          _compatible(
+            id == 'seed-v1:${row['definition_id']}' &&
+                row['family'] == 'event_types',
+          );
+          DataRow template(DataRow record) =>
+              (jsonDecode(record['snapshot_json'] as String) as DataRow)
+                ..remove('created_at_utc');
+          _compatible(jsonEncode(template(old)) == jsonEncode(template(row)));
+        }
+        continue;
+      }
+      incoming.add(id);
+      insertRow(db, 'definition_revisions', {
+        ...row,
+        'state': row['state'] == 'conflict' ? 'conflict' : 'history',
+      });
+      newVersions++;
+      if (row['state'] == 'conflict') conflicts++;
+    }
+    for (final row in rows.where(
+      (r) => r['state'] == 'head' && incoming.contains(r['revision_id']),
+    )) {
+      final table = row['family'] as String;
+      final id = row['definition_id'] as String;
+      final head = row['revision_id'] as String;
+      final old = db.select(
+        "SELECT * FROM definition_revisions WHERE family=? AND definition_id=? AND state='head'",
+        [table, id],
+      ).firstOrNull;
+      final next = source.select('SELECT * FROM $table WHERE id=?', [
+        id,
+      ]).firstOrNull;
+      final local = db.select('SELECT * FROM $table WHERE id=?', [
+        id,
+      ]).firstOrNull;
+      if (old != null &&
+          (otherPeople ||
+              !_descends(head, old['revision_id'] as String, parents) ||
+              (table == 'event_types' && next?['kind'] != local?['kind']) ||
+              (local == null && next != null))) {
+        db.execute(
+          "UPDATE definition_revisions SET state='conflict' WHERE revision_id=?",
+          [head],
+        );
+        conflicts++;
+        continue;
+      }
+      if (old == null) {
+        newDefinitions++;
+      } else {
+        updatedDefinitions++;
+        db.execute(
+          "UPDATE definition_revisions SET state='history' WHERE revision_id=?",
+          [old['revision_id']],
+        );
+      }
+      if (next == null) {
+        _remove.add((table, id));
+      } else if (local == null) {
+        insertRow(db, table, next);
+      } else {
+        _replace(db, table, next);
+      }
+      db.execute(
+        "UPDATE definition_revisions SET state='head' WHERE revision_id=?",
+        [head],
+      );
+    }
+  }
+
+  void _events() {
+    final revisions = source.select('SELECT * FROM event_revisions');
+    final parents = {
+      for (final row in revisions)
+        row['revision_id']: row['parent_revision_id'],
+    };
+    final leaves = parents.keys.toSet()..removeAll(parents.values);
+    final changed = <String>{};
+    final current = <String>{};
+    for (final row in source.select('SELECT * FROM events')) {
+      final id = row['id'] as String;
+      final owner = mapping[row['person_id']]!;
+      final next = {...row, 'person_id': owner};
+      final old = db.select('SELECT * FROM events WHERE id=?', [
+        id,
+      ]).firstOrNull;
+      final head = row['revision_id'] as String;
+      if (old == null) {
+        insertRow(db, 'events', next);
+        newEvents++;
+      } else {
+        _compatible(
+          old['person_id'] == owner && old['type_id'] == row['type_id'],
+        );
+        if (db.select('SELECT 1 FROM event_revisions WHERE revision_id=?', [
+          head,
+        ]).isNotEmpty) {
+          continue;
+        }
+        if (!_descends(head, old['revision_id'] as String, parents)) continue;
+        // Even a deliberate restore elsewhere is a review decision here. Preserve its version without making a deleted entry visible again.
+        if (old['deleted_at_utc'] != null && row['deleted_at_utc'] == null) {
+          continue;
+        }
+        _replace(db, 'events', next);
+        updatedEvents++;
+        for (final table in entryDetails) {
+          db.execute('DELETE FROM $table WHERE event_id=?', [id]);
+        }
+      }
+      changed.add(id);
+      current.add(head);
+    }
+    for (final row in revisions) {
+      final revision = row['revision_id'];
+      final event = jsonDecode(row['snapshot_json'] as String) as DataRow;
+      event['personId'] = mapping[event['personId']]!;
+      final mapped = {...row, 'snapshot_json': jsonEncode(event)};
+      final prior = db.select(
+        'SELECT * FROM event_revisions WHERE revision_id=?',
+        [revision],
+      ).firstOrNull;
+      if (prior != null) {
+        _compatible(jsonEncode(prior) == jsonEncode(mapped));
+        continue;
+      }
+      insertRow(db, 'event_revisions', mapped);
+      db.execute(
+        "INSERT INTO change_log(event_id,revision_id,changed_at_utc,kind) VALUES (?,?,?,'import')",
+        [row['event_id'], revision, row['created_at_utc']],
+      );
+      newVersions++;
+      if (leaves.contains(revision) && !current.contains(revision)) conflicts++;
+    }
+    for (final table in entryDetails) {
+      for (final row in source.select('SELECT * FROM $table')) {
+        if (changed.contains(row['event_id'])) insertRow(db, table, row);
+      }
+    }
+  }
+
+  int _independent(String table, String key) {
+    var count = 0;
+    for (final row in source.select('SELECT * FROM $table')) {
+      final data = {
+        ...row,
+        if (table == 'light_observations')
+          'person_id': mapping[row['person_id']]!,
+      };
+      final old = db.select('SELECT * FROM $table WHERE $key=?', [
+        row[key],
+      ]).firstOrNull;
+      if (old == null) {
+        insertRow(db, table, data);
+        count++;
+      } else {
+        _compatible(jsonEncode(old) == jsonEncode(data));
+      }
+    }
+    return count;
+  }
+}
+
+List<Difference> _differences(Database db) {
+  final result = <Difference>[];
+  for (final row in db.select('''
+    SELECT p.display_name,t.name, live.snapshot_json AS saved,live.details_json AS details,
+      fork.snapshot_json AS incoming,fork.details_json AS other
+    FROM events e JOIN persons p ON p.id=e.person_id JOIN event_types t ON t.id=e.type_id
+    JOIN event_revisions live ON live.revision_id=e.revision_id
+    JOIN event_revisions fork ON fork.event_id=e.id AND fork.revision_id<>e.revision_id
+    WHERE NOT EXISTS (SELECT 1 FROM event_revisions child WHERE child.parent_revision_id=fork.revision_id)
+  ''')) {
+    String describe(String snapshot, String details) {
+      final event = jsonDecode(row[snapshot] as String);
+      return '${event['deletedAtUtc'] == null ? 'Entry' : 'deleted'} · ${event['start']['utc']} · ${event['note'] ?? ''}\n${row[snapshot]}\n${row[details] ?? ''}';
+    }
+
+    result.add((
+      title: "${row['display_name']} · ${row['name']}",
+      local: describe('saved', 'details'),
+      incoming: describe('incoming', 'other'),
+    ));
+  }
+  for (final row in db.select('''
+    SELECT a.family, a.snapshot_json AS saved,b.snapshot_json AS incoming
+    FROM definition_revisions a JOIN definition_revisions b
+      ON a.family=b.family AND a.definition_id=b.definition_id
+    WHERE a.state='head' AND b.state='conflict'
+  ''')) {
+    result.add((
+      title: 'Shared definition · ${row['family']}',
+      local: row['saved'] as String? ?? 'deleted',
+      incoming: row['incoming'] as String? ?? 'deleted',
+    ));
+  }
+  return result;
+}

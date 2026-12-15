@@ -16,6 +16,7 @@ import '../domain/person.dart';
 import '../domain/question.dart';
 import '../domain/stage.dart';
 import 'export_service.dart';
+import 'import_service.dart';
 import 'local_store.dart';
 import 'mapping.dart';
 import 'schema.dart';
@@ -29,6 +30,7 @@ final class SqliteStore implements LocalStore {
 
   final Database _database;
   ExportService get exports => ExportService(_database);
+  ImportService get imports => ImportService(_database);
   final _observedEntries = StreamController<(PersonId, EventId)>.broadcast();
   static const _writerLimit = Duration(seconds: 5);
 
@@ -255,7 +257,7 @@ final class SqliteStore implements LocalStore {
       if (receipt != null) {
         final event = _eventById(receipt['event_id']! as String);
         _database.execute('COMMIT');
-        if (event == null) {
+        if (event == null || event.personId != operation.personId) {
           return const Rejected(
             DiaryIssue('event', 'The saved entry is no longer present.'),
           );
@@ -1403,7 +1405,7 @@ final class SqliteStore implements LocalStore {
       return RevisionConflict(event);
     }
     final tags = <Tag>[
-      for (final name in operation.tagNames) _ensureTagRow(name),
+      for (final name in operation.tagNames) _ensureTagRow(name, eventId: event.id),
     ];
     _database.execute(
       'DELETE FROM event_tag_links WHERE event_id = ?',
@@ -1926,15 +1928,16 @@ final class SqliteStore implements LocalStore {
     );
   }
 
-  Tag _ensureTagRow(String name) {
+  Tag _ensureTagRow(String name, {EventId? eventId}) {
     final trimmed = name.trim();
     if (trimmed.isEmpty) {
       throw StateError('A tag needs a name.');
     }
     final key = trimmed.toLowerCase();
     final rows = _database.select(
-      'SELECT * FROM tags WHERE name_key = ?',
-      <Object?>[key],
+      'SELECT t.* FROM tags t LEFT JOIN event_tag_links l ON l.tag_id=t.id AND l.event_id=? '
+      'WHERE name_key=? ORDER BY l.tag_id IS NULL, t.rowid LIMIT 1',
+      <Object?>[eventId?.value, key],
     );
     if (rows.isNotEmpty) {
       return _tagFromRow(rows.first);

@@ -6,8 +6,8 @@ import '../domain/event_type.dart';
 import '../domain/ids.dart';
 import 'mapping.dart';
 
-/// Version 9 records child data with a revision and gives shared definitions their own ancestry.
-const int currentSchemaVersion = 9;
+/// Version 10 keeps recovery and explicit owner mappings local to a device.
+const int currentSchemaVersion = 10;
 
 /// Seed definitions. Markers live in schema_meta so a one-time seed is never
 /// repeated and deleted or renamed definitions are not resurrected.
@@ -78,6 +78,9 @@ void migrateToLatest(Database database, {int? targetVersion}) {
           break;
         case 9:
           _migrateTo9(database);
+          break;
+        case 10:
+          _migrateTo10(database);
           break;
         default:
           throw StateError('No migration is defined to version $next.');
@@ -384,6 +387,36 @@ void _migrateTo8(Database database) {
 }
 
 const definitionTables = ['event_types', 'questions', 'tags'];
+
+void _migrateTo10(Database db) {
+  // Two independently created tags can have the same spelling. Keep both identities without reassigning historical links by name.
+  db.execute('''
+    CREATE TABLE incoming_tags (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL, created_at_utc TEXT NOT NULL
+    ) STRICT;
+    INSERT INTO incoming_tags SELECT * FROM tags;
+    CREATE TABLE incoming_links (
+      event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+      tag_id TEXT NOT NULL REFERENCES incoming_tags(id) ON DELETE RESTRICT,
+      created_at_utc TEXT NOT NULL, PRIMARY KEY (event_id, tag_id)
+    ) STRICT;
+    INSERT INTO incoming_links SELECT * FROM event_tag_links;
+    DROP TABLE event_tag_links;
+    DROP TABLE tags;
+    ALTER TABLE incoming_tags RENAME TO tags;
+    ALTER TABLE incoming_links RENAME TO event_tag_links;
+    CREATE INDEX tags_by_name ON tags(name_key);
+    CREATE INDEX event_tag_links_tag ON event_tag_links(tag_id);
+    CREATE INDEX revision_parent ON event_revisions(parent_revision_id);
+    CREATE TABLE owner_mappings (
+      source_id TEXT PRIMARY KEY, person_id TEXT NOT NULL REFERENCES persons(id) ON DELETE CASCADE
+    ) STRICT;
+    CREATE TABLE import_recovery (
+      id INTEGER PRIMARY KEY CHECK(id=1), snapshot BLOB NOT NULL
+    ) STRICT;
+  ''');
+}
+
 const entryDetails = [
   'event_stages',
   'event_interruptions',

@@ -59,11 +59,13 @@ T _withFile<T>(T Function(InMemoryFileSystem) action) {
 
 void _createPortableSchema(Database db) {
   db.execute('PRAGMA foreign_keys=ON');
-  migrateToLatest(db, targetVersion: 9);
+  migrateToLatest(db, targetVersion: PortableSnapshot.version);
   db.execute('''
     DROP TABLE app_settings;
     DROP TABLE schema_meta;
     DROP TABLE change_log;
+    DROP TABLE owner_mappings;
+    DROP TABLE import_recovery;
     CREATE TABLE manifest(scope TEXT NOT NULL, counts TEXT NOT NULL) STRICT;
   ''');
 }
@@ -92,9 +94,15 @@ final class PortableSnapshot {
   final Uint8List bytes;
   final ExportScope scope;
   final Map<String, int> counts;
-  static const version = 9;
+  static const version = 10;
+  static const maxBytes = 32 * 1024 * 1024;
 
   static PortableSnapshot verify(Uint8List input) {
+    if (input.length > maxBytes) {
+      throw const FormatException(
+        'This file exceeds 32 MiB. Export one person at a time.',
+      );
+    }
     final bytes = Uint8List.fromList(input).asUnmodifiableView();
     try {
       return _read(bytes, (db) {
@@ -217,7 +225,9 @@ final class ExportService {
               count++;
             }
             counts[table] = count;
-            if (table == 'persons' && scope == ExportScope.person && count != 1) {
+            if (table == 'persons' &&
+                scope == ExportScope.person &&
+                count != 1) {
               throw StateError('Choose a person still on this device.');
             }
           }
@@ -333,6 +343,7 @@ void _validate(Database db, ExportScope scope) {
           snapshot.parentRevisionId?.value == row['parent_revision_id'],
     );
     _require(snapshot.isDeleted == (snapshot.deletionKind != null));
+    _require(row['created_at_utc'] == snapshot.modifiedAtUtc.toIso8601String());
     final details = row['details_json'] as String?;
     if (details != null) {
       final data = jsonDecode(details) as DataRow;
