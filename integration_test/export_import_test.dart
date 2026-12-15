@@ -274,6 +274,104 @@ void main() {
   );
 
   testWidgets(
+    'a new sleep stays editable after its prompt was deleted on this device',
+    (tester) => _Exchange.run(tester, (journey) async {
+      final source = await SqliteStore.open(journey.source);
+      await source.ensureDefaultTypes();
+      final owner = await source.createPerson(inezPerson());
+      await closedSleep(source, owner.id, 'baseline');
+      await source.saveQuestion(mood);
+      await source.close();
+      await journey.launch(journey.source);
+      await journey.data();
+      final shared = await journey.save('export-person');
+      final peer = await SqliteStore.open(journey.target);
+      peer.imports.stage(shared.readAsBytesSync()).importPreview({
+        owner.id: null,
+      }).importApply();
+      final local = await SqliteStore.open(journey.source);
+      await local.deleteQuestion(mood.id);
+      await local.close();
+      final retired = await journey.save('export-person', approveHistory: true);
+      expect(
+        peer.imports
+            .stage(retired.readAsBytesSync())
+            .importPreview({owner.id: owner.id})
+            .counts
+            .updatedDefinitions,
+        1,
+      );
+      final night = await closedSleep(peer, owner.id, 'away', hour: 8);
+      final answered = (await peer.apply(
+        AnswerQuestion(
+          operationId: const OperationId('answer-away'),
+          personId: owner.id,
+          requestedAt: night.end!.utc,
+          eventId: night.id,
+          questionId: mood.id,
+          value: 'Rested away',
+        ),
+      ) as Committed).event;
+      await peer.close();
+      await journey.launch(journey.target);
+      await journey.data();
+      await journey.save('export-person');
+      await journey.launch(journey.source);
+      await journey.data();
+      Future<void> preview() async {
+        await journey.press('open-file');
+        await journey.press('map-p-inez-p-inez');
+        await journey.press('preview-import');
+      }
+
+      await preview();
+      expect(find.textContaining('Entries: 1 new'), findsOneWidget);
+      await journey.tab('Shared question · Mood?');
+      expect(
+        find.textContaining('Mood? → Rested away', findRichText: true),
+        findsWidgets,
+      );
+      expect(find.text('deleted', findRichText: true), findsWidgets);
+      await journey.press('confirm-import');
+      await journey.launch(journey.source);
+      final store = journey.log.store;
+      expect(await store.questions(), isEmpty);
+      expect((await store.history(owner.id)), hasLength(2));
+      final corrected = await annotate(
+        store as SqliteStore,
+        answered,
+        'Corrected here',
+      );
+      await journey.data();
+      await journey.press('differences');
+      await journey.tab('Shared question · Mood?');
+      expect(
+        find.textContaining('Mood? → Rested away', findRichText: true),
+        findsWidgets,
+      );
+      await journey.press('cancel-review');
+      await preview();
+      expect(find.textContaining('Already present.'), findsOneWidget);
+      await journey.press('confirm-import');
+      await journey.save('export-person', approveHistory: true);
+      await journey.launch(journey.target);
+      await journey.data();
+      await preview();
+      await journey.press('confirm-import');
+      await journey.launch(journey.target);
+      expect(
+        (await journey.log.store.eventById(night.id))!.revisionId,
+        corrected.revisionId,
+      );
+      expect(
+        (await journey.log.store.answersFor(night.id)).single.value,
+        'Rested away',
+      );
+    }),
+    semanticsEnabled: false,
+  );
+
+  testWidgets(
     'review a deleted question against an edited answer and reopen both conflicts',
     (tester) => _Exchange.run(tester, (journey) async {
       final source = await SqliteStore.open(journey.source);
