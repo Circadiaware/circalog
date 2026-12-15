@@ -12,6 +12,7 @@ import '../../domain/event_type.dart';
 import '../../domain/graph_model.dart';
 import '../../domain/ids.dart';
 import '../../domain/person.dart';
+import '../analysis/analysis_screen.dart';
 import '../editor/event_editor.dart';
 import 'graph_controller.dart';
 import 'graph_painter.dart';
@@ -145,6 +146,11 @@ class GraphScreenState extends State<GraphScreen> {
   }
 
   Widget _buildHeader(BuildContext context, GraphController controller) {
+    final analysis = OutlinedButton(
+      key: const Key('graph-analysis'),
+      onPressed: () => _openAnalysis(controller),
+      child: const Text(CircalogStrings.analysisTitle),
+    );
     final controls = <Widget>[
       Text(
         widget.person.displayName,
@@ -235,16 +241,24 @@ class GraphScreenState extends State<GraphScreen> {
               spacing: 8,
               runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
-              children: controls,
+              children: [...controls, analysis],
             );
           }
-          return SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              spacing: 8,
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: controls,
-            ),
+          // Keep the destination in reach even after scrolling to change the date or filters.
+          return Row(
+            spacing: 8,
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(spacing: 8, children: controls),
+                ),
+              ),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.55),
+                child: analysis,
+              ),
+            ],
           );
         },
       ),
@@ -533,6 +547,25 @@ class GraphScreenState extends State<GraphScreen> {
     await showDialog<void>(
       context: context,
       builder: (context) => _GraphFilterDialog(controller: controller),
+    );
+  }
+
+  Future<void> _openAnalysis(GraphController controller) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (context) => AnalysisScreen(
+          store: widget.store,
+          person: widget.person,
+          types: widget.types,
+          clock: widget.clock,
+          window: controller.window,
+          filters: controller.filters,
+          onChanged: () {
+            unawaited(controller.refresh());
+            widget.onChanged?.call();
+          },
+        ),
+      ),
     );
   }
 

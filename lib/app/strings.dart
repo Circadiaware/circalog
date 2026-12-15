@@ -312,4 +312,120 @@ abstract final class CircalogStrings {
   static const String wakeTimeAndLight = 'Wake time + light';
 
   static String graphPlotSemantics(String person) => '$person diary graph';
+
+  // Analysis: wake views and statistics (M6).
+  static const String analysisTitle = 'Analysis';
+  static const String analysisGraphZone = 'Graph zone';
+  static const String statisticsTitle = 'Statistics';
+  static const String statsDurationsTitle = 'Durations';
+  static const String statsUnitHours = 'Hours';
+  static const String statsUnitClockChange = 'Clock change';
+  static const String statsWakeChangeTitle = 'Wake-time change';
+  static const String statsNoClockChanges = 'No clock changes yet.';
+  static const String statsByTypeTitle = 'By type';
+  static const String statsByTagTitle = 'By tag';
+  static const String statsNoExclusions = 'No exclusions.';
+  static const String statsExclusionOpen =
+      'Open interval — not counted as complete';
+  static const String statsExclusionDisputed =
+      'Disputed night — excluded from settled totals';
+  static const String statsExcludedCount = 'Excluded';
+  static const String statsNoEntries = 'No entries to summarise yet.';
+  static const String statsNoDurationData = 'No completed intervals yet.';
+
+  static String statsExcludedTitle(int count) => '$statsExcludedCount ($count)';
+
+  static String statsEntryCount(String name, int count) =>
+      '$name · $count ${count == 1 ? 'entry' : 'entries'}';
+
+  static String formatHours(double value) => '${_trimNumber(value)} h';
+
+  static String _trimNumber(double value) {
+    final rounded = (value * 100).round() / 100;
+    var text = rounded.toStringAsFixed(2);
+    while (text.endsWith('0') && !text.endsWith('.0')) {
+      text = text.substring(0, text.length - 1);
+    }
+    return text;
+  }
+
+  static String formatSignedMinutes(double value) {
+    return '${value > 0 ? '+' : ''}${formatMinutes(value)}';
+  }
+
+  static String formatMinutes(double value) {
+    if (value == value.truncate()) return '${value.truncate()} min';
+    final sign = value < 0 ? '-' : '';
+    final seconds = value.abs() * 60;
+    final minutes = seconds ~/ 60;
+    final remainder = seconds - minutes * 60;
+    final prefix = minutes == 0 ? '' : '$minutes min ';
+    return '$sign$prefix${formatSeconds(remainder)} s';
+  }
+
+  static String formatSeconds(double seconds) {
+    final fixed = seconds.toStringAsFixed(6);
+    if (seconds > 0 && fixed == '0.000000') return '<0.000001';
+    return fixed.replaceFirst(RegExp(r'\.?0+$'), '');
+  }
+
+  static String hoursSummary(double mean, double median, double iqr) {
+    return 'Mean ${formatHours(mean)} · Median ${formatHours(median)} · '
+        'IQR ${formatHours(iqr)}';
+  }
+
+  static String clockChangeSummary(double mean, double median, double iqr) {
+    return 'Mean ${formatSignedMinutes(mean)} · '
+        'Median ${formatSignedMinutes(median)} · '
+        'IQR ${formatMinutes(iqr)}';
+  }
+
+  // Wake and analysis views (M6).
+  static const String analysisViewsTitle = 'Views';
+  static const String viewSleepClock = 'Sleep clock';
+  static const String viewWakeChange = 'Wake change';
+  static const String viewDurationTrend = 'Duration trend';
+  static const String viewLightSessions = 'Light sessions';
+  static const String wakeSeriesDaily = 'Daily';
+  static const String wakeSeriesEpisodes = 'Episodes';
+  static const String sleepClockTitle = 'Sleep clock';
+  static const String sleepClockEmpty = 'No completed sleep sessions yet.';
+  static const String sleepClockLocalTime = 'Local time';
+  static const String wakeChangeTitle = 'Wake-time change';
+  static const String wakeChangeNoData = 'No wake times yet.';
+  static const String wakeChangeNoComparison = 'No comparable clear wake yet.';
+  static const String wakeChangeAwaitingChoice = 'Awaiting choice';
+  static const String wakeChangeNoComparisonLabel = 'No comparison';
+  static const String chartAxisDiaryDay = 'Diary day';
+  static const String chartAxisWakeEpisode = 'Wake episode';
+  static const String chartAxisDate = 'Date';
+  static const String chartAxisStartTime = 'Start time';
+  static const String durationTrendTitle = 'Duration trend';
+  static const String durationTrendEmpty = 'No completed intervals yet.';
+  static const String lightSessionsTitle = 'Light sessions';
+  static const String lightSessionsEmpty = 'No light sessions yet.';
+  static const String lightSessionsOpenExcluded =
+      'Open light session excluded — no completed duration.';
+  static const String lightReadingEmpty =
+      'No light readings recorded — showing session duration against start '
+      'time only.';
+
+  static String sleepClockSemantics(int count) =>
+      'Sleep clock, $count completed ${count == 1 ? 'session' : 'sessions'}';
+
+  static String wakeChangeGapMissing(String day) =>
+      '$day: no wake recorded — line broken.';
+
+  static String wakeChangeGapAmbiguous(String day) =>
+      '$day: unlinked wakes — choose one to connect the line.';
+
+  static String wakeChangeChoose(String time) => 'Choose $time';
+
+  static String wakeChangeOpenExcluded(int count) =>
+      '$count open ${count == 1 ? 'sleep' : 'sleeps'} excluded — no completed '
+      'wake recorded.';
+
+  static String durationTrendOpenExcluded(int count) =>
+      '$count open ${count == 1 ? 'interval' : 'intervals'} excluded — no '
+      'completed duration.';
 }

@@ -1,5 +1,12 @@
 # TODO
 
+## M6 native verification
+
+* [ ] Before claiming native coverage beyond the Windows and Android integration runners, repeat the [populated Graphs → Analysis correction](docs/decisions/0008-m6-evidence.md) on iOS, macOS and Linux (X11 and Wayland). Prioritize the phone path and verify that the saved end survives reopening.
+* [ ] On suitable native test targets, check real rotation, system text scaling and screen-reader access to the Graphs action, wake choices and contributing entries. The integration binding exercises a constrained viewport and text scale with platform semantics suppressed.
+
+## Additional ideas
+
 Additional implementation details to complement the specification:
 
 * circalog add a mode to track phone usage and auto input events, this way it can make an actogram out of smartphone use and infer indirectly sleep. Can be enabled for an event type, eg, Wakefulness. Smartphone usage is likely a very good proxy estimator of the wakefulness period since we use smartphones so much all the time!
