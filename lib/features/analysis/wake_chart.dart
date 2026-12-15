@@ -398,6 +398,13 @@ class _SleepClockPainter extends CustomPainter {
   }
 }
 
+typedef _Tick = ({double x, String text});
+
+double _timeFraction(DateTime time, DateTime first, DateTime last) {
+  final span = last.difference(first).inMicroseconds;
+  return span == 0 ? 0.5 : time.difference(first).inMicroseconds / span;
+}
+
 /// One plotted wake-change point with its local clock change in minutes.
 final class WakeChangePoint {
   const WakeChangePoint({
@@ -430,6 +437,9 @@ class WakeChangeChart extends StatelessWidget {
         )
         .toList();
     final segmentByEvent = <EventId, int>{};
+    DateTime axisTime(WakeSample sample) => series.mode == WakeSeriesMode.daily
+        ? sample.diaryDay
+        : sample.wake!.utc;
     for (var index = 0; index < series.segments.length; index++) {
       for (final sample in series.segments[index]) {
         segmentByEvent[sample.eventId] = index;
@@ -439,7 +449,11 @@ class WakeChangeChart extends StatelessWidget {
       for (var index = 0; index < plotted.length; index++)
         WakeChangePoint(
           eventId: plotted[index].eventId,
-          x: plotted.length == 1 ? 0.5 : index / (plotted.length - 1),
+          x: _timeFraction(
+            axisTime(plotted[index]),
+            axisTime(plotted.first),
+            axisTime(plotted.last),
+          ),
           minutes:
               plotted[index].localClockDelta!.inMicroseconds /
               Duration.microsecondsPerMinute,
@@ -553,7 +567,7 @@ class WakeChangeChart extends StatelessWidget {
     ];
   }
 
-  List<String> _wakeXAxisTicks(
+  List<_Tick> _wakeXAxisTicks(
     WakeSeries series,
     List<WakeChangePoint> plotted,
   ) {
@@ -562,17 +576,12 @@ class WakeChangeChart extends StatelessWidget {
         if (sample.wake != null && sample.localClockDelta != null)
           series.mode == WakeSeriesMode.daily
               ? shortDateLabel(sample.diaryDay)
-              : '${shortDateLabel(sample.diaryDay)} '
+              : '${shortDateLabel(sample.diaryDay)}\n'
                     '${clockTextAt(series.zone, sample.wake!.utc)}',
     ];
-    if (labels.length <= 4) {
-      return labels;
-    }
-    return <String>[
-      labels.first,
-      labels[labels.length ~/ 3],
-      labels[(labels.length * 2) ~/ 3],
-      labels.last,
+    return [
+      for (var i = 0; i < plotted.length; i++)
+        (x: plotted[i].x, text: labels[i]),
     ];
   }
 }
@@ -832,7 +841,7 @@ List<DurationPoint> buildDurationPoints({
       ),
     );
   }
-  return points;
+  return points..sort((a, b) => a.startUtc.compareTo(b.startUtc));
 }
 
 /// Duration trend view: completed interval durations over time with the Hours
@@ -894,13 +903,18 @@ class DurationTrendChart extends StatelessWidget {
         ? 0.0
         : computed.map((point) => point.hours).reduce((a, b) => a > b ? a : b);
     final yTop = math.max(1.0, (maxHours / 2).ceil() * 2.0);
-    final dayLabels = <String>[];
-    for (final point in computed) {
-      final label = shortDateLabel(point.day);
-      if (!dayLabels.contains(label)) {
-        dayLabels.add(label);
-      }
-    }
+    final ticks = [
+      for (final point in computed)
+        (
+          x: _timeFraction(
+            point.startUtc,
+            computed.first.startUtc,
+            computed.last.startUtc,
+          ),
+          text:
+              '${shortDateLabel(point.day)}\n${clockTextAt(zone, point.startUtc)}',
+        ),
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -925,9 +939,10 @@ class DurationTrendChart extends StatelessWidget {
               _hoursTick(yTop / 2),
               _hoursTick(yTop),
             ],
-            xTicks: _sampleLabels(dayLabels),
+            xTicks: ticks,
             painter: _DurationTrendPainter(
               points: computed,
+              ticks: ticks,
               topHours: yTop,
               colors: colorByType,
               grid: theme.colorScheme.outlineVariant,
@@ -979,23 +994,12 @@ class DurationTrendChart extends StatelessWidget {
       ],
     );
   }
-
-  List<String> _sampleLabels(List<String> labels) {
-    if (labels.length <= 4) {
-      return labels.isEmpty ? const <String>[''] : labels;
-    }
-    return <String>[
-      labels.first,
-      labels[labels.length ~/ 3],
-      labels[(labels.length * 2) ~/ 3],
-      labels.last,
-    ];
-  }
 }
 
 class _DurationTrendPainter extends CustomPainter {
   const _DurationTrendPainter({
     required this.points,
+    required this.ticks,
     required this.topHours,
     required this.colors,
     required this.grid,
@@ -1003,6 +1007,7 @@ class _DurationTrendPainter extends CustomPainter {
   });
 
   final List<DurationPoint> points;
+  final List<_Tick> ticks;
   final double topHours;
   final Map<EventTypeId, Color> colors;
   final Color grid;
@@ -1020,20 +1025,13 @@ class _DurationTrendPainter extends CustomPainter {
       final y = size.height * fraction;
       canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
     }
-    double xFor(int index) {
-      if (points.length == 1) {
-        return size.width / 2;
-      }
-      return size.width * index / (points.length - 1);
-    }
-
     double yFor(double hours) => size.height * (1 - hours / topHours);
 
     final paths = <EventTypeId, Path>{};
     for (var index = 0; index < points.length; index++) {
       final point = points[index];
       final color = colors[point.typeId] ?? colors.values.first;
-      final center = Offset(xFor(index), yFor(point.hours));
+      final center = Offset(size.width * ticks[index].x, yFor(point.hours));
       final path = paths[point.typeId];
       if (path == null) {
         final fresh = Path()..moveTo(center.dx, center.dy);
@@ -1121,7 +1119,7 @@ List<LightPoint> buildLightPoints({
     points.add(
       LightPoint(
         event: event,
-        startMinutes: (localStart.hour * 60 + localStart.minute).toDouble(),
+        startMinutes: _minuteOfDay(localStart),
         hours: duration.inMicroseconds / Duration.microsecondsPerHour,
       ),
     );
@@ -1208,7 +1206,10 @@ class LightSessionsChart extends StatelessWidget {
               _hoursTick(yTop / 2),
               _hoursTick(yTop),
             ],
-            xTicks: const <String>['00:00', '06:00', '12:00', '18:00', '24:00'],
+            xTicks: [
+              for (final hour in [0, 6, 12, 18, 24])
+                (x: hour / 24, text: '${_two(hour)}:00'),
+            ],
             painter: _LightSessionsPainter(
               points: computed,
               topHours: yTop,
@@ -1324,7 +1325,24 @@ class _ChartCanvas extends StatelessWidget {
   final String yAxisLabel;
   final String xAxisLabel;
   final List<String> yTicks;
-  final List<String> xTicks;
+  final List<_Tick> xTicks;
+
+  /// Always keep both ends. Thin only labels that would collide; never redistribute dates into equal-width slots.
+  Iterable<_Tick> _visibleTicks(double width, double labelWidth) sync* {
+    final first = xTicks.first;
+    final last = xTicks.last;
+    yield first;
+    if (first.x == last.x) return;
+    var previous = first.x;
+    for (final tick in xTicks.skip(1)) {
+      if ((tick.x - previous) * width >= labelWidth &&
+          (last.x - tick.x) * width >= labelWidth) {
+        yield tick;
+        previous = tick.x;
+      }
+    }
+    yield last;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1338,63 +1356,67 @@ class _ChartCanvas extends StatelessWidget {
           style: theme.textTheme.labelMedium,
         ),
         const SizedBox(height: 4),
-        SizedBox(
-          height: 220,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              SizedBox(
-                width: 74,
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: <Widget>[
-                    for (final tick in yTicks)
-                      Flexible(
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.centerRight,
-                          child: Text(tick, style: theme.textTheme.bodySmall),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  children: <Widget>[
-                    Expanded(
-                      child: SizedBox.expand(
-                        child: CustomPaint(
-                          key: Key('$chartKey-paint'),
-                          painter: painter,
+        LayoutBuilder(
+          builder: (context, constraints) {
+            const height = 180.0;
+            const top = 20.0;
+            final scaled = MediaQuery.textScalerOf(context).scale(12);
+            final left = math.min(constraints.maxWidth * 0.34, scaled * 7 + 12);
+            final labelWidth = math.min(
+              constraints.maxWidth * 0.30,
+              scaled * 5 + 12,
+            );
+            final width = constraints.maxWidth - left - labelWidth / 2;
+            final labelHeight = math.min(72.0, scaled * 3);
+            return SizedBox(
+              height: top + height + 20 + labelHeight,
+              child: Stack(
+                children: [
+                  Positioned(
+                    left: left,
+                    top: top,
+                    width: width,
+                    height: height,
+                    child: CustomPaint(
+                      key: Key('$chartKey-paint'),
+                      painter: painter,
+                    ),
+                  ),
+                  // Ticks are supplied in increasing order; both painters and labels use a bottom-left origin.
+                  for (var i = 0; i < yTicks.length; i++)
+                    Positioned(
+                      top: height * (1 - i / (yTicks.length - 1)),
+                      left: 0,
+                      width: math.max(0, left - 10),
+                      height: top * 2,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: Text(
+                          yTicks[i],
+                          style: theme.textTheme.bodySmall,
                         ),
                       ),
                     ),
-                    const SizedBox(height: 6),
-                    SizedBox(
-                      height: 20,
-                      child: Row(
-                        children: <Widget>[
-                          for (final tick in xTicks)
-                            Expanded(
-                              child: FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: Text(
-                                  tick,
-                                  style: theme.textTheme.bodySmall,
-                                ),
-                              ),
-                            ),
-                        ],
+                  for (final tick in _visibleTicks(width, labelWidth))
+                    Positioned(
+                      left: left + width * tick.x - labelWidth / 2,
+                      top: top + height + 20,
+                      width: labelWidth,
+                      height: labelHeight,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          tick.text,
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodySmall,
+                        ),
                       ),
                     ),
-                  ],
-                ),
+                ],
               ),
-            ],
-          ),
+            );
+          },
         ),
         const SizedBox(height: 4),
         Center(
