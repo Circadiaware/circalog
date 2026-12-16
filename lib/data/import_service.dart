@@ -174,6 +174,41 @@ final class ImportService {
 
   List<Difference> get conflicts => _differences(_db);
 
+  /// Applies a scoped change using the same merge as a staged file. The caller
+  /// holds the write lock and has checked the live channel and its local grant.
+  void mergePairedInTransaction(
+    PortableSnapshot file, {
+    required PersonId remoteOwner,
+    required PersonId localOwner,
+  }) {
+    if (_db.autocommit) {
+      throw StateError('A paired merge requires an inbox transaction');
+    }
+    final local = _db.select('SELECT id FROM persons WHERE id IN (?,?)', [
+      remoteOwner.value,
+      localOwner.value,
+    ]);
+    final previous = _db.select(
+      'SELECT person_id FROM owner_mappings WHERE source_id=?',
+      [remoteOwner.value],
+    ).firstOrNull?['person_id'];
+    if (local.length != 1 ||
+        local.single['id'] != localOwner.value ||
+        (previous != null && previous != localOwner.value)) {
+      throw const ReviewRequired(
+        'The paired owner mapping no longer matches this diary.',
+      );
+    }
+    file.read((source) {
+      if (file.scope != ExportScope.person ||
+          source.select('SELECT id FROM persons').single['id'] !=
+              remoteOwner.value) {
+        throw StateError('The change does not match the approved diary');
+      }
+      _Merge(_db, source, {remoteOwner.value: localOwner.value}).run();
+    });
+  }
+
   ConflictReview review(Difference item) => transaction(_db, () {
     if (!_differences(_db).contains(item)) {
       throw const ReviewRequired(

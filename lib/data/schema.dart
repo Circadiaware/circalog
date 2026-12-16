@@ -6,8 +6,8 @@ import '../domain/event_type.dart';
 import '../domain/ids.dart';
 import 'mapping.dart';
 
-/// Version 14 adds local-only pairing state. The portable format is unchanged.
-const int currentSchemaVersion = 14;
+/// Version 15 tracks local pairing receipts. The portable format is unchanged.
+const int currentSchemaVersion = 15;
 
 /// Both review and settled analysis use the same live forks. Historical siblings cease to be disputes once a resolution consumes them.
 const openEventFork = '''
@@ -154,6 +154,11 @@ void migrateToLatest(Database database, {int? targetVersion}) {
               PRIMARY KEY (peer_id, change_id)
             ) STRICT;
           ''');
+          break;
+        case 15:
+          database.execute(
+            'ALTER TABLE pairing_peers ADD COLUMN last_receipt_utc TEXT',
+          );
           break;
         default:
           throw StateError('No migration is defined to version $next.');

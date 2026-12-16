@@ -4,8 +4,11 @@ import 'package:sqlite3/sqlite3.dart';
 
 import '../../domain/ids.dart';
 import '../export_service.dart';
+import '../import_service.dart';
+import 'pair_transport.dart';
 
 typedef PendingPairChange = ({String id, PortableSnapshot snapshot});
+typedef PairingStatus = ({int pending, DateTime? lastReceipt});
 
 /// Local persistence for one explicitly approved recipient and diary mapping.
 /// The pairing service owns enrollment, session authentication and key custody;
@@ -31,13 +34,19 @@ final class PairingStore {
       );
     }
     final id = newId();
-    _db.execute('INSERT INTO pairing_peers VALUES (?, ?, ?, ?, ?)', [
-      id,
-      owner.value,
-      remoteOwner.value,
-      remoteKey,
-      keyHandle,
-    ]);
+    _db.execute(
+      '''
+      INSERT INTO pairing_peers(id, person_id, remote_owner, remote_key, key_handle)
+      VALUES (?, ?, ?, ?, ?)
+    ''',
+      [id, owner.value, remoteOwner.value, remoteKey, keyHandle],
+    );
+    return id;
+  }
+
+  String queueSnapshot(String approval, PortableSnapshot snapshot) {
+    final id = newId();
+    enqueue(approval, id, snapshot);
     return id;
   }
 
@@ -77,38 +86,87 @@ final class PairingStore {
     ''',
       [approval],
     ))
-      (
-        id: row['change_id'] as String,
-        snapshot: PortableSnapshot.verify(row['payload'] as Uint8List),
-      ),
+      _change(row),
   ];
 
-  /// Only call with a durable acknowledgement from the authenticated recipient.
-  bool acknowledge(String approval, String change) {
-    _db.execute(
-      '''
-      DELETE FROM pairing_outbox WHERE peer_id=? AND change_id=?
-      AND EXISTS (
-        SELECT 1 FROM pairing_peers WHERE id=? AND remote_key IS NOT NULL
-      )
+  PendingPairChange _change(Row row) => (
+    id: row['change_id'] as String,
+    snapshot: PortableSnapshot.verify(row['payload'] as Uint8List),
+  );
+
+  PairingStatus status(String approval) {
+    final row = _db
+        .select(
+          '''
+      SELECT p.last_receipt_utc, (
+        SELECT count(*) FROM pairing_outbox WHERE peer_id=p.id
+      ) AS pending
+      FROM pairing_peers p WHERE p.id=? AND p.remote_key IS NOT NULL
     ''',
-      [approval, change, approval],
+          [approval],
+        )
+        .firstOrNull;
+    final receipt = row?['last_receipt_utc'] as String?;
+    return (
+      pending: row?['pending'] as int? ?? 0,
+      lastReceipt: receipt == null ? null : DateTime.parse(receipt),
     );
-    return _db.updatedRows == 1;
   }
 
-  /// True permits a receipt: a new change committed with its inbox entry, or
-  /// the same change ID committed before. Merge must use this transaction and
-  /// must not manage its lifecycle. The caller authenticates the peer first.
-  bool receive(
-    String approval,
-    String change,
-    PortableSnapshot snapshot,
-    void Function(Database transaction, PortableSnapshot snapshot) merge,
-  ) => transaction(_db, () {
-    final peer = _active(approval);
-    if (peer == null) return false;
-    _requireOwner(snapshot, peer['remote_owner'] as String);
+  bool authorizes(String approval, PairSession session) =>
+      _authorized(approval, session) != null;
+
+  PendingPairChange? nextFor(String approval, PairSession session) =>
+      transaction(_db, () {
+        if (!authorizes(approval, session)) return null;
+        final row = _db
+            .select(
+              '''
+          SELECT change_id,payload FROM pairing_outbox
+          WHERE peer_id=? ORDER BY rowid LIMIT 1
+        ''',
+              [approval],
+            )
+            .firstOrNull;
+        return row == null ? null : _change(row);
+      });
+
+  /// Only call with a durable acknowledgement from the authenticated recipient.
+  bool acknowledge(String approval, String change, PairSession session) =>
+      transaction(_db, () {
+        if (!authorizes(approval, session)) return false;
+        _db.execute(
+          'DELETE FROM pairing_outbox WHERE peer_id=? AND change_id=?',
+          [approval, change],
+        );
+        if (_db.updatedRows == 0) return false;
+        _db.execute('UPDATE pairing_peers SET last_receipt_utc=? WHERE id=?', [
+          DateTime.now().toUtc().toIso8601String(),
+          approval,
+        ]);
+        return true;
+      }, write: true);
+
+  bool receivePaired(String approval, PairSession session, PairChange change) {
+    final file = PortableSnapshot.verify(change.bytes);
+    return transaction(_db, () {
+      final peer = _authorized(approval, session);
+      if (peer == null) return false;
+      final remoteOwner = peer['remote_owner'] as String;
+      _requireOwner(file, remoteOwner);
+      if (_recordInbox(approval, change.id)) {
+        ImportService(_db).mergePairedInTransaction(
+          file,
+          remoteOwner: PersonId(remoteOwner),
+          localOwner: PersonId(peer['person_id'] as String),
+        );
+      }
+      if (!session.isOpen) throw StateError('The pairing session closed');
+      return true;
+    }, write: true);
+  }
+
+  bool _recordInbox(String approval, String change) {
     _db.execute(
       '''
       INSERT INTO pairing_inbox VALUES (?, ?)
@@ -116,9 +174,8 @@ final class PairingStore {
     ''',
       [approval, change],
     );
-    if (_db.updatedRows == 1) merge(_db, snapshot);
-    return true;
-  }, write: true);
+    return _db.updatedRows == 1;
+  }
 
   /// Clears local trust and messages atomically. Returns the old handle so
   /// the pairing service can remove its separate protected key material.
@@ -127,7 +184,8 @@ final class PairingStore {
     if (peer == null) return null;
     _db.execute(
       '''
-      UPDATE pairing_peers SET remote_key=NULL, key_handle=NULL WHERE id=?
+      UPDATE pairing_peers
+      SET remote_key=NULL, key_handle=NULL, last_receipt_utc=NULL WHERE id=?
     ''',
       [approval],
     );
@@ -144,6 +202,19 @@ final class PairingStore {
         [approval],
       )
       .firstOrNull;
+
+  Row? _authorized(String approval, PairSession session) {
+    if (!session.isOpen || session.approvalId != approval) return null;
+    return _db
+        .select(
+          '''
+      SELECT * FROM pairing_peers
+      WHERE id=? AND remote_key=? AND key_handle=?
+    ''',
+          [approval, session.remoteStaticKey, session.localKeyHandle],
+        )
+        .firstOrNull;
+  }
 
   void _requireOwner(PortableSnapshot snapshot, String expected) {
     if (snapshot.scope != ExportScope.person ||
