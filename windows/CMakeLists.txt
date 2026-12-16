@@ -75,6 +75,30 @@ set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}")
 install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
 
+# The reviewed Snow crate is compiled from the application's own locked crate
+# and installed beside the executable. Offline resolution uses the build
+# environment's approved Cargo home; no local registry path is committed.
+find_program(CARGO_EXECUTABLE NAMES cargo REQUIRED)
+set(PAIRING_CRATE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../native/pairing")
+set(PAIRING_TARGET_DIR "${CMAKE_BINARY_DIR}/pairing-target")
+set(PAIRING_LIBRARY "${BUILD_BUNDLE_DIR}/circalog_pairing.dll")
+add_custom_command(
+  OUTPUT "${PAIRING_LIBRARY}"
+  COMMAND "${CMAKE_COMMAND}" -E env
+    "CARGO_TARGET_DIR=${PAIRING_TARGET_DIR}"
+    "${CARGO_EXECUTABLE}" build
+    --manifest-path "${PAIRING_CRATE_DIR}/Cargo.toml"
+    --locked --offline --release --target x86_64-pc-windows-msvc
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+    "${PAIRING_TARGET_DIR}/x86_64-pc-windows-msvc/release/circalog_pairing.dll"
+    "${PAIRING_LIBRARY}"
+  DEPENDS "${PAIRING_CRATE_DIR}/Cargo.toml" "${PAIRING_CRATE_DIR}/Cargo.lock"
+    "${PAIRING_CRATE_DIR}/src/lib.rs"
+  VERBATIM
+)
+add_custom_target(circalog_pairing ALL DEPENDS "${PAIRING_LIBRARY}")
+add_dependencies(${BINARY_NAME} circalog_pairing)
+
 install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   COMPONENT Runtime)
 
