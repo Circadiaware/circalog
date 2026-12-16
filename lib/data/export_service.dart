@@ -124,7 +124,8 @@ final class PortableSnapshot {
   final ExportScope scope;
   final Map<String, int> counts;
   final int fileVersion;
-  static const version = currentSchemaVersion;
+  // Local pairing tables are never part of a portable file.
+  static const version = 13;
   static const maxBytes = 32 * 1024 * 1024;
 
   static PortableSnapshot verify(Uint8List input) {

@@ -3,7 +3,6 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:circalog/data/export_service.dart';
-import 'package:circalog/data/schema.dart';
 import 'package:circalog/domain/ids.dart';
 import 'package:circalog/domain/operation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -68,7 +67,7 @@ void main() {
     try {
       expect(
         read.select('PRAGMA user_version').single.values.single,
-        currentSchemaVersion,
+        PortableSnapshot.version,
       );
       expect(
         read.select('SELECT * FROM persons').single['display_name'],

@@ -6,8 +6,8 @@ import '../domain/event_type.dart';
 import '../domain/ids.dart';
 import 'mapping.dart';
 
-/// Version 13 records both sides of a resolution. Drafts are local to the diary and are never part of a portable file.
-const int currentSchemaVersion = 13;
+/// Version 14 adds local-only pairing state. The portable format is unchanged.
+const int currentSchemaVersion = 14;
 
 /// Both review and settled analysis use the same live forks. Historical siblings cease to be disputes once a resolution consumes them.
 const openEventFork = '''
@@ -128,6 +128,30 @@ void migrateToLatest(Database database, {int? targetVersion}) {
               revision_id TEXT PRIMARY KEY REFERENCES event_revisions(revision_id) ON DELETE CASCADE,
               value TEXT NOT NULL,
               occurrence_utc TEXT
+            ) STRICT;
+          ''');
+          break;
+        case 14:
+          database.execute('''
+            CREATE TABLE pairing_peers (
+              id TEXT PRIMARY KEY,
+              person_id TEXT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+              remote_owner TEXT NOT NULL,
+              remote_key BLOB CHECK (length(remote_key)=32),
+              key_handle TEXT,
+              CHECK ((remote_key IS NULL) = (key_handle IS NULL)),
+              UNIQUE (person_id, remote_key)
+            ) STRICT;
+            CREATE TABLE pairing_outbox (
+              peer_id TEXT NOT NULL REFERENCES pairing_peers(id) ON DELETE CASCADE,
+              change_id TEXT NOT NULL,
+              payload BLOB NOT NULL,
+              PRIMARY KEY (peer_id, change_id)
+            ) STRICT;
+            CREATE TABLE pairing_inbox (
+              peer_id TEXT NOT NULL REFERENCES pairing_peers(id) ON DELETE CASCADE,
+              change_id TEXT NOT NULL,
+              PRIMARY KEY (peer_id, change_id)
             ) STRICT;
           ''');
           break;

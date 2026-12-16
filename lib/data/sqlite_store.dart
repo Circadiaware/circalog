@@ -20,6 +20,7 @@ import 'import_service.dart';
 import 'legacy_import.dart';
 import 'local_store.dart';
 import 'mapping.dart';
+import 'pairing/pairing_store.dart';
 import 'reset_service.dart';
 import 'schema.dart';
 import 'settings_store.dart';
@@ -35,6 +36,7 @@ final class SqliteStore implements LocalStore {
   ImportService get imports => ImportService(_database);
   LegacyImport get legacy => LegacyImport(_database);
   ResetService get reset => ResetService(_database);
+  PairingStore get pairing => PairingStore(_database);
   final _observedEntries = StreamController<(PersonId, EventId)>.broadcast();
   static const _writerLimit = Duration(seconds: 5);
 
