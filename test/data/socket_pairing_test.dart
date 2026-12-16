@@ -12,6 +12,7 @@ import 'package:test/test.dart';
 
 import '../support/conflict_fixture.dart';
 import '../support/fixtures.dart';
+import '../support/temp_database.dart';
 
 String? _library;
 
@@ -39,7 +40,7 @@ void main() {
           await entry.close();
         } catch (_) {}
       }
-      if (root.existsSync()) await root.delete(recursive: true);
+      await removeDatabaseFiles(hostPath);
     });
     final vaultHost = NativePairingVault.open(
       '${root.path}/host-vault',
