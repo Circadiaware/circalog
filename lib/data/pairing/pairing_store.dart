@@ -113,6 +113,39 @@ final class PairingStore {
     );
   }
 
+  /// Local approval rows with the owner display name and outbox count.
+  List<
+    ({
+      String id,
+      String personId,
+      String localName,
+      String remoteOwner,
+      int pending,
+      DateTime? lastReceipt,
+      bool active,
+    })
+  >
+  approvals() => [
+    for (final row in _db.select('''
+      SELECT p.id, p.person_id, COALESCE(pe.display_name, p.person_id) AS local_name,
+        p.remote_owner, p.remote_key, p.last_receipt_utc,
+        (SELECT count(*) FROM pairing_outbox o WHERE o.peer_id=p.id) AS pending
+      FROM pairing_peers p LEFT JOIN persons pe ON pe.id=p.person_id
+      ORDER BY p.rowid
+    '''))
+      (
+        id: row['id'] as String,
+        personId: row['person_id'] as String,
+        localName: row['local_name'] as String,
+        remoteOwner: row['remote_owner'] as String,
+        pending: row['pending'] as int,
+        lastReceipt: row['last_receipt_utc'] == null
+            ? null
+            : DateTime.parse(row['last_receipt_utc'] as String),
+        active: row['remote_key'] != null,
+      ),
+  ];
+
   bool authorizes(String approval, PairSession session) =>
       _authorized(approval, session) != null;
 

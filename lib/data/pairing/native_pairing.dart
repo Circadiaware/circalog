@@ -3,14 +3,8 @@ import 'dart:ffi';
 import 'dart:typed_data';
 
 import 'pair_transport.dart';
+import 'pairing_runtime.dart';
 import 'pairing_service.dart';
-
-/// A full-duplex byte channel between two open apps. The native library owns
-/// Noise state; this boundary carries only already authenticated ciphertext.
-abstract interface class PairDuplex {
-  Future<void> send(Uint8List ciphertext);
-  Future<Uint8List?> receive();
-}
 
 final class NativePairingException implements Exception {
   const NativePairingException(this.code);
@@ -489,7 +483,7 @@ final class _Envelope {
 
 /// Live native session behind the existing PairSession contract. The approval
 /// is fixed once after dual approval; no diary is accepted before that binding.
-final class NativePairSession implements PairSession {
+final class NativePairSession implements PairSession, PairingUiSession {
   NativePairSession._(
     this._noise,
     this._wire,
@@ -547,11 +541,13 @@ final class NativePairSession implements PairSession {
       );
     } catch (_) {
       noise.close();
+      wire.close();
       rethrow;
     }
   }
 
   /// The full 256-bit value both completed sessions must compare locally.
+  @override
   Uint8List get handshakeHash => Uint8List.fromList(_binding);
 
   /// Actual learned remote static from this channel's completed handshake.
@@ -560,6 +556,7 @@ final class NativePairSession implements PairSession {
 
   bool get finished => _noise.completed != null;
 
+  @override
   void bindApproval(String approval) {
     if (approval.isEmpty) throw ArgumentError('Approval ID is required.');
     if (_approval != null) {
@@ -574,10 +571,51 @@ final class NativePairSession implements PairSession {
   @override
   bool get isOpen => !_closed && _noise.isActive;
 
+  @override
   void close() {
+    if (_closed) return;
     _closed = true;
     _noise.close();
+    _wire.close();
   }
+
+  /// Passes an encrypted pre-approval control message over the same Noise
+  /// channel as diary changes. No diary records are included.
+  Future<Uint8List> _control(int type, Uint8List payload) async {
+    if (!isOpen) throw const NativePairingException(-8);
+    await _wire.send(_noise.seal(Uint8List.fromList([type, ...payload])));
+    final reply = await _wire.receive();
+    if (reply == null) throw const NativePairingException(-8);
+    final clear = _noise.open(reply);
+    if (clear.isEmpty || clear[0] != type) {
+      throw const FormatException('Pairing control reply did not match.');
+    }
+    return Uint8List.fromList(clear.sublist(1));
+  }
+
+  /// Exchanges the currently displayed local diary identity after the live
+  /// handshake and before approval. Both sides still approve explicitly.
+  @override
+  Future<String> exchangeProfile(String profileId) async {
+    final bytes = Uint8List.fromList(utf8.encode(profileId));
+    if (bytes.isEmpty || bytes.length > 256) {
+      throw ArgumentError('Pairing profile identifier is invalid.');
+    }
+    return utf8.decode(await _control(3, bytes));
+  }
+
+  /// Both live peers must call this only after their own explicit approval.
+  /// It confirms that the peer also chose to approve this exact session.
+  @override
+  Future<void> confirmApproval() async {
+    await _control(4, Uint8List(0));
+  }
+
+  @override
+  Future<void> sendCiphertext(Uint8List ciphertext) => _wire.send(ciphertext);
+
+  @override
+  Future<Uint8List?> receiveCiphertext() => _wire.receive();
 
   static const _chunk = 60000;
   static const _start = 1;

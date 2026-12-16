@@ -5,6 +5,7 @@ import '../../data/csv_export.dart';
 import '../../data/export_service.dart';
 import '../../data/import_service.dart';
 import '../../data/legacy_import.dart';
+import '../../data/pairing/pairing_runtime.dart';
 import '../../data/reset_service.dart';
 import '../../data/sqlite_store.dart';
 import '../../domain/clock.dart';
@@ -15,6 +16,7 @@ import '../../platform/exchange_files.dart';
 import '../log/log_controller.dart';
 import 'conflict_screen.dart';
 import 'legacy_screen.dart';
+import 'pairing_screen.dart';
 
 class DataScreen extends StatefulWidget {
   const DataScreen({
@@ -22,11 +24,13 @@ class DataScreen extends StatefulWidget {
     required this.store,
     required this.controller,
     required this.files,
+    this.pairingRuntime,
     this.onReset,
   });
   final SqliteStore store;
   final LogController controller;
   final ExchangeFiles files;
+  final PairingRuntime? pairingRuntime;
   final VoidCallback? onReset;
   @override
   State<DataScreen> createState() => _DataScreenState();
@@ -377,6 +381,23 @@ class _DataScreenState extends State<DataScreen> {
       if (person != null) _heading('Current diary: ${_name(person)}'),
       const Text(
         'Choose local storage. Anyone with the file can read it. No device connection is needed.',
+      ),
+      _heading('Pair devices'),
+      _action(
+        'data-pairing',
+        'Pair a device',
+        () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => PairingScreen(
+              store: store,
+              controller: widget.controller,
+              runtime: widget.pairingRuntime,
+            ),
+          ),
+        ),
+      ),
+      const Text(
+        'Pair another open app on the same local network to exchange encrypted changes.',
       ),
       _heading('Back up or share'),
       if (person != null)

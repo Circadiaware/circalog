@@ -10,3 +10,10 @@ Future<String> defaultDatabasePath() async {
   await directory.create(recursive: true);
   return p.join(directory.path, 'circalog.sqlite');
 }
+
+/// Private directory for the native library's protected device identity.
+Future<String> defaultPairingVaultPath() async {
+  final directory = await getApplicationSupportDirectory();
+  await directory.create(recursive: true);
+  return p.join(directory.path, 'pairing-vault');
+}

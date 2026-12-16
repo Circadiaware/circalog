@@ -15,3 +15,10 @@ abstract interface class PairSession {
   /// acknowledgement arrived. Successful transmission alone is not receipt.
   Future<String?> sendChange(PairChange change);
 }
+
+/// A live ciphertext channel. Closing it stops every pending read or write.
+abstract interface class PairDuplex {
+  Future<void> send(Uint8List ciphertext);
+  Future<Uint8List?> receive();
+  void close();
+}

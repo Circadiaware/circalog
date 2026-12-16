@@ -3,7 +3,7 @@ import 'dart:collection';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'native_pairing.dart';
+import 'pair_transport.dart';
 
 /// Length-prefixed byte channel over one TCP connection. [PairDuplex] and the
 /// native Snow session remain responsible for the handshake, authentication
@@ -70,6 +70,7 @@ final class PairSocketDuplex implements PairDuplex {
     return waiter.future;
   }
 
+  @override
   void close() {
     if (_closed) return;
     _closed = true;

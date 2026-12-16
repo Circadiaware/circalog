@@ -82,6 +82,15 @@ void main() {
     expect(first.host.handshakeHash, hasLength(32));
     expect(first.host.remoteStaticKey, equals(joinIdentity.publicKey));
     expect(first.join.remoteStaticKey, equals(hostIdentity.publicKey));
+    final profiles = await Future.wait([
+      first.host.exchangeProfile(inezPerson().id.value),
+      first.join.exchangeProfile(leoPerson().id.value),
+    ]);
+    expect(profiles, [leoPerson().id.value, inezPerson().id.value]);
+    await Future.wait([
+      first.host.confirmApproval(),
+      first.join.confirmApproval(),
+    ]);
     first.host.bindApproval(toJoin);
     first.join.bindApproval(toHost);
     sending.queue(toJoin, snapshot);

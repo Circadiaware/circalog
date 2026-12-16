@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:circalog/data/export_service.dart';
 import 'package:circalog/data/pairing/native_pairing.dart';
+import 'package:circalog/data/pairing/pair_transport.dart';
 import 'package:circalog/data/pairing/pairing_service.dart';
 import 'package:circalog/data/reset_service.dart';
 import 'package:circalog/data/sqlite_store.dart';
@@ -404,6 +405,12 @@ final class _MemoryWire implements PairDuplex {
   Future<void> send(Uint8List ciphertext) => outbox.add(ciphertext);
   @override
   Future<Uint8List?> receive() => inbox.take();
+
+  @override
+  void close() {
+    outbox.disconnect();
+    inbox.disconnect();
+  }
 }
 
 final class _Pair {
