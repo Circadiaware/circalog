@@ -5,10 +5,12 @@ import 'package:circalog/app/app.dart';
 import 'package:circalog/data/export_service.dart';
 import 'package:circalog/data/sqlite_store.dart';
 import 'package:circalog/domain/ids.dart';
+import 'package:circalog/domain/instant.dart';
 import 'package:circalog/domain/operation.dart';
 import 'package:circalog/domain/question.dart';
 import 'package:circalog/domain/stage.dart';
 import 'package:circalog/domain/wake_series.dart';
+import 'package:circalog/features/analysis/analysis_screen.dart';
 import 'package:circalog/features/log/log_controller.dart';
 import 'package:circalog/features/log/log_screen.dart';
 import 'package:circalog/platform/exchange_files.dart';
@@ -17,6 +19,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import '../test/support/conflict_fixture.dart';
 import '../test/support/exchange_fixture.dart';
 import '../test/support/fixtures.dart';
 import '../test/support/temp_database.dart';
@@ -26,6 +29,275 @@ void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   // Decision 0006: verify spoken controls separately under the widget binding.
   binding.platformDispatcher.semanticsEnabledTestValue = false;
+
+  testWidgets(
+    'Friday file conflict: compare, defer, reopen, correct across midnight, return and replay',
+    (tester) => _Exchange.run(tester, (journey) async {
+      final a = await SqliteStore.open(journey.source);
+      final b = await SqliteStore.open(journey.target);
+      late EventId night;
+      try {
+        await a.ensureDefaultTypes();
+        await b.ensureDefaultTypes();
+        night = (await forkFriday(a, b)).id;
+      } finally {
+        await a.close();
+        await b.close();
+      }
+
+      Future<SqliteStore> open(String path) async {
+        await journey.launch(path, at: fixedEnd);
+        expect(journey.log.person!.id, inezPerson().id);
+        return journey.log.store as SqliteStore;
+      }
+
+      Future<void> preview(File file) async {
+        journey.selected = file;
+        await journey.data();
+        await journey.press('open-file');
+        await journey.press('map-p-inez-p-inez');
+        await journey.press('preview-import');
+      }
+
+      Future<void> compare() async {
+        await journey.press('differences');
+        await journey.tab('Inez · Sleep');
+        expect(
+          find.text(
+            'Two starts for Friday · This device 23:00 / File 23:15 · End 07:10',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Previous 23:10'), findsOneWidget);
+        expect(
+          find.textContaining('02:00–02:20', findRichText: true),
+          findsWidgets,
+        );
+      }
+
+      Future<void> analysis(bool disputed) async {
+        await journey.tab('Graphs');
+        await journey.press('graph-analysis');
+        final stats = tester
+            .state<AnalysisScreenState>(find.byType(AnalysisScreen))
+            .controller
+            .stats;
+        expect(stats.excludedDisputedIds, disputed ? [night] : isEmpty);
+        expect(stats.countsByType[sleepType().id], disputed ? isNull : 1);
+        final result = disputed
+            ? find.textContaining('Disputed night')
+            : find.byKey(const Key('stats-no-exclusions'));
+        await tester.scrollUntilVisible(
+          result,
+          300,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(result, findsOneWidget);
+      }
+
+      await open(journey.target);
+      await journey.data();
+      final originalFile = await journey.save('export-person');
+      final originalBytes = originalFile.readAsBytesSync();
+      final local = await open(journey.source);
+      await preview(originalFile);
+      expect(find.textContaining('1 new conflict'), findsOneWidget);
+      await journey.press('cancel-review');
+      expect(local.imports.conflicts, isEmpty);
+      expect(local.imports.hasRecovery, isFalse);
+      final reopenedLocal = await open(journey.source);
+      await preview(originalFile);
+      await journey.press('confirm-import');
+      await compare();
+      await journey.press('another-start');
+      const field = Key('conflict-start');
+      const draft = '2026-12-12 00:05';
+      await tester.enterText(find.byKey(field), draft);
+      await tester.pumpAndSettle();
+      await annotate(
+        reopenedLocal,
+        (await reopenedLocal.history(inezPerson().id)).single,
+        'Intervening edit',
+      );
+      const unsaved = '2026-12-12 00:12';
+      await tester.enterText(find.byKey(field), unsaved);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Draft not saved'), findsOneWidget);
+      await journey.tab('Decide later');
+      await journey.tab('Keep editing');
+      expect(
+        tester.widget<TextField>(find.byKey(field)).controller!.text,
+        unsaved,
+      );
+      await journey.tab('Decide later');
+      await journey.tab('Discard');
+      final pending = await open(journey.source);
+      final conflict = pending.imports.conflicts.single;
+      expect(pending.imports.review(conflict).draft, draft);
+      expect((await pending.eventById(night))!.start, laptopStart);
+      expect((await pending.eventById(night))!.note, 'Intervening edit');
+      final recovery = pending.imports.recovery!.bytes;
+      await analysis(true);
+      await open(journey.source);
+      await journey.data();
+      await compare();
+      expect(
+        tester.widget<TextField>(find.byKey(field)).controller!.text,
+        draft,
+      );
+      await journey.press('save-start');
+      expect(find.textContaining('Resolution saved'), findsOneWidget);
+      final file = await journey.save('export-person');
+      final portable = PortableSnapshot.verify(file.readAsBytesSync());
+      portable.read((db) {
+        final row = db
+            .select(
+              'SELECT * FROM event_revisions WHERE second_parent_id IS NOT NULL',
+            )
+            .single;
+        expect(
+          [row['parent_revision_id'], row['second_parent_id']],
+          [conflict.localId, conflict.incomingId],
+        );
+        expect(
+          db.select(
+            "SELECT name FROM sqlite_master WHERE name='conflict_drafts'",
+          ),
+          isEmpty,
+        );
+      });
+      final settled = await open(journey.source);
+      expect(settled.imports.recovery!.bytes, recovery);
+      await analysis(false);
+      await open(journey.target);
+      await preview(file);
+      expect(find.textContaining('Entries: 0 new · 1 updated'), findsOneWidget);
+      await journey.press('confirm-import');
+      final received = await open(journey.target);
+      final beforeReplay = received.imports.recovery!.bytes;
+      for (final replay in [originalFile, file]) {
+        await preview(replay);
+        expect(find.textContaining('Already present'), findsOneWidget);
+        await journey.press('confirm-import');
+        final reopened = await open(journey.target);
+        expect(reopened.imports.recovery!.bytes, beforeReplay);
+        expect(reopened.imports.conflicts, isEmpty);
+        final saved = (await reopened.history(inezPerson().id)).single;
+        expect(saved.id, night);
+        expect(saved.start, saturdayStart);
+        expect(saved.end, fixedEnd);
+        final gap = (await reopened.interruptionsFor(night)).single;
+        expect(gap.start, gapStart);
+        expect(gap.end, gapEnd);
+      }
+      expect(originalFile.readAsBytesSync(), originalBytes);
+      await analysis(false);
+    }),
+    semanticsEnabled: false,
+  );
+
+  testWidgets(
+    'Return the kept Friday edit to the diary that deleted it, cancel, confirm and replay',
+    (tester) => _Exchange.run(tester, (journey) async {
+      final a = await SqliteStore.open(journey.source);
+      final b = await SqliteStore.open(journey.target);
+      final owner = inezPerson().id;
+      late EventId night;
+      late RevisionId edit, deletion;
+      try {
+        await a.ensureDefaultTypes();
+        await b.ensureDefaultTypes();
+        final original = await fridayNight(a);
+        night = original.id;
+        previewFile(b, personFile(a), first: true).importApply();
+        edit = (await annotate(a, original, 'Keep this correction')).revisionId;
+        deletion = (await deleteNight(b, original)).revisionId;
+      } finally {
+        await a.close();
+        await b.close();
+      }
+
+      Future<SqliteStore> open(String path) async {
+        await journey.launch(path, at: fixedEnd);
+        expect(journey.log.person!.id, owner);
+        final store = journey.log.store as SqliteStore;
+        await journey.data();
+        return store;
+      }
+
+      Future<void> preview(File file) async {
+        journey.selected = file;
+        await journey.press('open-file');
+        await journey.press('map-p-inez-p-inez');
+        await journey.press('preview-import');
+      }
+
+      final receiver = await open(journey.target);
+      final before = receiver.imports.recovery!.bytes;
+      final deleted = await journey.save('export-person');
+      final editor = await open(journey.source);
+      final edited = await journey.save('export-person');
+      await preview(deleted);
+      expect(find.textContaining('1 new conflict'), findsOneWidget);
+      await journey.press('confirm-import');
+      await journey.press('differences');
+      await journey.tab('Inez · Sleep');
+      expect(find.text('Keep deletion · File'), findsOneWidget);
+      expect(
+        find.textContaining('Keep this correction', findRichText: true),
+        findsWidgets,
+      );
+      await journey.tab('Keep This device');
+      expect(find.textContaining('Resolution saved'), findsOneWidget);
+      final decision = (await editor.history(owner)).single.revisionId;
+      final file = await journey.save('export-person');
+      await open(journey.target);
+      await preview(file);
+      expect(find.textContaining('Entries: 0 new · 1 updated'), findsOneWidget);
+      expect(find.textContaining('0 new conflicts'), findsOneWidget);
+      expect(find.textContaining('Restore deleted entry'), findsOneWidget);
+      await journey.press('cancel-review');
+      final cancelled = await open(journey.target);
+      expect(cancelled.imports.recovery!.bytes, before);
+      expect(await cancelled.history(owner), isEmpty);
+      expect(cancelled.imports.conflicts, isEmpty);
+      await preview(file);
+      await journey.press('confirm-import');
+      final received = await open(journey.target);
+      final recovery = received.imports.recovery!.bytes;
+      for (final prior in [deleted, edited, file]) {
+        await preview(prior);
+        expect(find.textContaining('Already present'), findsOneWidget);
+        expect(find.textContaining('Restore deleted entry'), findsNothing);
+        await journey.press('confirm-import');
+      }
+      for (final path in [journey.target, journey.source]) {
+        final db = await open(path);
+        if (path == journey.target) {
+          expect(db.imports.recovery!.bytes, recovery);
+        }
+        expect(db.imports.conflicts, isEmpty);
+        final saved = (await db.history(owner)).single;
+        expect(saved.id, night);
+        expect(saved.revisionId, decision);
+        expect(saved.note, 'Keep this correction');
+        expect(saved.end, fixedEnd);
+        final gap = (await db.interruptionsFor(night)).single;
+        expect((gap.start, gap.end), (gapStart, gapEnd));
+        personFile(db).read((raw) {
+          final row = raw.select(
+            'SELECT * FROM event_revisions WHERE revision_id=?',
+            [decision.value],
+          ).single;
+          expect(
+            [row['parent_revision_id'], row['second_parent_id']],
+            [edit.value, deletion.value],
+          );
+        });
+      }
+    }),
+    semanticsEnabled: false,
+  );
 
   testWidgets(
     'one-tap correction, scoped backup, separate owner, deletion and replay on a second installation',
@@ -396,6 +668,7 @@ void main() {
         answered,
         'Corrected here',
       );
+      final pending = store.imports.conflicts.single;
       await journey.data();
       await journey.press('differences');
       await journey.tab('Shared question · Mood?');
@@ -403,6 +676,9 @@ void main() {
         find.textContaining('Mood? → Rested away', findRichText: true),
         findsWidgets,
       );
+      await journey.tab('Decide later');
+      expect(store.imports.conflicts.single, pending);
+      expect(await store.questions(), isEmpty);
       await journey.press('cancel-review');
       await preview();
       expect(find.textContaining('Already present.'), findsOneWidget);
@@ -421,6 +697,39 @@ void main() {
         (await journey.log.store.answersFor(night.id)).single.value,
         'Rested away',
       );
+
+      // A file confirming the deletion must still name the question before the other diary archives its live answer.
+      await journey.launch(journey.source);
+      await journey.data();
+      await journey.press('differences');
+      await journey.tab('Shared question · Mood?');
+      await journey.press('approve-shared');
+      await journey.press('keep-local');
+      await journey.save('export-person', approveHistory: true);
+      await journey.launch(journey.target);
+      final receiving = journey.log.store as SqliteStore;
+      final recovery = receiving.imports.recovery!.bytes;
+      await journey.data();
+      await preview();
+      expect(find.text('Question deleted in this file: Mood?'), findsOneWidget);
+      await journey.press('cancel-review');
+      expect(receiving.imports.recovery!.bytes, recovery);
+      expect(
+        (await receiving.answersFor(night.id)).single.value,
+        'Rested away',
+      );
+      await preview();
+      await journey.press('confirm-import');
+      await journey.launch(journey.target);
+      final archived = journey.log.store as SqliteStore;
+      expect(await archived.questions(), isEmpty);
+      expect(archived.imports.conflicts, isEmpty);
+      personFile(archived).read((db) {
+        expect(
+          db.select('SELECT value FROM held_answers').single['value'],
+          'Rested away',
+        );
+      });
     }),
     semanticsEnabled: false,
   );
@@ -586,14 +895,14 @@ class _Exchange {
   LogController get log =>
       tester.widget<LogScreen>(find.byType(LogScreen)).controller;
 
-  Future<void> launch(String path) async {
+  Future<void> launch(String path, {Instant? at}) async {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
     // Replace only the interactive path selection. The app writes, closes, reads and verifies real files inside this test's own directory.
     await tester.pumpWidget(
       CircalogApp(
         databasePath: path,
-        clock: fakeClockAt(morning),
+        clock: fakeClockAt(at ?? morning),
         exchangeFiles: ExchangeFiles(
           choose: (save) => save ? folder.path : selected?.path,
         ),

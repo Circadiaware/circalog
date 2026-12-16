@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../data/local_store.dart';
+import '../data/pairing/pairing_runtime.dart';
 import '../data/sqlite_store.dart';
 import '../domain/clock.dart';
 import '../domain/event.dart';
@@ -32,6 +33,8 @@ class CircalogApp extends StatefulWidget {
     this.clock = const SystemClock(),
     this.exchangeFiles = const ExchangeFiles(),
     this.lightSensor = PlatformLightSensor.new,
+    this.pairingRuntime,
+    this.onResetPairingCustody,
   });
 
   /// Absolute path of the durable local SQLite file used by the diary store.
@@ -39,6 +42,8 @@ class CircalogApp extends StatefulWidget {
   final Clock clock;
   final ExchangeFiles exchangeFiles;
   final LightSensor Function() lightSensor;
+  final PairingRuntime? pairingRuntime;
+  final Future<void> Function()? onResetPairingCustody;
 
   @override
   State<CircalogApp> createState() => _CircalogAppState();
@@ -89,7 +94,9 @@ class _CircalogAppState extends State<CircalogApp> with WidgetsBindingObserver {
       );
       await controller.load();
       final lifecycle = WidgetsBinding.instance.lifecycleState;
-      controller.setForeground(lifecycle == null || lifecycle == AppLifecycleState.resumed);
+      controller.setForeground(
+        lifecycle == null || lifecycle == AppLifecycleState.resumed,
+      );
       if (!mounted) {
         controller.dispose();
         await store.close();
@@ -196,6 +203,8 @@ class _CircalogAppState extends State<CircalogApp> with WidgetsBindingObserver {
             MoreScreen(
               controller: controller,
               files: widget.exchangeFiles,
+              pairingRuntime: widget.pairingRuntime,
+              onResetPairingCustody: widget.onResetPairingCustody,
               onReset: () => _nightMode.loadFrom(controller.store.settings),
             ),
           ],

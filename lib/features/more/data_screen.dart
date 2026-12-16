@@ -5,13 +5,18 @@ import '../../data/csv_export.dart';
 import '../../data/export_service.dart';
 import '../../data/import_service.dart';
 import '../../data/legacy_import.dart';
+import '../../data/pairing/pairing_runtime.dart';
 import '../../data/reset_service.dart';
 import '../../data/sqlite_store.dart';
+import '../../domain/clock.dart';
+import '../../domain/graph_model.dart';
 import '../../domain/ids.dart';
 import '../../domain/person.dart';
 import '../../platform/exchange_files.dart';
 import '../log/log_controller.dart';
+import 'conflict_screen.dart';
 import 'legacy_screen.dart';
+import 'pairing_screen.dart';
 
 class DataScreen extends StatefulWidget {
   const DataScreen({
@@ -19,11 +24,15 @@ class DataScreen extends StatefulWidget {
     required this.store,
     required this.controller,
     required this.files,
+    this.pairingRuntime,
+    this.onResetPairingCustody,
     this.onReset,
   });
   final SqliteStore store;
   final LogController controller;
   final ExchangeFiles files;
+  final PairingRuntime? pairingRuntime;
+  final Future<void> Function()? onResetPairingCustody;
   final VoidCallback? onReset;
   @override
   State<DataScreen> createState() => _DataScreenState();
@@ -105,6 +114,8 @@ class _DataScreenState extends State<DataScreen> {
     if (_busy) return;
     if (_step == _Step.home) {
       Navigator.of(context).pop();
+    } else if (_step == _Step.differences) {
+      _show(_Step.home);
     } else if (_step == _Step.write && _reset != null) {
       _out = null;
       _show(_Step.reset);
@@ -233,12 +244,24 @@ class _DataScreenState extends State<DataScreen> {
   void _erase() => _run(() async {
     final review = _reset!;
     review.confirm(approved: _approved, approveHistory: _approveRetention);
-    _show(
-      _Step.home,
-      'Local reset complete. Other devices and saved files are unchanged.',
-    );
+    final request = review.request;
+    var message =
+        'Local reset complete. Other devices and saved files are unchanged.';
+    if (!store.pairing.hasActiveApprovals) {
+      try {
+        final runtime = widget.pairingRuntime;
+        if (runtime != null) {
+          await runtime.clearLocalReset();
+        } else if (widget.onResetPairingCustody != null) {
+          await widget.onResetPairingCustody!();
+        }
+      } catch (_) {
+        message = 'Local reset complete, but the protected pairing identity could not be removed. Protected key storage should be checked before pairing again.';
+      }
+    }
+    _show(_Step.home, message);
     _reload();
-    await widget.controller.refreshAfterExchange(reset: review.request);
+    await widget.controller.refreshAfterExchange(reset: request);
     if (mounted) widget.onReset?.call();
   });
 
@@ -373,6 +396,23 @@ class _DataScreenState extends State<DataScreen> {
       const Text(
         'Choose local storage. Anyone with the file can read it. No device connection is needed.',
       ),
+      _heading('Pair devices'),
+      _action(
+        'data-pairing',
+        'Pair a device',
+        () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => PairingScreen(
+              store: store,
+              controller: widget.controller,
+              runtime: widget.pairingRuntime,
+            ),
+          ),
+        ),
+      ),
+      const Text(
+        'Pair another open app on the same local network to exchange encrypted changes.',
+      ),
       _heading('Back up or share'),
       if (person != null)
         _action(
@@ -414,7 +454,7 @@ class _DataScreenState extends State<DataScreen> {
       if (_differences.isNotEmpty)
         _action(
           'differences',
-          'Review ${_differences.length} conflicts',
+          'Review ${_differences.length} ${_differences.length == 1 ? 'conflict' : 'conflicts'}',
           () => _show(_Step.differences),
         ),
       if (person != null)
@@ -483,7 +523,10 @@ class _DataScreenState extends State<DataScreen> {
                 : row['end_utc'] == null && row['kind'] == 'interval'
                 ? ' · open'
                 : '';
-            return '${row['display_name']} · ${row['person_id']} · ${row['name']} · ${local.toIso8601String().substring(0, 16).replaceFirst('T', ' ')} (UTC${offset < 0 ? '-' : '+'}${offset.abs() ~/ 60}:${(offset.abs() % 60).toString().padLeft(2, '0')})$state';
+            final action = _plan!.restored.contains(row['id'])
+                ? ' · Restore deleted entry'
+                : '';
+            return '${row['display_name']} · ${row['person_id']} · ${row['name']} · ${local.toIso8601String().substring(0, 16).replaceFirst('T', ' ')} (UTC${offset < 0 ? '-' : '+'}${offset.abs() ~/ 60}:${(offset.abs() % 60).toString().padLeft(2, '0')})$state$action';
           })
           .toList();
     });
@@ -596,6 +639,10 @@ class _DataScreenState extends State<DataScreen> {
         for (final issue in report.issues) Text(issue),
       ],
       _heading('Changes on this device'),
+      if (plan.restored.isNotEmpty)
+        Text(
+          'Previously deleted entries to restore: ${plan.restored.length}. The file contains a decision to keep them.',
+        ),
       if (c.newQuestionLinks > 0)
         Text('${c.newQuestionLinks} new shared question links'),
       Text(
@@ -615,21 +662,61 @@ class _DataScreenState extends State<DataScreen> {
     ];
   }
 
+  void _compare(Difference item) => _run(() async {
+    final review = store.imports.review(item);
+    final start = review.localEvent?.start;
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => ConflictScreen(
+          review: review,
+          zone: start == null || widget.controller.clock is SystemClock
+              ? null
+              : GraphZone(
+                  offsetMinutes: start.offsetMinutes,
+                  zoneName: start.zoneName,
+                ),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    _reload();
+    if (saved == true) {
+      _show(
+        _differences.isEmpty ? _Step.home : _Step.differences,
+        'Resolution saved. Both versions remain in history.',
+      );
+      await widget.controller.refreshAfterExchange();
+    } else {
+      _show(_differences.isEmpty ? _Step.home : _Step.differences);
+    }
+  });
+
   List<Widget> _versions(List<Difference> items) => [
     if (items.isNotEmpty)
-      const Text(
-        'Both versions are retained. The local version stays in use. Resolution is not available yet.',
+      Text(
+        _step == _Step.differences
+            ? 'Select a conflict to compare both versions. Disputed entries are excluded from settled totals.'
+            : 'Import keeps both versions. Review conflicts after importing to choose which to keep.',
       ),
     for (final item in items)
-      ExpansionTile(
-        title: Text(item.title),
-        children: [
-          _heading('On this device'),
-          SelectableText(item.local),
-          _heading('From file'),
-          SelectableText(item.incoming),
-        ],
-      ),
+      if (_step == _Step.differences)
+        ListTile(
+          key: ValueKey(item.incomingId),
+          title: Text(item.title),
+          subtitle: Text(conflictSummary(item)),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: _busy ? null : () => _compare(item),
+        )
+      else
+        ExpansionTile(
+          title: Text(item.title),
+          children: [
+            _heading('On this device'),
+            SelectableText(item.local),
+            _heading('From file'),
+            SelectableText(item.incoming),
+          ],
+        ),
   ];
 
   List<Widget> _resetReview() {

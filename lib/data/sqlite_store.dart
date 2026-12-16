@@ -20,6 +20,7 @@ import 'import_service.dart';
 import 'legacy_import.dart';
 import 'local_store.dart';
 import 'mapping.dart';
+import 'pairing/pairing_store.dart';
 import 'reset_service.dart';
 import 'schema.dart';
 import 'settings_store.dart';
@@ -35,6 +36,7 @@ final class SqliteStore implements LocalStore {
   ImportService get imports => ImportService(_database);
   LegacyImport get legacy => LegacyImport(_database);
   ResetService get reset => ResetService(_database);
+  PairingStore get pairing => PairingStore(_database);
   final _observedEntries = StreamController<(PersonId, EventId)>.broadcast();
   static const _writerLimit = Duration(seconds: 5);
 
@@ -366,29 +368,14 @@ final class SqliteStore implements LocalStore {
 
   @override
   Future<Set<EventId>> disputedEventIds(PersonId personId) async {
-    // A disputed night has two or more revisions sharing the same parent (or
-    // both being root revisions for an imported fork). Linear local edits
-    // always have one child per parent, so they never appear here. The table
-    // already exists, so no migration is needed.
     final rows = _database.select(
       '''
       SELECT DISTINCT e.id AS event_id
       FROM events e
-      JOIN event_revisions r ON r.event_id = e.id
+      JOIN event_revisions fork ON fork.event_id = e.id
       WHERE e.person_id = ?
         AND e.deleted_at_utc IS NULL
-        AND EXISTS (
-          SELECT 1 FROM event_revisions sibling
-          WHERE sibling.event_id = r.event_id
-            AND sibling.revision_id <> r.revision_id
-            AND (
-              sibling.parent_revision_id = r.parent_revision_id
-              OR (
-                sibling.parent_revision_id IS NULL
-                AND r.parent_revision_id IS NULL
-              )
-            )
-        )
+        AND $openEventFork
       ORDER BY e.id ASC
       ''',
       <Object?>[personId.value],
@@ -1215,7 +1202,7 @@ final class SqliteStore implements LocalStore {
         DiaryIssue('interruption', 'The interruption is not present.'),
       );
     }
-    final interruption = _interruptionFromRow(rows.first);
+    final interruption = interruptionFromRow(rows.first);
     if (interruption.placementUnknown || interruption.start == null) {
       return const Rejected(
         DiaryIssue('interruption', 'This interruption has no dated start.'),
@@ -1753,39 +1740,8 @@ final class SqliteStore implements LocalStore {
       <Object?>[eventId],
     );
     return sortInterruptions(<Interruption>[
-      for (final row in rows) _interruptionFromRow(row),
+      for (final row in rows) interruptionFromRow(row),
     ]);
-  }
-
-  Interruption _interruptionFromRow(Row row) {
-    Instant? instantFor(String prefix) {
-      final utc = row['${prefix}_utc'] as String?;
-      if (utc == null) {
-        return null;
-      }
-      return Instant(
-        utc: DateTime.parse(utc).toUtc(),
-        offsetMinutes: row['${prefix}_offset_minutes'] as int? ?? 0,
-        zoneName: row['${prefix}_zone'] as String?,
-      );
-    }
-
-    return Interruption(
-      id: InterruptionId(row['id']! as String),
-      eventId: EventId(row['event_id']! as String),
-      kind: InterruptionKind.values.firstWhere(
-        (kind) => kind.name == row['kind'],
-        orElse: () => InterruptionKind.awake,
-      ),
-      placementUnknown: (row['placement_unknown']! as int) == 1,
-      start: instantFor('start'),
-      end: instantFor('end'),
-      durationMinutes: row['duration_minutes'] as int?,
-      source: StageSource.values.firstWhere(
-        (source) => source.name == row['source'],
-        orElse: () => StageSource.manual,
-      ),
-    );
   }
 
   Person? _personById(String personId) {

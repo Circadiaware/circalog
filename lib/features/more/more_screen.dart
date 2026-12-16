@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/strings.dart';
+import '../../data/pairing/pairing_runtime.dart';
 import '../../data/sqlite_store.dart';
 import '../../platform/exchange_files.dart';
 import '../log/log_controller.dart';
@@ -15,11 +16,15 @@ class MoreScreen extends StatefulWidget {
     super.key,
     required this.controller,
     this.files = const ExchangeFiles(),
+    this.pairingRuntime,
+    this.onResetPairingCustody,
     this.onReset,
   });
 
   final LogController controller;
   final ExchangeFiles files;
+  final PairingRuntime? pairingRuntime;
+  final Future<void> Function()? onResetPairingCustody;
   final VoidCallback? onReset;
 
   @override
@@ -61,6 +66,8 @@ class _MoreScreenState extends State<MoreScreen> {
                   store: store,
                   controller: controller,
                   files: widget.files,
+                  pairingRuntime: widget.pairingRuntime,
+                  onResetPairingCustody: widget.onResetPairingCustody,
                   onReset: widget.onReset,
                 ),
               ),

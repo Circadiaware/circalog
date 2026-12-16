@@ -3,11 +3,17 @@ import 'dart:typed_data';
 
 import 'package:sqlite3/sqlite3.dart';
 
+import '../domain/event.dart';
 import '../domain/ids.dart';
+import '../domain/instant.dart';
+import '../domain/interruption.dart';
+import '../domain/merge.dart';
 import '../domain/person.dart';
 import 'export_service.dart';
 import 'mapping.dart';
 import 'schema.dart';
+
+part 'conflict_review.dart';
 
 final class ReviewRequired implements Exception {
   const ReviewRequired(this.message);
@@ -46,7 +52,18 @@ extension ImportChanges on ImportCounts {
       0;
 }
 
-typedef Difference = ({String title, String local, String incoming});
+typedef Difference = ({
+  String title,
+  String local,
+  String incoming,
+  String? family,
+  String recordId,
+  String localId,
+  String incomingId,
+  String? owner,
+  Instant? start,
+  Instant? otherStart,
+});
 
 // data_version detects other connections; total_changes detects this connection's own commits (and conservatively refuses after a rollback). Both are meaningful only on the exact connection that staged the review.
 typedef DiaryStamp = (int, int);
@@ -124,13 +141,24 @@ final class ImportService {
           '$deleted deletion markers in this file. Newer deletions can hide entries.',
         );
       }
-      for (final row in source.select('''
-        SELECT prior.snapshot_json FROM definition_revisions marker
-        JOIN definition_revisions prior ON prior.revision_id=marker.parent_revision_id
-        WHERE marker.family='questions' AND marker.state='head'
-          AND marker.snapshot_json IS NULL AND prior.snapshot_json IS NOT NULL
-      ''')) {
-        final prompt = jsonDecode(row['snapshot_json'] as String)['prompt'];
+      // Keeping a deletion can leave another deletion as the first parent. Name the nearest recorded prompt on either branch, without using an unrelated historical label.
+      final questions = source.select(
+        "SELECT * FROM definition_revisions WHERE family='questions'",
+      );
+      final graph = revisionGraph(questions, (row) => row['definition_id']);
+      final snapshots = {
+        for (final row in questions) row['revision_id']: row['snapshot_json'],
+      };
+      for (final row in questions) {
+        if (row['state'] != 'head' || row['snapshot_json'] != null) continue;
+        final prior = graph
+            .ancestry(row['revision_id'] as String)
+            .map((id) => snapshots[id])
+            .whereType<String>()
+            .firstOrNull;
+        final prompt = prior == null
+            ? row['definition_id']
+            : jsonDecode(prior)['prompt'];
         warnings.add('Question deleted in this file: $prompt');
       }
       return StagedImport._(
@@ -145,6 +173,50 @@ final class ImportService {
   }
 
   List<Difference> get conflicts => _differences(_db);
+
+  /// Applies a scoped change using the same merge as a staged file. The caller
+  /// holds the write lock and has checked the live channel and its local grant.
+  void mergePairedInTransaction(
+    PortableSnapshot file, {
+    required PersonId remoteOwner,
+    required PersonId localOwner,
+  }) {
+    if (_db.autocommit) {
+      throw StateError('A paired merge requires an inbox transaction');
+    }
+    final local = _db.select('SELECT id FROM persons WHERE id IN (?,?)', [
+      remoteOwner.value,
+      localOwner.value,
+    ]);
+    final previous = _db.select(
+      'SELECT person_id FROM owner_mappings WHERE source_id=?',
+      [remoteOwner.value],
+    ).firstOrNull?['person_id'];
+    if (local.length != 1 ||
+        local.single['id'] != localOwner.value ||
+        (previous != null && previous != localOwner.value)) {
+      throw const ReviewRequired(
+        'The paired owner mapping no longer matches this diary.',
+      );
+    }
+    file.read((source) {
+      if (file.scope != ExportScope.person ||
+          source.select('SELECT id FROM persons').single['id'] !=
+              remoteOwner.value) {
+        throw StateError('The change does not match the approved diary');
+      }
+      _Merge(_db, source, {remoteOwner.value: localOwner.value}).run();
+    });
+  }
+
+  ConflictReview review(Difference item) => transaction(_db, () {
+    if (!_differences(_db).contains(item)) {
+      throw const ReviewRequired(
+        'This comparison changed. Reopen Review conflicts.',
+      );
+    }
+    return ConflictReview._(_db, item);
+  });
 }
 
 final class StagedImport {
@@ -198,7 +270,10 @@ final class StagedImport {
     try {
       copy.execute('PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY');
       final before = _differences(copy).toSet();
-      final result = file.read((source) => _Merge(copy, source, mapping).run());
+      final (result, restored) = file.read((source) {
+        final merge = _Merge(copy, source, mapping);
+        return (merge.run(), merge.restored);
+      });
       final differences = _differences(copy)
           .where((d) => !before.contains(d))
           .toList();
@@ -208,6 +283,7 @@ final class StagedImport {
         Map.unmodifiable(mapping),
         result,
         List.unmodifiable(differences),
+        Set.unmodifiable(restored),
       );
     } on SqliteException {
       throw const ReviewRequired(
@@ -220,11 +296,18 @@ final class StagedImport {
 }
 
 final class ImportPreview {
-  ImportPreview._(this.stage, this.mapping, this.counts, this.differences);
+  ImportPreview._(
+    this.stage,
+    this.mapping,
+    this.counts,
+    this.differences,
+    this.restored,
+  );
   final StagedImport stage;
   final Map<String, String> mapping;
   final ImportCounts counts;
   final List<Difference> differences;
+  final Set<String> restored;
   bool _spent = false;
   void cancel() {
     _spent = true;
@@ -266,16 +349,6 @@ void _compatible(bool condition) {
   }
 }
 
-/// Never derive priority from device clocks. Repeating a known fork has no effect, even when its timestamp is newer.
-bool _descends(String head, String prior, Map<Object?, Object?> parents) {
-  Object? cursor = head;
-  while (cursor != null) {
-    if (cursor == prior) return true;
-    cursor = parents[cursor];
-  }
-  return false;
-}
-
 void _replace(Database db, String table, DataRow row) {
   final columns = row.keys.where((k) => k != 'id');
   db.execute(
@@ -288,6 +361,7 @@ class _Merge {
   _Merge(this.db, this.source, this.mapping);
   final Database db, source;
   final Map<String, String> mapping;
+  final restored = <String>{};
   int newOwners = 0,
       newEvents = 0,
       updatedEvents = 0,
@@ -312,16 +386,32 @@ class _Merge {
     for (final deletion in _remove) {
       final (:table, :id, :head, :prior) = deletion;
       // Only after merging entries do we know whether the deletion would cascade into a surviving answer. Retain the tombstone as a competing version in that case.
-      if (table == 'questions' &&
-          db.select(
-            'SELECT 1 FROM question_answers WHERE question_id=? LIMIT 1',
-            [id],
-          ).isNotEmpty) {
+      if (table == 'questions' && !_canRetire(id, head)) {
         _conflict(head);
         continue;
       }
       _advanceDefinition(head, prior);
       db.execute('DELETE FROM $table WHERE id=?', [id]);
+      if (table == 'questions' && source.userVersion >= 13) {
+        // A third diary can already hold these answers against an open prompt. Only retire that comparison once the chosen deletion is actually current and covers every local cell for that prompt.
+        for (final prompt in db.select(
+          'SELECT DISTINCT prompt_revision_id FROM held_answers WHERE question_id=?',
+          [id],
+        )) {
+          final revision = prompt['prompt_revision_id'] as String;
+          if (!_archivedAt(revision, head)) continue;
+          final held = db.select(
+            'SELECT * FROM held_answers WHERE prompt_revision_id=?',
+            [revision],
+          );
+          if (held.every((answer) => _sameAnswer(answer) != null)) {
+            db.execute(
+              "UPDATE definition_revisions SET state='history' WHERE revision_id=? AND state='conflict'",
+              [revision],
+            );
+          }
+        }
+      }
     }
     newOperations = _independent('operations', 'operation_id');
     newLinks = _independent('event_session_links', 'id');
@@ -340,6 +430,57 @@ class _Merge {
       newOperations: newOperations,
       conflicts: conflicts,
     );
+  }
+
+  DataRow? _sameAnswer(DataRow answer) {
+    final row = source.select('SELECT * FROM held_answers WHERE id=?', [
+      answer['id'],
+    ]).firstOrNull;
+    return row != null && answer.keys.every((key) => answer[key] == row[key])
+        ? row
+        : null;
+  }
+
+  bool _archivedAt(String revision, String head) =>
+      source.userVersion >= 13 &&
+      source
+          .select(
+            '''
+      SELECT 1 FROM definition_revisions prompt JOIN definition_revisions tombstone
+        ON tombstone.family=prompt.family AND tombstone.definition_id=prompt.definition_id
+      WHERE prompt.revision_id=? AND prompt.state='history'
+        AND tombstone.revision_id=? AND tombstone.state='head'
+        AND tombstone.snapshot_json IS NULL AND tombstone.second_parent_id IS NOT NULL
+    ''',
+            [revision, head],
+          )
+          .isNotEmpty;
+
+  // Only consent covering these exact answers can retire their prompt. A new answer on this device still needs its own review.
+  bool _canRetire(String id, String head) {
+    final answers = db.select(
+      'SELECT * FROM question_answers WHERE question_id=?',
+      [id],
+    );
+    if (answers.isEmpty) return true;
+    if (source.userVersion < 13 ||
+        source.select(
+              'SELECT second_parent_id FROM definition_revisions WHERE revision_id=?',
+              [head],
+            ).single['second_parent_id'] ==
+            null) {
+      return false;
+    }
+    final held = <DataRow>[];
+    for (final answer in answers) {
+      final row = _sameAnswer(answer);
+      if (row == null) return false;
+      held.add(row);
+    }
+    for (final row in held) {
+      insertRow(db, 'held_answers', row);
+    }
+    return true;
   }
 
   void _people() {
@@ -367,9 +508,10 @@ class _Merge {
         people.length > 1 ||
         (people.isNotEmpty && !mapping.containsValue(people.single['id']));
     final rows = source.select('SELECT * FROM definition_revisions');
-    final parents = {
-      for (final row in rows) row['revision_id']: row['parent_revision_id'],
-    };
+    final graph = revisionGraph(
+      rows,
+      (row) => (row['family'], row['definition_id']),
+    );
     final incoming = <String>{};
     for (final row in rows) {
       final id = row['revision_id'] as String;
@@ -381,6 +523,8 @@ class _Merge {
         _compatible(
           old['family'] == row['family'] &&
               old['definition_id'] == row['definition_id'] &&
+              old['second_parent_id'] ==
+                  (source.userVersion < 13 ? null : row['second_parent_id']) &&
               old['parent_revision_id'] == row['parent_revision_id'],
         );
         if (old['snapshot_json'] != row['snapshot_json']) {
@@ -420,15 +564,20 @@ class _Merge {
       final local = db.select('SELECT * FROM $table WHERE id=?', [
         id,
       ]).firstOrNull;
+      final prior = old?['revision_id'] as String?;
+      final decision = graph.decide(
+        prior,
+        head,
+        restoring: local == null && next != null,
+      );
+      if (decision == MergeDecision.ignore) continue;
       if (old != null &&
-          (otherPeople ||
-              !_descends(head, old['revision_id'] as String, parents) ||
-              (table == 'event_types' && next?['kind'] != local?['kind']) ||
-              (local == null && next != null))) {
+          ((otherPeople && old['snapshot_json'] != row['snapshot_json']) ||
+              decision == MergeDecision.conflict ||
+              (table == 'event_types' && next?['kind'] != local?['kind']))) {
         _conflict(head);
         continue;
       }
-      final prior = old?['revision_id'] as String?;
       if (next == null) {
         _remove.add((table: table, id: id, head: head, prior: prior));
         continue;
@@ -438,6 +587,28 @@ class _Merge {
         insertRow(db, table, next);
       } else {
         _replace(db, table, next);
+      }
+    }
+    // Retire only branches actually consumed by a new tip. A repeated file's history labels cannot dismiss a local review.
+    final consumed = <String>{};
+    for (final row in rows) {
+      final tip = row['revision_id'] as String;
+      if (incoming.contains(tip) && row['state'] != 'history') {
+        consumed.addAll(graph.ancestry(tip).skip(1));
+      }
+    }
+    for (final prior in db.select(
+      "SELECT revision_id FROM definition_revisions WHERE state='conflict'",
+    )) {
+      final id = prior['revision_id'];
+      if (consumed.contains(id) && !incoming.contains(id)) {
+        db.execute(
+          '''
+          UPDATE definition_revisions SET state='history'
+          WHERE revision_id=? AND NOT EXISTS (SELECT 1 FROM held_answers WHERE prompt_revision_id=?)
+        ''',
+          [id, id],
+        );
       }
     }
   }
@@ -481,11 +652,31 @@ class _Merge {
       }
     }
     final revisions = source.select('SELECT * FROM event_revisions');
-    final parents = {
+    final graph = revisionGraph(revisions, (row) => row['event_id']);
+    late final snapshots = {
       for (final row in revisions)
-        row['revision_id']: row['parent_revision_id'],
+        row['revision_id']: row['snapshot_json'] as String,
     };
-    final leaves = parents.keys.toSet()..removeAll(parents.values);
+    bool isDeleted(String id) =>
+        jsonDecode(snapshots[id]!)['deletedAtUtc'] != null;
+    final drafts = {
+      for (final row in db.select('SELECT revision_id FROM conflict_drafts'))
+        row['revision_id'],
+    };
+    final carry = <String, String>{};
+    if (drafts.isNotEmpty) {
+      for (final tip in graph.leaves) {
+        for (final prior
+            in graph.ancestry(tip).skip(1).where(drafts.contains)) {
+          if (carry.containsKey(tip) || carry.containsValue(prior)) {
+            throw const ReviewRequired(
+              'Finish the existing time drafts before combining these versions.',
+            );
+          }
+          carry[tip] = prior;
+        }
+      }
+    }
     final changed = <String>{};
     final current = <String>{};
     for (final row in source.select('SELECT * FROM events')) {
@@ -496,25 +687,37 @@ class _Merge {
         id,
       ]).firstOrNull;
       final head = row['revision_id'] as String;
+      final prior = old?['revision_id'] as String?;
+      final restoring =
+          old?['deleted_at_utc'] != null && row['deleted_at_utc'] == null;
+      final decision = graph.decide(
+        prior,
+        head,
+        restoring:
+            restoring && !graph.resolvesDeletion(prior!, head, isDeleted),
+      );
+      if (old != null) {
+        _compatible(
+          old['person_id'] == owner && old['type_id'] == row['type_id'],
+        );
+      }
+      if (decision == MergeDecision.ignore ||
+          decision == MergeDecision.conflict ||
+          carry.containsKey(head)) {
+        continue;
+      }
       if (old == null) {
         insertRow(db, 'events', next);
         newEvents++;
       } else {
-        _compatible(
-          old['person_id'] == owner && old['type_id'] == row['type_id'],
-        );
         if (db.select('SELECT 1 FROM event_revisions WHERE revision_id=?', [
           head,
         ]).isNotEmpty) {
           continue;
         }
-        if (!_descends(head, old['revision_id'] as String, parents)) continue;
-        // Even a deliberate restore elsewhere is a review decision here. Preserve its version without making a deleted entry visible again.
-        if (old['deleted_at_utc'] != null && row['deleted_at_utc'] == null) {
-          continue;
-        }
         _replace(db, 'events', next);
         updatedEvents++;
+        if (restoring) restored.add(id);
         for (final table in [...entryDetails, 'held_answers']) {
           db.execute('DELETE FROM $table WHERE event_id=?', [id]);
         }
@@ -526,7 +729,11 @@ class _Merge {
       final revision = row['revision_id'];
       final event = jsonDecode(row['snapshot_json'] as String) as DataRow;
       event['personId'] = mapping[event['personId']]!;
-      final mapped = {...row, 'snapshot_json': jsonEncode(event)};
+      final mapped = {
+        ...row,
+        'snapshot_json': jsonEncode(event),
+        if (source.userVersion < 13) 'second_parent_id': null,
+      };
       final prior = db.select(
         'SELECT * FROM event_revisions WHERE revision_id=?',
         [revision],
@@ -536,12 +743,18 @@ class _Merge {
         continue;
       }
       insertRow(db, 'event_revisions', mapped);
+      if (carry.containsKey(revision)) {
+        db.execute(
+          'UPDATE conflict_drafts SET revision_id=? WHERE revision_id=?',
+          [revision, carry[revision]],
+        );
+      }
       db.execute(
         "INSERT INTO change_log(event_id,revision_id,changed_at_utc,kind) VALUES (?,?,?,'import')",
         [row['event_id'], revision, row['created_at_utc']],
       );
       newVersions++;
-      if (leaves.contains(revision) && !current.contains(revision)) {
+      if (graph.leaves.contains(revision) && !current.contains(revision)) {
         conflicts++;
         // In the reverse direction the local tombstone stays in use. The question can already be in history, but a newly arrived competing answer makes that version relevant for review again.
         final details = row['details_json'] as String?;
@@ -577,6 +790,23 @@ class _Merge {
           [id],
         ).firstOrNull?['revision_id'];
     if (prompt == null) return null;
+    if (archived != null) {
+      final head =
+          db.select(
+                "SELECT revision_id FROM definition_revisions WHERE family='questions' AND definition_id=? AND state='head'",
+                [id],
+              ).firstOrNull?['revision_id']
+              as String?;
+      if (head != null && _archivedAt(archived, head) ||
+          _remove.any(
+            (d) =>
+                d.table == 'questions' &&
+                d.id == id &&
+                _archivedAt(archived, d.head),
+          )) {
+        return archived;
+      }
+    }
     _conflict(prompt as String);
     return prompt;
   }
@@ -632,12 +862,12 @@ List<Difference> _differences(Database db) {
       row['id']: row['prompt'],
   };
   for (final row in db.select('''
-    SELECT p.display_name,t.name, live.snapshot_json AS saved,live.details_json AS details,
+    SELECT p.display_name,t.name,e.id,e.revision_id,fork.revision_id AS other_id,live.snapshot_json AS saved,live.details_json AS details,
       fork.snapshot_json AS incoming,fork.details_json AS other
     FROM events e JOIN persons p ON p.id=e.person_id JOIN event_types t ON t.id=e.type_id
     JOIN event_revisions live ON live.revision_id=e.revision_id
-    JOIN event_revisions fork ON fork.event_id=e.id AND fork.revision_id<>e.revision_id
-    WHERE NOT EXISTS (SELECT 1 FROM event_revisions child WHERE child.parent_revision_id=fork.revision_id)
+    JOIN event_revisions fork ON fork.event_id=e.id
+    WHERE $openEventFork
   ''')) {
     String describe(String snapshot, String details) {
       final event = jsonDecode(row[snapshot] as String);
@@ -659,13 +889,24 @@ List<Difference> _differences(Database db) {
     }
 
     result.add((
+      family: null,
+      owner: jsonDecode(row['saved'] as String)['personId'] as String,
+      start: Instant.fromJson(
+        jsonDecode(row['saved'] as String)['start'] as DataRow,
+      ),
+      otherStart: Instant.fromJson(
+        jsonDecode(row['incoming'] as String)['start'] as DataRow,
+      ),
+      recordId: row['id'] as String,
+      localId: row['revision_id'] as String,
+      incomingId: row['other_id'] as String,
       title: "${row['display_name']} · ${row['name']}",
       local: describe('saved', 'details'),
       incoming: describe('incoming', 'other'),
     ));
   }
   for (final row in db.select('''
-    SELECT a.family,a.definition_id,b.revision_id,a.snapshot_json AS saved,b.snapshot_json AS incoming
+    SELECT a.family,a.definition_id,a.revision_id AS local_id,b.revision_id,a.snapshot_json AS saved,b.snapshot_json AS incoming
     FROM definition_revisions a JOIN definition_revisions b
       ON a.family=b.family AND a.definition_id=b.definition_id
     WHERE a.state='head' AND b.state='conflict'
@@ -697,6 +938,13 @@ List<Difference> _differences(Database db) {
     }
 
     result.add((
+      family: row['family'] as String,
+      owner: null,
+      start: null,
+      otherStart: null,
+      recordId: row['definition_id'] as String,
+      localId: row['local_id'] as String,
+      incomingId: row['revision_id'] as String,
       title: row['family'] == 'questions' && question != null
           ? 'Shared question · ${jsonDecode(question as String)['prompt']}'
           : 'Shared definition · ${row['family']}',
