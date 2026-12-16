@@ -86,7 +86,7 @@ class PairingKeystore(context: Context, messenger: BinaryMessenger) {
         channel.setMethodCallHandler(null)
     }
 
-    private fun store(directory: String, privateKey: ByteArray, publicKey: ByteArray): Map<String, Any> {
+    private fun store(directory: String, privateKey: ByteArray, publicKey: ByteArray): ByteArray {
         val folder = File(directory)
         if (!folder.exists() && !folder.mkdirs()) throw IllegalStateException()
         val target = File(folder, FILE)
@@ -114,7 +114,7 @@ class PairingKeystore(context: Context, messenger: BinaryMessenger) {
                 temporary.delete()
                 throw IllegalStateException()
             }
-            return mapOf("publicKey" to publicKey.copyOf())
+            return publicKey.copyOf()
         } finally {
             Arrays.fill(clear, 0)
             Arrays.fill(privateKey, 0)
