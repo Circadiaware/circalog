@@ -10,11 +10,23 @@ import '../../data/pairing/pairing_qr.dart';
 import '../../data/pairing/pairing_runtime.dart';
 import '../../data/sqlite_store.dart';
 import '../../domain/ids.dart';
+import '../../platform/pairing_qr_scanner.dart';
 import '../../platform/path_provider_adapter.dart';
 import '../log/log_controller.dart';
 import 'conflict_screen.dart';
 
 enum _Stage { idle, hosting, connecting, approval, linked }
+
+enum _ScanResult {
+  none,
+  matched,
+  mismatch,
+  cancelled,
+  invalid,
+  denied,
+  unavailable,
+  error,
+}
 
 /// Reachable from More → Data & devices. Enrollment is always a live native
 /// Noise session followed by explicit local and peer approval before any diary
@@ -25,11 +37,13 @@ class PairingScreen extends StatefulWidget {
     required this.store,
     required this.controller,
     this.runtime,
+    this.scanner = const PlatformPairingQrScanner(),
   });
 
   final SqliteStore store;
   final LogController controller;
   final PairingRuntime? runtime;
+  final PairingQrScanner scanner;
 
   @override
   State<PairingScreen> createState() => _PairingScreenState();
@@ -43,6 +57,8 @@ class _PairingScreenState extends State<PairingScreen>
   bool _busy = false;
   bool _confirmed = false;
   bool _hostSide = false;
+  bool _scanning = false;
+  _ScanResult _scan = _ScanResult.none;
   int _flow = 0;
   _Stage _stage = _Stage.idle;
   String? _offer;
@@ -119,6 +135,8 @@ class _PairingScreenState extends State<PairingScreen>
       _stage = _Stage.idle;
       _busy = false;
       _confirmed = false;
+      _scanning = false;
+      _scan = _ScanResult.none;
       _offer = null;
       _error = null;
       _approvalId = null;
@@ -242,6 +260,8 @@ class _PairingScreenState extends State<PairingScreen>
         _localName = person.displayName;
         _remoteOwner = remoteOwner;
         _confirmed = false;
+        _scanning = false;
+        _scan = _ScanResult.none;
         _approvalId = null;
         _stage = _Stage.approval;
         _busy = false;
@@ -253,16 +273,77 @@ class _PairingScreenState extends State<PairingScreen>
     }
   }
 
+  Future<void> _scanCode() async {
+    final session = _session;
+    if (session == null || _hostSide || _scanning || _busy || !session.isOpen) {
+      return;
+    }
+    final flow = _flow;
+    setState(() {
+      _scanning = true;
+      _scan = _ScanResult.none;
+      _error = null;
+    });
+    _ScanResult? next;
+    try {
+      final result = await widget.scanner.scan();
+      if (!mounted || flow != _flow || _session != session) return;
+      if (!session.isOpen) {
+        setState(() {
+          _scanning = false;
+          _scan = _ScanResult.none;
+        });
+        return;
+      }
+      switch (result.status) {
+        case PairingQrScanStatus.scanned:
+          final bytes = result.bytes;
+          if (bytes == null || bytes.length != 32) {
+            next = _ScanResult.invalid;
+          } else {
+            final own = session.handshakeHash;
+            var difference = 0;
+            for (var index = 0; index < 32; index++) {
+              difference |= bytes[index] ^ own[index];
+            }
+            next = difference == 0 ? _ScanResult.matched : _ScanResult.mismatch;
+          }
+        case PairingQrScanStatus.cancelled:
+          next = _ScanResult.cancelled;
+        case PairingQrScanStatus.invalid:
+          next = _ScanResult.invalid;
+        case PairingQrScanStatus.denied:
+          next = _ScanResult.denied;
+        case PairingQrScanStatus.unavailable:
+          next = _ScanResult.unavailable;
+        case PairingQrScanStatus.error:
+          next = _ScanResult.error;
+      }
+      setState(() {
+        _scanning = false;
+        _scan = next!;
+      });
+    } catch (_) {
+      if (!mounted || flow != _flow) return;
+      setState(() {
+        _scanning = false;
+        _scan = _ScanResult.error;
+      });
+    }
+  }
+
   Future<void> _approve() async {
     final runtime = _runtime;
     final session = _session;
     final localPerson = _localPerson;
     final remoteOwner = _remoteOwner;
+    final localReady = _hostSide ? _confirmed : _scan == _ScanResult.matched;
     if (runtime == null ||
         session == null ||
         localPerson == null ||
         remoteOwner == null ||
-        !_confirmed ||
+        !localReady ||
+        !session.isOpen ||
         _busy) {
       return;
     }
@@ -284,6 +365,8 @@ class _PairingScreenState extends State<PairingScreen>
         _approvalId = approvalId;
         _stage = _Stage.linked;
         _confirmed = false;
+        _scanning = false;
+        _scan = _ScanResult.none;
         _reloadApprovals();
         _notice = 'Paired. Changes stay waiting until the intended recipient confirms its durable save.';
       });
@@ -295,6 +378,9 @@ class _PairingScreenState extends State<PairingScreen>
         _session = null;
         _stage = _Stage.idle;
         _approvalId = null;
+        _confirmed = false;
+        _scanning = false;
+        _scan = _ScanResult.none;
         _error =
             'Approval did not complete on both devices. No diary was sent.';
       });
@@ -346,6 +432,9 @@ class _PairingScreenState extends State<PairingScreen>
         _session = null;
         _stage = _Stage.idle;
         _approvalId = null;
+        _confirmed = false;
+        _scanning = false;
+        _scan = _ScanResult.none;
         _reloadApprovals();
         _error = 'Exchange stopped before confirmation. Pending changes remain queued.';
       });
@@ -361,6 +450,9 @@ class _PairingScreenState extends State<PairingScreen>
       _approvalId = null;
       _stage = _Stage.idle;
       _busy = false;
+      _confirmed = false;
+      _scanning = false;
+      _scan = _ScanResult.none;
     }
     setState(() {
       _error = null;
@@ -519,15 +611,22 @@ class _PairingScreenState extends State<PairingScreen>
 
   List<Widget> _approvalBody(String personLine) {
     final session = _session!;
-    final qr = pairingQr(session.handshakeHash);
     return [
       Text(personLine),
       _heading('Compare the pairing code'),
-      Text(
-        _hostSide
-            ? 'Show this code to the intended phone. Confirm you observed the matching result on that phone, then approve here.'
-            : 'Compare this full result with the other device before approving on this phone. The other device must approve too.',
-        key: const Key('pairing-confirm-instruction'),
+      if (_hostSide)
+        ..._hostApproval(session)
+      else
+        ..._phoneScanApproval(session),
+    ];
+  }
+
+  List<Widget> _hostApproval(PairingUiSession session) {
+    final qr = pairingQr(session.handshakeHash);
+    return [
+      const Text(
+        'Show this code to the intended phone. On that phone scan it and confirm its fresh local match. Confirm you observed the matching result on that phone before approving here.',
+        key: Key('pairing-confirm-instruction'),
       ),
       const SizedBox(height: 12),
       Center(
@@ -550,15 +649,75 @@ class _PairingScreenState extends State<PairingScreen>
         onChanged: _busy
             ? null
             : (value) => setState(() => _confirmed = value ?? false),
-        title: Text(
-          _hostSide
-              ? 'I observed the matching result on the intended phone'
-              : 'This phone confirmed the full result locally',
+        title: const Text(
+          'I observed the matching result on the intended phone',
         ),
       ),
       FilledButton(
         key: const Key('pairing-approve'),
-        onPressed: _confirmed && !_busy ? _approve : null,
+        onPressed: _confirmed && session.isOpen && !_busy ? _approve : null,
+        child: const Text('Approve this pair'),
+      ),
+      const SizedBox(height: 8),
+      OutlinedButton(
+        key: const Key('pairing-cancel'),
+        onPressed: () => unawaited(_stop(background: false)),
+        child: const Text('Cancel pairing'),
+      ),
+    ];
+  }
+
+  List<Widget> _phoneScanApproval(PairingUiSession session) {
+    final matched = _scan == _ScanResult.matched && session.isOpen;
+    final message = switch (_scan) {
+      _ScanResult.none => 'Scan the full QR code shown on the laptop.',
+      _ScanResult.matched => 'Full pairing code matched on this phone. The laptop operator must observe this fresh result too.',
+      _ScanResult.mismatch =>
+        'The scanned code did not match this live session. It is not approved.',
+      _ScanResult.cancelled => 'Camera scan cancelled. No code was confirmed.',
+      _ScanResult.invalid =>
+        'The scanned code is not a valid Circalog pairing code.',
+      _ScanResult.denied =>
+        'Camera permission was denied; the code cannot be confirmed.',
+      _ScanResult.unavailable =>
+        'No camera scanner is available on this device.',
+      _ScanResult.error => 'Camera scan failed. No code was confirmed.',
+    };
+    final resultKey = switch (_scan) {
+      _ScanResult.matched => const Key('pairing-scan-match'),
+      _ScanResult.mismatch => const Key('pairing-scan-mismatch'),
+      _ScanResult.invalid => const Key('pairing-scan-invalid'),
+      _ => const Key('pairing-scan-result'),
+    };
+    return [
+      const Text(
+        'Scan the QR code shown on the laptop. This phone compares all 32 bytes with its own live session result before approval.',
+        key: Key('pairing-confirm-instruction'),
+      ),
+      const SizedBox(height: 12),
+      Text('Local owner: ${_localName ?? ''}'),
+      Text('Other diary owner: ${_remoteOwner ?? ''}'),
+      const SizedBox(height: 12),
+      if (_scanning) const LinearProgressIndicator(),
+      Semantics(
+        liveRegion: true,
+        child: Text(
+          _scanning ? 'Scanning the laptop code…' : message,
+          key: resultKey,
+        ),
+      ),
+      const SizedBox(height: 12),
+      OutlinedButton(
+        key: const Key('pairing-scan'),
+        onPressed: _scanning || _busy || !session.isOpen ? null : _scanCode,
+        child: Text(
+          _scan == _ScanResult.matched ? 'Scan again' : 'Scan laptop code',
+        ),
+      ),
+      const SizedBox(height: 8),
+      FilledButton(
+        key: const Key('pairing-approve'),
+        onPressed: matched && !_busy ? _approve : null,
         child: const Text('Approve this pair'),
       ),
       const SizedBox(height: 8),

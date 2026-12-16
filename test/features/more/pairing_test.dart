@@ -9,6 +9,8 @@ import 'package:circalog/domain/clock.dart';
 import 'package:circalog/domain/ids.dart';
 import 'package:circalog/features/log/log_controller.dart';
 import 'package:circalog/features/more/pairing_screen.dart';
+import 'package:circalog/platform/pairing_qr_scanner.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -17,6 +19,52 @@ import '../../support/temp_database.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'platform QR scanner channel forwards exact bytes and maps refusals',
+    () async {
+      const channel = MethodChannel('org.circalog/pairing_scan');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'scan');
+        return Uint8List.fromList(List.generate(32, (index) => index));
+      });
+      final ok = await const PlatformPairingQrScanner().scan();
+      expect(ok.status, PairingQrScanStatus.scanned);
+      expect(ok.bytes, hasLength(32));
+      expect(ok.bytes!.last, 31);
+
+      messenger.setMockMethodCallHandler(channel, (call) async => null);
+      expect(
+        (await const PlatformPairingQrScanner().scan()).status,
+        PairingQrScanStatus.cancelled,
+      );
+      messenger.setMockMethodCallHandler(
+        channel,
+        (call) async => Uint8List(31),
+      );
+      expect(
+        (await const PlatformPairingQrScanner().scan()).status,
+        PairingQrScanStatus.invalid,
+      );
+      for (final entry in {
+        'invalid': PairingQrScanStatus.invalid,
+        'cancelled': PairingQrScanStatus.cancelled,
+        'denied': PairingQrScanStatus.denied,
+        'unavailable': PairingQrScanStatus.unavailable,
+        'camera': PairingQrScanStatus.error,
+      }.entries) {
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          throw PlatformException(code: entry.key);
+        });
+        final result = await const PlatformPairingQrScanner().scan();
+        expect(result.status, entry.value);
+        expect(result.bytes, isNull);
+      }
+    },
+  );
 
   late String path;
   late SqliteStore store;
@@ -38,13 +86,18 @@ void main() {
     await removeDatabaseFiles(path);
   });
 
-  Future<void> pumpScreen(WidgetTester tester, _FakeRuntime runtime) async {
+  Future<void> pumpScreen(
+    WidgetTester tester,
+    _FakeRuntime runtime, {
+    _FakeScanner? scanner,
+  }) async {
     await tester.pumpWidget(
       MaterialApp(
         home: PairingScreen(
           store: store,
           controller: controller,
           runtime: runtime,
+          scanner: scanner ?? _FakeScanner(),
         ),
       ),
     );
@@ -122,6 +175,8 @@ void main() {
 
       await tester.tap(find.byKey(const Key('pairing-confirm-code')));
       await tester.pump();
+      await tester.ensureVisible(find.byKey(const Key('pairing-approve')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('pairing-approve')));
       await tester.pumpAndSettle();
       expect(find.text('Paired'), findsOneWidget);
@@ -192,6 +247,91 @@ void main() {
   );
 
   testWidgets(
+    'phone scanner compares all 32 local bytes and gates approval on a fresh match',
+    (tester) async {
+      final runtime = _FakeRuntime();
+      final scanner = _FakeScanner();
+      await pumpScreen(tester, runtime, scanner: scanner);
+      await tester.enterText(
+        find.byKey(const Key('pairing-address')),
+        '127.0.0.1:4242',
+      );
+      await tester.tap(find.byKey(const Key('pairing-connect')));
+      await tester.pumpAndSettle();
+      final first = runtime.sessions.single;
+      expect(find.byKey(const Key('pairing-qr')), findsNothing);
+      expect(find.byKey(const Key('pairing-confirm-code')), findsNothing);
+      var approve = tester.widget<FilledButton>(
+        find.byKey(const Key('pairing-approve')),
+      );
+      expect(approve.onPressed, isNull);
+
+      final changed = Uint8List.fromList(first.hash)..[31] ^= 0x01;
+      scanner.results.add(
+        PairingQrScanResult(PairingQrScanStatus.scanned, changed),
+      );
+      await tester.tap(find.byKey(const Key('pairing-scan')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('pairing-scan-mismatch')), findsOneWidget);
+      approve = tester.widget<FilledButton>(
+        find.byKey(const Key('pairing-approve')),
+      );
+      expect(approve.onPressed, isNull);
+      expect(runtime.recordedApprovals, isEmpty);
+
+      for (final status in [
+        PairingQrScanStatus.invalid,
+        PairingQrScanStatus.cancelled,
+        PairingQrScanStatus.denied,
+        PairingQrScanStatus.unavailable,
+        PairingQrScanStatus.error,
+      ]) {
+        scanner.results.add(PairingQrScanResult(status));
+        await tester.tap(find.byKey(const Key('pairing-scan')));
+        await tester.pumpAndSettle();
+        approve = tester.widget<FilledButton>(
+          find.byKey(const Key('pairing-approve')),
+        );
+        expect(approve.onPressed, isNull);
+      }
+
+      scanner.results.add(
+        PairingQrScanResult(
+          PairingQrScanStatus.scanned,
+          Uint8List.fromList(first.hash),
+        ),
+      );
+      await tester.tap(find.byKey(const Key('pairing-scan')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('pairing-scan-match')), findsOneWidget);
+      approve = tester.widget<FilledButton>(
+        find.byKey(const Key('pairing-approve')),
+      );
+      expect(approve.onPressed, isNotNull);
+
+      // Backgrounding invalidates the matched local result and closes the session.
+      (tester.state(find.byType(PairingScreen)) as WidgetsBindingObserver)
+          .didChangeAppLifecycleState(AppLifecycleState.paused);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('left the foreground'), findsOneWidget);
+      expect(first.closed, isTrue);
+      expect(find.byKey(const Key('pairing-scan-match')), findsNothing);
+      expect(runtime.recordedApprovals, isEmpty);
+
+      // A replacement session starts without inheriting the old approval or scan.
+      await tester.tap(find.byKey(const Key('pairing-connect')));
+      await tester.pumpAndSettle();
+      final second = runtime.sessions.last;
+      expect(identical(first, second), isFalse);
+      approve = tester.widget<FilledButton>(
+        find.byKey(const Key('pairing-approve')),
+      );
+      expect(approve.onPressed, isNull);
+      expect(find.byKey(const Key('pairing-scan-match')), findsNothing);
+    },
+  );
+
+  testWidgets(
     'cancel, peer-approval wait and background lifecycle close the session without approval',
     (tester) async {
       final runtime = _FakeRuntime()..waitForApproval = true;
@@ -200,6 +340,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('pairing-confirm-code')));
       await tester.pump();
+      await tester.ensureVisible(find.byKey(const Key('pairing-approve')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('pairing-approve')));
       await tester.pump();
       expect(runtime.sessions.single.waitingForConfirmation, isTrue);
@@ -237,6 +379,18 @@ void main() {
       expect(runtime.sessions.last.closed, isTrue);
     },
   );
+}
+
+final class _FakeScanner implements PairingQrScanner {
+  final List<PairingQrScanResult> results = [];
+
+  @override
+  Future<PairingQrScanResult> scan() async {
+    if (results.isEmpty) {
+      return const PairingQrScanResult(PairingQrScanStatus.cancelled);
+    }
+    return results.removeAt(0);
+  }
 }
 
 final class _FakeSession implements PairingUiSession {

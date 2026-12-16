@@ -22,12 +22,14 @@ const ERR_MISSING: i32 = -4;
 const ERR_PIN: i32 = -5;
 const ERR_STATE: i32 = -8;
 
+#[cfg(target_os = "windows")]
 #[repr(C)]
 struct DataBlob {
     cb_data: u32,
     pb_data: *mut u8,
 }
 
+#[cfg(target_os = "windows")]
 #[link(name = "crypt32")]
 unsafe extern "system" {
     fn CryptProtectData(
@@ -50,14 +52,17 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+#[cfg(target_os = "windows")]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn LocalFree(memory: *mut c_void) -> *mut c_void;
 }
 
+#[cfg(target_os = "windows")]
 // Current-user protection only; never show a prompt from a background FFI call.
 const DPAPI_FLAGS: u32 = 0x1;
 
+#[cfg(target_os = "windows")]
 fn dpapi(data: &[u8], protect: bool) -> Result<Vec<u8>, i32> {
     if data.len() > u32::MAX as usize {
         return Err(ERR_ARG);
@@ -109,10 +114,12 @@ fn scrub(bytes: &mut [u8]) {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn identity_path(dir: &Path) -> PathBuf {
     dir.join("identity.bin")
 }
 
+#[cfg(target_os = "windows")]
 fn handle_for(public: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::from("key-");
@@ -123,6 +130,7 @@ fn handle_for(public: &[u8]) -> String {
     out
 }
 
+#[cfg(target_os = "windows")]
 fn load_identity(dir: &Path) -> Result<([u8; 32], [u8; 32]), i32> {
     let encrypted = fs::read(identity_path(dir)).map_err(|_| ERR_STORE)?;
     let mut clear = dpapi(&encrypted, false)?;
@@ -138,6 +146,7 @@ fn load_identity(dir: &Path) -> Result<([u8; 32], [u8; 32]), i32> {
     Ok((private, public))
 }
 
+#[cfg(target_os = "windows")]
 fn write_identity(dir: &Path, private: &[u8], public: &[u8]) -> Result<(), i32> {
     let mut clear = [0u8; 64];
     clear[..32].copy_from_slice(private);
@@ -196,6 +205,7 @@ fn output<'a>(pointer: *mut u8, cap: usize) -> Result<&'a mut [u8], i32> {
     Ok(unsafe { slice::from_raw_parts_mut(pointer, cap) })
 }
 
+#[cfg(target_os = "windows")]
 fn path_from(pointer: *const u8, len: usize) -> Result<PathBuf, i32> {
     let text = std::str::from_utf8(input(pointer, len)?).map_err(|_| ERR_ARG)?;
     if text.is_empty() {
@@ -204,6 +214,7 @@ fn path_from(pointer: *const u8, len: usize) -> Result<PathBuf, i32> {
     Ok(PathBuf::from(text))
 }
 
+#[cfg(target_os = "windows")]
 /// Create or load the one device identity for this vault directory. The file
 /// contains only a current-user DPAPI blob. The returned handle names the
 /// native identity; it is not a private key.
@@ -256,6 +267,7 @@ pub extern "C" fn circalog_vault_identity(
     work().err().unwrap_or(0)
 }
 
+#[cfg(target_os = "windows")]
 /// Remove the local device identity. Existing approvals and sessions cannot
 /// continue with it; this is intentionally separate from SQLite trust cleanup.
 #[unsafe(no_mangle)]
@@ -267,6 +279,126 @@ pub extern "C" fn circalog_vault_clear(dir_ptr: *const u8, dir_len: usize) -> i3
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(_) => Err(ERR_STORE),
         }
+    };
+    work().err().unwrap_or(0)
+}
+
+#[cfg(not(target_os = "windows"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn circalog_vault_identity(
+    _dir_ptr: *const u8,
+    _dir_len: usize,
+    _handle_ptr: *mut u8,
+    _handle_cap: usize,
+    _handle_len: *mut usize,
+    _public_ptr: *mut u8,
+) -> i32 {
+    ERR_STORE
+}
+
+#[cfg(not(target_os = "windows"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn circalog_vault_clear(_dir_ptr: *const u8, _dir_len: usize) -> i32 {
+    ERR_STORE
+}
+
+/// Generate a fresh static keypair through Snow for the platform vault to wrap.
+/// The caller must zero its private copy after the platform adapter stores it.
+#[unsafe(no_mangle)]
+pub extern "C" fn circalog_pairing_keypair(
+    private_out: *mut u8,
+    public_out: *mut u8,
+) -> i32 {
+    if private_out.is_null() || public_out.is_null() {
+        return ERR_ARG;
+    }
+    let builder = match params() {
+        Ok(value) => Builder::new(value),
+        Err(code) => return code,
+    };
+    let mut keypair = match builder.generate_keypair() {
+        Ok(value) => value,
+        Err(_) => return ERR_SNOW,
+    };
+    if keypair.private.len() != 32 || keypair.public.len() != 32 {
+        scrub(&mut keypair.private);
+        return ERR_SNOW;
+    }
+    let mut private = [0u8; 32];
+    private.copy_from_slice(&keypair.private);
+    scrub(&mut keypair.private);
+    unsafe {
+        ptr::copy_nonoverlapping(private.as_ptr(), private_out, 32);
+        ptr::copy_nonoverlapping(keypair.public.as_ptr(), public_out, 32);
+    }
+    scrub(&mut private);
+    0
+}
+
+/// Start a fresh session from a platform-unwrapped Snow keypair. Windows uses
+/// `circalog_session_new` with in-native DPAPI instead; Android calls this only
+/// while the private bytes are live in memory after Keystore unwrapping.
+#[unsafe(no_mangle)]
+pub extern "C" fn circalog_session_new_from_key(
+    private_ptr: *const u8,
+    public_ptr: *const u8,
+    initiator: i32,
+    expected_ptr: *const u8,
+    session_out: *mut usize,
+) -> i32 {
+    let work = || -> Result<(), i32> {
+        if session_out.is_null() || (initiator != 0 && initiator != 1) {
+            return Err(ERR_ARG);
+        }
+        let provided_private = input(private_ptr, 32)?;
+        let provided_public = input(public_ptr, 32)?;
+        if provided_private.len() != 32 || provided_public.len() != 32 {
+            return Err(ERR_ARG);
+        }
+        let mut private = [0u8; 32];
+        let mut public = [0u8; 32];
+        private.copy_from_slice(provided_private);
+        public.copy_from_slice(provided_public);
+        let expected = if expected_ptr.is_null() {
+            None
+        } else {
+            let bytes = unsafe { slice::from_raw_parts(expected_ptr, 32) };
+            Some(bytes.try_into().map_err(|_| ERR_ARG)?)
+        };
+        let builder = match Builder::new(params()?).local_private_key(&private) {
+            Ok(value) => value,
+            Err(_) => {
+                scrub(&mut private);
+                return Err(ERR_SNOW);
+            }
+        };
+        let handshake = if initiator == 1 {
+            builder.build_initiator()
+        } else {
+            builder.build_responder()
+        }
+        .map_err(|_| ERR_SNOW);
+        scrub(&mut private);
+        let handshake = handshake?;
+        let mut table = table().lock().map_err(|_| ERR_STATE)?;
+        let id = table.next;
+        table.next = table.next.wrapping_add(1);
+        let session = Session {
+            id,
+            state: NoiseState::Handshake(handshake),
+            local_public: public,
+            binding: [0u8; 32],
+            remote: [0u8; 32],
+            expected,
+            failed: false,
+        };
+        if let Some(slot) = table.slots.iter_mut().find(|entry| entry.is_none()) {
+            *slot = Some(session);
+        } else {
+            table.slots.push(Some(session));
+        }
+        unsafe { *session_out = id };
+        Ok(())
     };
     work().err().unwrap_or(0)
 }
@@ -420,6 +552,7 @@ fn with_session<T>(
 /// Start one fresh XX handshake using the vault's library-generated key. Pass
 /// `expected` only for a verified reconnect; the actual learned remote static
 /// is compared after completion before the session becomes usable.
+#[cfg(target_os = "windows")]
 #[unsafe(no_mangle)]
 pub extern "C" fn circalog_session_new(
     dir_ptr: *const u8,
@@ -480,6 +613,20 @@ pub extern "C" fn circalog_session_new(
         Ok(())
     };
     work().err().unwrap_or(0)
+}
+
+#[cfg(not(target_os = "windows"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn circalog_session_new(
+    _dir_ptr: *const u8,
+    _dir_len: usize,
+    _handle_ptr: *const u8,
+    _handle_len: usize,
+    _initiator: i32,
+    _expected_ptr: *const u8,
+    _session_out: *mut usize,
+) -> i32 {
+    ERR_STORE
 }
 
 #[unsafe(no_mangle)]

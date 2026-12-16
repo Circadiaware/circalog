@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'dart:ffi';
+import 'dart:io' show Platform;
 import 'dart:typed_data';
+
+import 'package:flutter/services.dart';
 
 import 'pair_transport.dart';
 import 'pairing_runtime.dart';
@@ -130,7 +133,29 @@ final class _Library {
       _close = library
           .lookupFunction<Int32 Function(UintPtr), int Function(int)>(
             'circalog_session_close',
-          );
+          ),
+      _keypair = library
+          .lookupFunction<
+            Int32 Function(Pointer<Uint8>, Pointer<Uint8>),
+            int Function(Pointer<Uint8>, Pointer<Uint8>)
+          >('circalog_pairing_keypair'),
+      _sessionFromKey = library
+          .lookupFunction<
+            Int32 Function(
+              Pointer<Uint8>,
+              Pointer<Uint8>,
+              Int32,
+              Pointer<Uint8>,
+              Pointer<UintPtr>,
+            ),
+            int Function(
+              Pointer<Uint8>,
+              Pointer<Uint8>,
+              int,
+              Pointer<Uint8>,
+              Pointer<UintPtr>,
+            )
+          >('circalog_session_new_from_key');
 
   final Pointer<Uint8> Function(int) _alloc;
   final void Function(Pointer<Uint8>, int) _free;
@@ -177,6 +202,30 @@ final class _Library {
   final int Function(int, Pointer<Uint8>) _public;
   final int Function(int) _active;
   final int Function(int) _close;
+  final int Function(Pointer<Uint8>, Pointer<Uint8>) _keypair;
+  final int Function(
+    Pointer<Uint8>,
+    Pointer<Uint8>,
+    int,
+    Pointer<Uint8>,
+    Pointer<UintPtr>,
+  )
+  _sessionFromKey;
+
+  ({Uint8List privateKey, Uint8List publicKey}) keypair() {
+    final private = _alloc(32);
+    final public = _alloc(32);
+    try {
+      check(_keypair(private, public));
+      return (
+        privateKey: Uint8List.fromList(private.asTypedList(32)),
+        publicKey: Uint8List.fromList(public.asTypedList(32)),
+      );
+    } finally {
+      release(private, 32);
+      release(public, 32);
+    }
+  }
 
   Pointer<Uint8> bytes(Uint8List source) {
     final pointer = _alloc(source.length);
@@ -193,33 +242,59 @@ final class _Library {
   }
 }
 
-/// Current-user DPAPI-backed device identity. [identity] returns only the
-/// opaque handle and public key; the library-generated private key stays native.
-final class NativePairingVault {
-  NativePairingVault._(this._library, this.directory);
+String _handleFor(Uint8List publicKey) {
+  const hex = '0123456789abcdef';
+  final out = StringBuffer('key-');
+  for (final byte in publicKey) {
+    out.write(hex[(byte >> 4) & 15]);
+    out.write(hex[byte & 15]);
+  }
+  return out.toString();
+}
 
+bool _same32(Uint8List left, Uint8List right) {
+  if (left.length != 32 || right.length != 32) return false;
+  var difference = 0;
+  for (var index = 0; index < 32; index++) {
+    difference |= left[index] ^ right[index];
+  }
+  return difference == 0;
+}
+
+/// Protected device identity. Windows keeps the Snow private key inside native
+/// DPAPI custody; Android unwraps it only through the AndroidKeyStore channel
+/// for the duration of a session call and never writes plaintext to storage.
+final class NativePairingVault {
+  NativePairingVault._(this._library, this.directory, this._android);
+
+  static const _keystore = MethodChannel('org.circalog/pairing_keystore');
   static final Map<String, _Library> _libraries = {};
 
   final _Library _library;
+  final bool _android;
   final String directory;
   String? _handle;
   Uint8List? _public;
 
   static NativePairingVault open(String directory, {String? libraryPath}) {
-    final path = libraryPath ?? 'circalog_pairing.dll';
+    final android = Platform.isAndroid;
+    final path =
+        libraryPath ??
+        (android ? 'libcircalog_pairing.so' : 'circalog_pairing.dll');
     final library = _libraries.putIfAbsent(
       path,
       () => _Library(DynamicLibrary.open(path)),
     );
-    return NativePairingVault._(library, directory);
+    return NativePairingVault._(library, directory, android);
   }
 
-  ({String handle, Uint8List publicKey}) identity() {
+  Future<({String handle, Uint8List publicKey})> identity() async {
     final cached = _handle;
     final cachedPublic = _public;
     if (cached != null && cachedPublic != null) {
       return (handle: cached, publicKey: Uint8List.fromList(cachedPublic));
     }
+    if (_android) return _androidIdentity();
     final dir = Uint8List.fromList(utf8.encode(directory));
     final dirPtr = _library.bytes(dir);
     final handlePtr = _library._alloc(128);
@@ -251,7 +326,81 @@ final class NativePairingVault {
     }
   }
 
-  void clear() {
+  Future<({String handle, Uint8List publicKey})> _androidIdentity() async {
+    try {
+      final exists = await _keystore.invokeMethod<bool>('exists', {
+        'directory': directory,
+      });
+      if (exists == true) {
+        final raw = await _keystore.invokeMethod<Uint8List>('loadPublic', {
+          'directory': directory,
+        });
+        if (raw == null || raw.length != 32) {
+          throw const NativePairingException(-2);
+        }
+        final publicKey = Uint8List.fromList(raw);
+        final handle = _handleFor(publicKey);
+        _handle = handle;
+        _public = Uint8List.fromList(publicKey);
+        return (handle: handle, publicKey: publicKey);
+      }
+      final pair = _library.keypair();
+      try {
+        final raw = await _keystore.invokeMethod<Uint8List>('store', {
+          'directory': directory,
+          'clear': pair.privateKey,
+          'publicKey': pair.publicKey,
+        });
+        if (raw == null || !_same32(raw, pair.publicKey)) {
+          throw const NativePairingException(-2);
+        }
+        final publicKey = Uint8List.fromList(raw);
+        final handle = _handleFor(publicKey);
+        _handle = handle;
+        _public = Uint8List.fromList(publicKey);
+        return (handle: handle, publicKey: publicKey);
+      } finally {
+        pair.privateKey.fillRange(0, pair.privateKey.length, 0);
+      }
+    } on NativePairingException {
+      rethrow;
+    } catch (_) {
+      throw const NativePairingException(-2);
+    }
+  }
+
+  Future<Uint8List> _unwrapAndroidIdentity() async {
+    try {
+      final raw = await _keystore.invokeMethod<Uint8List>('unwrap', {
+        'directory': directory,
+      });
+      if (raw == null || raw.length != 64) {
+        throw const NativePairingException(-2);
+      }
+      return Uint8List.fromList(raw);
+    } on NativePairingException {
+      rethrow;
+    } catch (_) {
+      throw const NativePairingException(-2);
+    }
+  }
+
+  Future<void> clear() async {
+    if (_android) {
+      try {
+        final cleared = await _keystore.invokeMethod<bool>('clear', {
+          'directory': directory,
+        });
+        if (cleared != true) throw const NativePairingException(-2);
+        _handle = null;
+        _public = null;
+        return;
+      } on NativePairingException {
+        rethrow;
+      } catch (_) {
+        throw const NativePairingException(-2);
+      }
+    }
     final dir = Uint8List.fromList(utf8.encode(directory));
     final pointer = _library.bytes(dir);
     try {
@@ -273,15 +422,60 @@ final class NativeNoiseSession {
   final int _id;
   bool _closed = false;
 
-  static NativeNoiseSession start(
+  static Future<NativeNoiseSession> start(
     NativePairingVault vault, {
     required bool initiator,
     Uint8List? expectedRemote,
-  }) {
+  }) async {
     if (expectedRemote != null && expectedRemote.length != 32) {
       throw ArgumentError('Expected remote key must be 32 bytes.');
     }
-    final identity = vault.identity();
+    final identity = await vault.identity();
+    if (vault._android) {
+      try {
+        final clear = await vault._unwrapAndroidIdentity();
+        final privateKey = Uint8List.fromList(clear.sublist(0, 32));
+        final publicKey = Uint8List.fromList(clear.sublist(32, 64));
+        try {
+          if (!_same32(publicKey, identity.publicKey)) {
+            throw const NativePairingException(-2);
+          }
+          final library = vault._library;
+          final privatePtr = library.bytes(privateKey);
+          final publicPtr = library.bytes(publicKey);
+          final expectedPtr = expectedRemote == null
+              ? nullptr.cast<Uint8>()
+              : library.bytes(expectedRemote);
+          final out = library._alloc(8).cast<UintPtr>();
+          try {
+            library.check(
+              library._sessionFromKey(
+                privatePtr,
+                publicPtr,
+                initiator ? 1 : 0,
+                expectedPtr,
+                out,
+              ),
+            );
+            return NativeNoiseSession._(library, out.value);
+          } finally {
+            library.release(privatePtr, 32);
+            library.release(publicPtr, 32);
+            if (expectedRemote != null) {
+              library.release(expectedPtr, 32);
+            }
+            library.release(out.cast<Uint8>(), 8);
+          }
+        } finally {
+          privateKey.fillRange(0, 32, 0);
+          clear.fillRange(0, clear.length, 0);
+        }
+      } on NativePairingException {
+        rethrow;
+      } catch (_) {
+        throw const NativePairingException(-2);
+      }
+    }
     final dir = Uint8List.fromList(utf8.encode(vault.directory));
     final dirPtr = vault._library.bytes(dir);
     final handle = Uint8List.fromList(utf8.encode(identity.handle));
@@ -507,8 +701,8 @@ final class NativePairSession implements PairSession, PairingUiSession {
     required bool host,
     Uint8List? expectedRemote,
   }) async {
-    final identity = vault.identity();
-    final noise = NativeNoiseSession.start(
+    final identity = await vault.identity();
+    final noise = await NativeNoiseSession.start(
       vault,
       initiator: host,
       expectedRemote: expectedRemote,

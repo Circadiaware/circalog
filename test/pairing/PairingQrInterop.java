@@ -30,11 +30,24 @@ public final class PairingQrInterop {
     require(Arrays.equals(expected, segment(valid)), "ZXing changed the binary bytes");
     require(!Arrays.equals(expected, segment(changed)), "Changed fixture encoded the same bytes");
     require(Arrays.equals(expected, segment(mixed)), "Mixed fixture lacks the same BYTE segment");
+    require(Arrays.equals(expected, PairingQrFrame.decode(valid, SIZE, SIZE)),
+        "Canonical decode did not return all 32 bytes");
+    require(Arrays.equals(segment(changed), PairingQrFrame.decode(changed, SIZE, SIZE)),
+        "Changed fixture decode did not preserve its own bytes");
+    require(PairingQrFrame.decode(mixed, SIZE, SIZE) == null, "A mixed QR decoded");
+    require(PairingQrFrame.decode(valid, SIZE, SIZE - 1) == null, "Invalid frame decoded");
+    byte[] corrupt = valid.clone();
+    for (int row = 0; row < 80; row++) {
+      Arrays.fill(corrupt, row * SIZE, row * SIZE + 80, (byte) 0xff);
+    }
+    byte[] corruptDecoded = PairingQrFrame.decode(corrupt, SIZE, SIZE);
+    require(corruptDecoded == null || !Arrays.equals(corruptDecoded, expected),
+        "Corrupt frame matched the binding");
     require(PairingQrFrame.matches(valid, SIZE, SIZE, expected), "Canonical frame was refused");
     require(!PairingQrFrame.matches(changed, SIZE, SIZE, expected), "Changed binding was accepted");
     require(!PairingQrFrame.matches(mixed, SIZE, SIZE, expected), "A mixed QR was accepted");
     require(!PairingQrFrame.matches(valid, SIZE, SIZE - 1, expected), "An invalid frame was accepted");
-    System.out.println("PASS: binary v3-M frame matched; changed byte, mixed mode and invalid frame refused");
+    System.out.println("PASS: binary v3-M decode/compare matched; changed byte, mixed mode, corrupt and invalid frame refused");
   }
 
   private static byte[] read(String directory, int index) throws Exception {

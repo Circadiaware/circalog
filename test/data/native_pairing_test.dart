@@ -14,6 +14,7 @@ import 'package:test/test.dart';
 
 import '../support/conflict_fixture.dart';
 import '../support/fixtures.dart';
+import '../support/temp_database.dart';
 
 String? _libraryPath;
 
@@ -49,8 +50,8 @@ void main() {
       vaultJoinDir,
       libraryPath: library,
     );
-    final hostIdentity = vaultHost.identity();
-    final joinIdentity = vaultJoin.identity();
+    final hostIdentity = await vaultHost.identity();
+    final joinIdentity = await vaultJoin.identity();
     expect(hostIdentity.handle, startsWith('key-'));
     expect(joinIdentity.handle, startsWith('key-'));
     expect(hostIdentity.handle, isNot(joinIdentity.handle));
@@ -65,11 +66,8 @@ void main() {
     final corrupt = Uint8List.fromList(protected)
       ..[protected.length ~/ 2] ^= 0x40;
     File('${corruptDir.path}/identity.bin').writeAsBytesSync(corrupt);
-    expect(
-      () => NativePairingVault.open(
-        corruptDir.path,
-        libraryPath: library,
-      ).identity(),
+    await expectLater(
+      NativePairingVault.open(corruptDir.path, libraryPath: library).identity(),
       throwsA(isA<NativePairingException>()),
     );
 
@@ -84,7 +82,7 @@ void main() {
       try {
         await join.close();
       } catch (_) {}
-      if (root.existsSync()) await root.delete(recursive: true);
+      await removeDatabaseFiles(hostDbPath);
     });
     for (final diary in [host, join]) {
       await diary.createPerson(inezPerson());
@@ -165,13 +163,13 @@ void main() {
       '${root.path}/wrong-vault',
       libraryPath: library,
     );
-    wrongVault.identity();
+    final wrongIdentity = await wrongVault.identity();
     final badPair = _Pair.inMemory();
     final wrongHost = NativePairSession.connect(
       vault: vaultHost,
       wire: badPair.hostWire,
       host: true,
-      expectedRemote: wrongVault.identity().publicKey,
+      expectedRemote: wrongIdentity.publicKey,
     );
     final wrongJoin = NativePairSession.connect(
       vault: vaultJoin,
@@ -182,7 +180,7 @@ void main() {
     await expectLater(wrongHost, throwsA(isA<NativePairingException>()));
     badPair.joinInbox.disconnect();
     await expectLater(wrongJoin, throwsA(isA<Object>()));
-    wrongVault.clear();
+    await wrongVault.clear();
 
     // A fresh reconnect pins the actual learned keys and then resumes the same
     // recipient change. Tampering first must refuse without a commit.
@@ -298,9 +296,9 @@ void main() {
 
     // Clearing the DPAPI identity removes the old key binding; fresh use gets
     // a new library-generated key and cannot match the old local handle.
-    vaultHost.clear();
+    await vaultHost.clear();
     expect(File('$vaultHostDir/identity.bin').existsSync(), isFalse);
-    final freshIdentity = NativePairingVault.open(
+    final freshIdentity = await NativePairingVault.open(
       vaultHostDir,
       libraryPath: library,
     ).identity();

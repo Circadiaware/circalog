@@ -19,7 +19,8 @@ final class NativePairingRuntime implements PairingRuntime {
   PairSocketListener? _listener;
 
   @override
-  Future<Uint8List> identityPublicKey() async => vault.identity().publicKey;
+  Future<Uint8List> identityPublicKey() async =>
+      (await vault.identity()).publicKey;
 
   @override
   Future<({String host, int port})> startHosting() async {

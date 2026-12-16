@@ -50,8 +50,8 @@ void main() {
       '${root.path}/join-vault',
       libraryPath: library,
     );
-    final hostIdentity = vaultHost.identity();
-    final joinIdentity = vaultJoin.identity();
+    final hostIdentity = await vaultHost.identity();
+    final joinIdentity = await vaultJoin.identity();
     for (final diary in [host, join]) {
       await diary.createPerson(inezPerson());
       await diary.createPerson(leoPerson());
