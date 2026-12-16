@@ -1,17 +1,17 @@
 # Decision 0002: authenticated peer transport
 
-**Status:** Deferred · 2026-12-15 · no pairing implementation or dependency acquisition.
+**Status:** Chosen · 2026-12-16 · conditional local implementation; device proof and release remain open.
 
 ## Decision
 
-Deferred. Keep direct pairing (R21) in scope and stop before [task 9.1](../superpowers/plans/2026-12-13-circalog.md#task-91-record-the-transport-gate-and-add-pairing-schema). First pairing requires QR or a reviewed short verification code. Manual comparison or entry of long codes or full fingerprints does not meet the requirement. The available evidence does not establish mutually verified first pairing or a protected identity lifecycle across the required targets.
+Chosen for local implementation in [task 9.1](../superpowers/plans/2026-12-13-circalog.md#task-91-record-the-transport-gate-and-add-pairing-schema): standard `Noise_XX_25519_ChaChaPoly_BLAKE2s` with Snow 0.10.3, binary QR encoding with Dart `qr` 4.0.1 and `meta` 1.19.0, and ZXing Core 3.5.4 compiled from unchanged [publisher source](https://github.com/zxing/zxing/tree/f651b0a0375676e47144f73397dddff8868b0e4c/core/src/main/java). The first-use route is QR; no reviewed short code was selected. Manual entry or comparison of long codes or full fingerprints does not qualify.
 
 ## Candidates
 
 - Pinned TLS 1.3: Dart 3.14.3 in Flutter 3.50.3; compare native Android and Windows providers and Rustls 0.23.49.
 - Noise: compare Snow 0.10.3, `noise_protocol_framework` 1.2.0 and `torann` 0.3.2 against the reviewed XX pattern. Pattern analysis is not implementation review.
 - A relay or account-based service: rejected because the approved first version forbids an account or cloud dependency.
-- Portable files: the required fallback and the only first-version exchange path while this gate is Deferred.
+- Portable files: the required fallback when direct pairing cannot be safely used.
 
 ## Criteria
 
@@ -23,6 +23,12 @@ Deferred. Keep direct pairing (R21) in scope and stop before [task 9.1](../super
 - a documented threat model.
 
 ## Evidence
+
+### Independent source review and approval · 2026-12-16
+
+The exact-source review passed for conditional local implementation. Snow 0.10.3 (crate SHA-256 `9cdc2f454d9ede9afabf52b058a4b871c856df58efb1ffa8ea1e67e32c40c42f`) uses `default-features = false` and only `std`, `default-resolver`, `use-curve25519`, `use-chacha20poly1305`, `use-blake2` and `use-getrandom`. The review covered 29 Rust archives for the target configuration; resolver metadata alone is not acquisition approval. Dart `qr` 4.0.1 (archive SHA-256 `f9461594b257c2ec882159fb8100db28408f6aacdba5b21f109708bce2e482b6`) uses the existing pinned `meta` 1.19.0. The approved ZXing source is commit `f651b0a0375676e47144f73397dddff8868b0e4c`: 239 Java files, parent and Core POMs, LICENSE and NOTICE, with no Maven artifact or build plugins. Preserve all upstream notices and attributions. These are reviewed source pins, not proof of formal audit, runtime compatibility, signed provenance or distribution clearance.
+
+The user approved the reviewed dependencies and specifically approved compiling the exact ZXing publisher source after the independent pass. The local approval does not authorize pin changes, additional inputs, a Maven build or distribution. Windows x64 MSVC and Android x86_64/arm64 native builds and protected storage still require direct verification; the prior TLS experiment below does not establish any of these results.
 
 ### Public survey · 2026-12-15
 
@@ -53,11 +59,13 @@ The independent-review follow-up below was due before M8. No earlier completed s
 
 ### Trust boundary and smallest next proof
 
-Treat discovery and the LAN as untrusted. A one-way QR scan does not identify the scanner to the host. Require the QR or reviewed short-code flow to bind and verify both live endpoints, with explicit owner mapping and scope before sharing diary data; reject mismatches, expired invitations and changed identities. No improvised short code or custom cryptography. Recheck trust on reconnect, stop traffic on Unpair/reset and exclude keys from exports. Assume uncompromised endpoints and an independent comparison; encryption cannot retract already shared copies.
+Treat discovery, the LAN and remote claims as untrusted. Assume uncompromised endpoints and independent physical or assistive observation. Generate fresh ephemeral keys through Snow and send no diary or trust assertion in the handshake. Freeze the complete finished handshake hash and the actual learned 32-byte remote static key before entering ordered, bounded transport. On reconnect verify the full learned key against the approved pin; an expected key set before XX is insufficient.
+
+The laptop displays the frozen 32-byte hash as one binary version 3-M QR. The intended phone compares the full binding against its own completed session and presents its fresh local result. The laptop operator independently observes that result on the intended phone against the same unchanged session; both devices explicitly approve before sharing, with owner mapping and scope persisted alongside the pin. A copied QR or a remote scan acknowledgment is insufficient. Cancel on mismatch, expiry, replacement, backgrounding, interruption or disconnect. Use current-user Windows DPAPI or Android Keystore-protected wrapping at rest, with no plaintext fallback. Unpair/reset invalidates sessions and approvals and removes scoped trust and key material; it cannot retract delivered copies. No keys in exports or backups.
 
 **Partial Windows SDK feasibility:** the isolated loopback check used the existing Flutter 3.50.3 / Dart 3.14.3 and [.NET 8.0.4](https://raw.githubusercontent.com/dotnet/runtime/v8.0.4/LICENSE.TXT) synthetic fixtures. Both endpoints in one process checked preassigned identities: two markers passed for matching identities and none for a missing client identity or either mismatched pin. Both endpoints requested a TLS 1.3 minimum; the negotiated version and rejection of a TLS 1.2-only peer were not independently verified. This is not first-use, independent-device, protected key storage, revocation or paired sync evidence.
 
-Next gate: independently review an exact transport and first-use profile, including credential issuance and protected storage, before authorizing pairing implementation. The [app manifest](../../pubspec.yaml) declares no direct pairing, QR or secure-store package. Evaluate native adapters separately. Any new dependency needs explicit approval to acquire or inspect the exact version, with source, dependency and rights review before adoption. The Android ↔ Windows app proof on an isolated local network requires separate authorization. Local logging must continue offline. Show waiting until each recipient commits and acknowledges; after lost acknowledgement retry without duplication. Verify revocation and divergent corrections on the real path ([design](../superpowers/specs/2026-12-13-circalog-design.md#what-makes-the-design-reliable)).
+Next proof: compile and verify the exact binary QR path locally, then close the protected identity, durable receipt, retry, revocation and conflict checks before seeking separate authorization for the Android ↔ Windows app proof on an isolated local network. Local logging must continue offline. Show waiting until each recipient commits and acknowledges; after lost acknowledgement retry without duplication ([design](../superpowers/specs/2026-12-13-circalog-design.md#what-makes-the-design-reliable)).
 
 ## Fallback
 
@@ -67,7 +75,7 @@ Independently eligible **file portions only**: extend M8's staged conflict prese
 
 ## Stop condition
 
-Stop before pairing implementation while this record says Deferred. Reopen only when a candidate has a published threat model, a maintained implementation, platform support and a review that finds no custom primitive; then record the exact version pin and obtain explicit authorization. No account or relay may be introduced under this gate. If no candidate passes, R21 and M9 remain open. Portable files remain available as the fallback; they do not complete M9.
+Stop the affected work on a changed pin, missing prerequisite, extra dependency, or a failure to verify the identity or protect its key. Obtain explicit approval before acquiring or inspecting any additional input. No custom cryptography, account or relay. R21 and M9 remain open until the approved paired route is verified; portable files do not complete M9.
 
 ### Historical follow-up recorded after the independent review
 

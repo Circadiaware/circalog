@@ -1,6 +1,6 @@
 # Decision 0011: M9 file conflict review
 
-Scope: [9.3 and 9.4](../superpowers/plans/2026-12-13-circalog.md#task-93-apply-one-revision-aware-merge-rule-to-files-and-pairing), file route only. [Direct pairing is Deferred](0002-peer-transport.md). This record gives no credit for enrollment, acknowledgement, revocation, a two-device network session or milestone integration.
+Scope: [9.3 and 9.4](../superpowers/plans/2026-12-13-circalog.md#task-93-apply-one-revision-aware-merge-rule-to-files-and-pairing), file route only. See [decision 0002](0002-peer-transport.md) for the separate direct pairing gate. This record gives no credit for enrollment, acknowledgement, revocation, a two-device network session or milestone integration.
 
 ## What survives a file exchange
 
@@ -58,7 +58,7 @@ The first nine-journey Windows run passed eight. Journey 2 tried to read the off
 
 ## Candidate checks
 
-Flutter 3.50.3, Dart 3.14.3, Windows 11 23H2 x64 build 22631.6199. All passing commands below exited 0. `flutter pub get --offline --enforce-lockfile` preserved the lock. The full suite and Windows used a private copy of 276 checked inputs to protect the previous runner’s absolute SQLite lookup. `dart tool/preflight.dart --verify-record` and `dart tool/check_decisions.dart` are earlier checks on `c1fd82efb3e9449008b16e66ecf9c36493be736b`. The transport decision remains Deferred.
+Flutter 3.50.3, Dart 3.14.3, Windows 11 23H2 x64 build 22631.6199. All passing commands below exited 0. `flutter pub get --offline --enforce-lockfile` preserved the lock. The full suite and Windows used a private copy of 276 checked inputs to protect the previous runner’s absolute SQLite lookup. `dart tool/preflight.dart --verify-record` and `dart tool/check_decisions.dart` are earlier checks on `c1fd82efb3e9449008b16e66ecf9c36493be736b`. The transport decision was Deferred when these file checks ran.
 
 - `flutter analyze --no-pub` found no issues. `dart format --output=none --set-exit-if-changed` reported zero changes on the nine corrected Dart files, including a separate recheck of the integration test after the navigation fix.
 - `flutter test --no-pub -r expanded` passed **338/338**, no skips, on `0a209772f15f5371811efb8a541ebb1f61db59b7`. This includes the version 11 and 12 file cases, additive store migration, editor, History, Log, analysis, light, exchange and reset controls. All 151 tracked Dart inputs matched between the final analysis, both native runs and `38134788c094b9438bcc191425ceb66175cb1714`. Only the integration entry differed from the full suite.
