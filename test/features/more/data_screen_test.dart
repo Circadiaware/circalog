@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:circalog/app/app.dart';
 import 'package:circalog/data/export_service.dart';
 import 'package:circalog/data/import_service.dart';
+import 'package:circalog/data/pairing/pairing_runtime.dart';
 import 'package:circalog/data/sqlite_store.dart';
 import 'package:circalog/domain/ids.dart';
 import 'package:circalog/domain/person.dart';
@@ -59,6 +60,8 @@ void main() {
     ExchangeFiles files,
     Size size, {
     double scale = 1,
+    PairingRuntime? runtime,
+    Future<void> Function()? onResetPairingCustody,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -70,7 +73,12 @@ void main() {
       tester.platformDispatcher.clearTextScaleFactorTestValue();
     });
     await tester.pumpWidget(
-      CircalogApp(databasePath: path, exchangeFiles: files),
+      CircalogApp(
+        databasePath: path,
+        exchangeFiles: files,
+        pairingRuntime: runtime,
+        onResetPairingCustody: onResetPairingCustody,
+      ),
     );
     await tester.pumpAndSettle();
     await tester.tap(find.text('More'));
@@ -108,6 +116,42 @@ void main() {
       expect(latin1.decode(file.bytes), isNot(contains('Mood?')));
     },
   );
+
+  for (final useRuntime in [true, false]) {
+    for (final failing in [false, true]) {
+      testWidgets(
+        'full local reset invokes protected pairing custody cleanup (runtime=$useRuntime failure=$failing)',
+        (tester) async {
+          final runtime = _ResetRuntime()..fail = failing;
+          var callbackClears = 0;
+          await start(
+            tester,
+            ExchangeFiles(choose: (_) => folder.path),
+            const Size(360, 720),
+            runtime: useRuntime ? runtime : null,
+            onResetPairingCustody: useRuntime
+                ? null
+                : () async {
+                    callbackClears++;
+                    if (failing) throw StateError('vault unavailable');
+                  },
+          );
+          await tap(tester, 'reset-all');
+          await tap(tester, 'confirm-reset');
+          expect(runtime.cleared, useRuntime ? 1 : 0);
+          expect(callbackClears, useRuntime ? 0 : 1);
+          expect(
+            find.textContaining(
+              failing
+                  ? 'protected pairing identity could not be removed'
+                  : 'Local reset complete',
+            ),
+            findsWidgets,
+          );
+        },
+      );
+    }
+  }
 
   for (final resetting in [false, true]) {
     testWidgets(
@@ -537,6 +581,58 @@ void main() {
       expect(await check.countPersons(), 2);
     },
   );
+}
+
+final class _ResetRuntime implements PairingRuntime {
+  bool fail = false;
+  int cleared = 0;
+
+  @override
+  Future<void> clearLocalReset() async {
+    cleared++;
+    if (fail) throw StateError('vault unavailable');
+  }
+
+  @override
+  Future<Uint8List> identityPublicKey() => throw UnimplementedError();
+
+  @override
+  Future<({String host, int port})> startHosting({String? approvalId}) =>
+      throw UnimplementedError();
+
+  @override
+  Future<PairingUiSession> acceptHost() => throw UnimplementedError();
+
+  @override
+  Future<PairingUiSession> join(String host, int port, {String? approvalId}) =>
+      throw UnimplementedError();
+
+  @override
+  Future<String> approve(
+    PairingUiSession session,
+    PersonId localPerson,
+    String remoteOwnerId,
+  ) => throw UnimplementedError();
+
+  @override
+  Future<void> cancel() async {}
+
+  @override
+  Future<void> revoke(String approvalId) => throw UnimplementedError();
+
+  @override
+  Future<bool> syncNow(
+    PairingUiSession session, {
+    required bool host,
+    required String approvalId,
+    required PortableSnapshot snapshot,
+  }) => throw UnimplementedError();
+
+  @override
+  List<PairingApprovalSummary> approvals() => const [];
+
+  @override
+  int conflictsFor(PersonId person) => 0;
 }
 
 Future<void> tap(WidgetTester tester, String key) async {

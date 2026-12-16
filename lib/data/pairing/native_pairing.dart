@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 
+import '../export_service.dart';
 import 'pair_transport.dart';
 import 'pairing_runtime.dart';
 import 'pairing_service.dart';
@@ -276,8 +277,12 @@ final class NativePairingVault {
   String? _handle;
   Uint8List? _public;
 
-  static NativePairingVault open(String directory, {String? libraryPath}) {
-    final android = Platform.isAndroid;
+  static NativePairingVault open(
+    String directory, {
+    String? libraryPath,
+    bool? androidOverride,
+  }) {
+    final android = androidOverride ?? Platform.isAndroid;
     final path =
         libraryPath ??
         (android ? 'libcircalog_pairing.so' : 'circalog_pairing.dll');
@@ -855,9 +860,27 @@ final class NativePairSession implements PairSession, PairingUiSession {
 /// The service merge runs only on the final fragment, and a sealed receipt is
 /// returned only if that call reports a durable transaction commit.
 final class NativePairingReceiver {
-  NativePairingReceiver(this._session);
+  NativePairingReceiver(this._session, {int? maxEnvelopeBytes})
+    : _maxEnvelopeBytes = _boundedLimit(maxEnvelopeBytes);
+
+  /// Type byte, two-byte identifier length, and at most one identifier.
+  static const int _maxEnvelopeOverhead = 3 + 0xffff;
+
+  static int _boundedLimit(int? requested) {
+    final hardLimit = _maxEnvelopeOverhead + PortableSnapshot.maxBytes;
+    final limit = requested ?? hardLimit;
+    if (limit < 4 || limit > hardLimit) {
+      throw ArgumentError.value(
+        requested,
+        'maxEnvelopeBytes',
+        'Pairing envelope bound is outside the supported range.',
+      );
+    }
+    return limit;
+  }
 
   final NativePairSession _session;
+  final int _maxEnvelopeBytes;
   final BytesBuilder _buffer = BytesBuilder(copy: false);
   bool _open = false;
 
@@ -882,6 +905,12 @@ final class NativePairingReceiver {
         _buffer.clear();
       } else if (!_open) {
         throw const FormatException('Pairing frame has no start.');
+      }
+      if (_buffer.length + payload.length > _maxEnvelopeBytes) {
+        _session.close();
+        throw const FormatException(
+          'Pairing change exceeds the supported size.',
+        );
       }
       _buffer.add(payload);
       if ((flags & NativePairSession._end) == 0) return null;

@@ -44,6 +44,46 @@ final class PairingStore {
     return id;
   }
 
+  /// Active approved pin and owner mapping for resuming an existing pairing.
+  /// Rejects inactive, malformed or revoked rows instead of inventing a new
+  /// approval or trusting an unbound remote key.
+  ({
+    PersonId owner,
+    PersonId remoteOwner,
+    Uint8List remoteKey,
+    String keyHandle,
+  })?
+  resumePeer(String approval) {
+    final peer = _active(approval);
+    if (peer == null) return null;
+    final key = peer['remote_key'];
+    final handle = peer['key_handle'];
+    final owner = peer['person_id'];
+    final remoteOwner = peer['remote_owner'];
+    if (key is! Uint8List ||
+        key.length != 32 ||
+        handle is! String ||
+        handle.isEmpty ||
+        owner is! String ||
+        owner.isEmpty ||
+        remoteOwner is! String ||
+        remoteOwner.isEmpty) {
+      return null;
+    }
+    return (
+      owner: PersonId(owner),
+      remoteOwner: PersonId(remoteOwner),
+      remoteKey: Uint8List.fromList(key),
+      keyHandle: handle,
+    );
+  }
+
+  bool get hasActiveApprovals => _db
+      .select(
+        'SELECT 1 FROM pairing_peers WHERE remote_key IS NOT NULL LIMIT 1',
+      )
+      .isNotEmpty;
+
   String queueSnapshot(String approval, PortableSnapshot snapshot) {
     final id = newId();
     enqueue(approval, id, snapshot);

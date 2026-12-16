@@ -233,18 +233,27 @@ pub extern "C" fn circalog_vault_identity(
             Ok(pair) => pair,
             Err(_) if !identity_path(&dir).exists() => {
                 let builder = Builder::new(params()?);
-                let keypair = builder.generate_keypair().map_err(|_| ERR_SNOW)?;
-                let private: [u8; 32] = keypair
-                    .private
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| ERR_SNOW)?;
-                let public: [u8; 32] = keypair
-                    .public
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| ERR_SNOW)?;
-                write_identity(&dir, &private, &public)?;
+                let mut keypair = builder.generate_keypair().map_err(|_| ERR_SNOW)?;
+                let mut private: [u8; 32] = match keypair.private.as_slice().try_into() {
+                    Ok(value) => value,
+                    Err(_) => {
+                        scrub(&mut keypair.private);
+                        return Err(ERR_SNOW);
+                    }
+                };
+                let public: [u8; 32] = match keypair.public.as_slice().try_into() {
+                    Ok(value) => value,
+                    Err(_) => {
+                        scrub(&mut keypair.private);
+                        scrub(&mut private);
+                        return Err(ERR_SNOW);
+                    }
+                };
+                scrub(&mut keypair.private);
+                if let Err(code) = write_identity(&dir, &private, &public) {
+                    scrub(&mut private);
+                    return Err(code);
+                }
                 (private, public)
             }
             Err(code) => return Err(code),
@@ -255,7 +264,13 @@ pub extern "C" fn circalog_vault_identity(
             scrub(&mut private);
             return Err(ERR_ARG);
         }
-        let out = output(handle_ptr, handle_cap)?;
+        let out = match output(handle_ptr, handle_cap) {
+            Ok(value) => value,
+            Err(code) => {
+                scrub(&mut private);
+                return Err(code);
+            }
+        };
         out[..bytes.len()].copy_from_slice(bytes);
         unsafe {
             *handle_len = bytes.len();
@@ -363,9 +378,22 @@ pub extern "C" fn circalog_session_new_from_key(
             None
         } else {
             let bytes = unsafe { slice::from_raw_parts(expected_ptr, 32) };
-            Some(bytes.try_into().map_err(|_| ERR_ARG)?)
+            match bytes.try_into() {
+                Ok(value) => Some(value),
+                Err(_) => {
+                    scrub(&mut private);
+                    return Err(ERR_ARG);
+                }
+            }
         };
-        let builder = match Builder::new(params()?).local_private_key(&private) {
+        let params = match params() {
+            Ok(value) => value,
+            Err(code) => {
+                scrub(&mut private);
+                return Err(code);
+            }
+        };
+        let builder = match Builder::new(params).local_private_key(&private) {
             Ok(value) => value,
             Err(_) => {
                 scrub(&mut private);
@@ -442,10 +470,17 @@ impl Session {
         }
         self.binding.copy_from_slice(hash);
         self.remote = remote;
-        self.state = NoiseState::Transport(
-            handshake.into_transport_mode().map_err(|_| ERR_SNOW)?,
-        );
-        Ok(())
+        match handshake.into_transport_mode() {
+            Ok(transport) => {
+                self.state = NoiseState::Transport(transport);
+                Ok(())
+            }
+            Err(_) => {
+                self.failed = true;
+                self.state = NoiseState::Invalid;
+                Err(ERR_SNOW)
+            }
+        }
     }
 
     fn write(&mut self, plain: &[u8], cipher: &mut [u8]) -> Result<usize, i32> {
@@ -453,22 +488,33 @@ impl Session {
             return Err(ERR_STATE);
         }
         let state = std::mem::replace(&mut self.state, NoiseState::Invalid);
-        match state {
+        let result = match state {
             NoiseState::Handshake(mut handshake) => {
-                let count = handshake
-                    .write_message(plain, cipher)
-                    .map_err(|_| ERR_SNOW)?;
+                let count = match handshake.write_message(plain, cipher) {
+                    Ok(count) => count,
+                    Err(_) => {
+                        self.failed = true;
+                        return Err(ERR_SNOW);
+                    }
+                };
                 if handshake.is_handshake_finished() {
-                    self.finish(handshake)?;
+                    if let Err(code) = self.finish(handshake) {
+                        self.failed = true;
+                        return Err(code);
+                    }
                 } else {
                     self.state = NoiseState::Handshake(handshake);
                 }
                 Ok(count)
             }
             NoiseState::Transport(mut transport) => {
-                let count = transport
-                    .write_message(plain, cipher)
-                    .map_err(|_| ERR_SNOW)?;
+                let count = match transport.write_message(plain, cipher) {
+                    Ok(count) => count,
+                    Err(_) => {
+                        self.failed = true;
+                        return Err(ERR_SNOW);
+                    }
+                };
                 self.state = NoiseState::Transport(transport);
                 Ok(count)
             }
@@ -476,7 +522,11 @@ impl Session {
                 self.failed = true;
                 Err(ERR_STATE)
             }
+        };
+        if result.is_err() {
+            self.failed = true;
         }
+        result
     }
 
     fn read(&mut self, cipher: &[u8], plain: &mut [u8]) -> Result<usize, i32> {
@@ -511,7 +561,10 @@ impl Session {
                 self.state = NoiseState::Transport(transport);
                 Ok(count)
             }
-            NoiseState::Invalid => Err(ERR_STATE),
+            NoiseState::Invalid => {
+                self.failed = true;
+                Err(ERR_STATE)
+            }
         };
         if result.is_err() {
             self.failed = true;
@@ -579,11 +632,28 @@ pub extern "C" fn circalog_session_new(
             None
         } else {
             let bytes = unsafe { slice::from_raw_parts(expected_ptr, 32) };
-            Some(bytes.try_into().map_err(|_| ERR_ARG)?)
+            match bytes.try_into() {
+                Ok(value) => Some(value),
+                Err(_) => {
+                    scrub(&mut private);
+                    return Err(ERR_ARG);
+                }
+            }
         };
-        let builder = Builder::new(params()?)
-            .local_private_key(&private)
-            .map_err(|_| ERR_SNOW)?;
+        let params = match params() {
+            Ok(value) => value,
+            Err(code) => {
+                scrub(&mut private);
+                return Err(code);
+            }
+        };
+        let builder = match Builder::new(params).local_private_key(&private) {
+            Ok(value) => value,
+            Err(_) => {
+                scrub(&mut private);
+                return Err(ERR_SNOW);
+            }
+        };
         let handshake = if initiator == 1 {
             builder.build_initiator()
         } else {

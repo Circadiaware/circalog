@@ -159,14 +159,13 @@ class PairingKeystore(context: Context, messenger: BinaryMessenger) {
     }
 
     private fun clear(target: File): Boolean {
+        val temporary = File(target.parentFile, "identity.new")
         if (target.exists() && !target.delete()) throw IllegalStateException()
-        try {
-            val store = KeyStore.getInstance(PROVIDER)
-            store.load(null)
-            if (store.containsAlias(ALIAS)) store.deleteEntry(ALIAS)
-        } catch (_: Throwable) {
-            // The ciphertext is already gone; a missing provider cannot retain the identity.
-        }
-        return !target.exists()
+        if (temporary.exists() && !temporary.delete()) throw IllegalStateException()
+        val store = KeyStore.getInstance(PROVIDER)
+        store.load(null)
+        if (store.containsAlias(ALIAS)) store.deleteEntry(ALIAS)
+        if (store.containsAlias(ALIAS)) throw IllegalStateException()
+        return !target.exists() && !temporary.exists()
     }
 }

@@ -25,12 +25,14 @@ class DataScreen extends StatefulWidget {
     required this.controller,
     required this.files,
     this.pairingRuntime,
+    this.onResetPairingCustody,
     this.onReset,
   });
   final SqliteStore store;
   final LogController controller;
   final ExchangeFiles files;
   final PairingRuntime? pairingRuntime;
+  final Future<void> Function()? onResetPairingCustody;
   final VoidCallback? onReset;
   @override
   State<DataScreen> createState() => _DataScreenState();
@@ -242,12 +244,24 @@ class _DataScreenState extends State<DataScreen> {
   void _erase() => _run(() async {
     final review = _reset!;
     review.confirm(approved: _approved, approveHistory: _approveRetention);
-    _show(
-      _Step.home,
-      'Local reset complete. Other devices and saved files are unchanged.',
-    );
+    final request = review.request;
+    var message =
+        'Local reset complete. Other devices and saved files are unchanged.';
+    if (!store.pairing.hasActiveApprovals) {
+      try {
+        final runtime = widget.pairingRuntime;
+        if (runtime != null) {
+          await runtime.clearLocalReset();
+        } else if (widget.onResetPairingCustody != null) {
+          await widget.onResetPairingCustody!();
+        }
+      } catch (_) {
+        message = 'Local reset complete, but the protected pairing identity could not be removed. Protected key storage should be checked before pairing again.';
+      }
+    }
+    _show(_Step.home, message);
     _reload();
-    await widget.controller.refreshAfterExchange(reset: review.request);
+    await widget.controller.refreshAfterExchange(reset: request);
     if (mounted) widget.onReset?.call();
   });
 

@@ -65,6 +65,7 @@ class _PairingScreenState extends State<PairingScreen>
   String? _error;
   String? _notice;
   String? _approvalId;
+  String? _resumeApprovalId;
   String? _remoteOwner;
   String? _localName;
   PersonId? _localPerson;
@@ -120,6 +121,12 @@ class _PairingScreenState extends State<PairingScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) return;
+    // Opening the app-owned camera scan Activity and the system camera
+    // permission dialog pause/inactivate MainActivity while the scanner call
+    // is pending. Keep the live session alive across those owned transitions;
+    // a cancelled scan still refuses, and genuine backgrounding after the scan
+    // returns is handled below.
+    if (_scanning) return;
     if (_session == null && _stage == _Stage.idle) return;
     unawaited(_stop(background: true));
   }
@@ -140,6 +147,7 @@ class _PairingScreenState extends State<PairingScreen>
       _offer = null;
       _error = null;
       _approvalId = null;
+      _resumeApprovalId = null;
       _localPerson = null;
       _localName = null;
       _remoteOwner = null;
@@ -155,10 +163,10 @@ class _PairingScreenState extends State<PairingScreen>
     return person?.id.value;
   }
 
-  Future<void> _startHost() async {
+  Future<void> _startHost({String? approvalId}) async {
     final runtime = _runtime;
     if (runtime == null || _busy) return;
-    if (_currentPersonId() == null) {
+    if (approvalId == null && _currentPersonId() == null) {
       setState(() => _error = 'Choose or create a person before pairing.');
       return;
     }
@@ -171,7 +179,7 @@ class _PairingScreenState extends State<PairingScreen>
       _stage = _Stage.hosting;
     });
     try {
-      final offer = await runtime.startHosting();
+      final offer = await runtime.startHosting(approvalId: approvalId);
       if (!mounted || flow != _flow) return;
       setState(() => _offer = '${offer.host}:${offer.port}');
       final session = await runtime.acceptHost();
@@ -179,14 +187,20 @@ class _PairingScreenState extends State<PairingScreen>
         session.close();
         return;
       }
-      await _afterHandshake(session, true, flow);
+      if (approvalId == null) {
+        await _afterHandshake(session, true, flow);
+      } else {
+        await _afterResume(session, true, approvalId, flow);
+      }
     } catch (_) {
       if (!mounted || flow != _flow) return;
       setState(() {
         _busy = false;
         _stage = _Stage.idle;
         _offer = null;
-        _error = 'Could not connect to the other device. No diary was sent.';
+        _error = approvalId == null
+            ? 'Could not connect to the other device. No diary was sent.'
+            : 'Could not reconnect to the paired device. The saved pin, owner mapping or approval may no longer match. No diary was sent.';
       });
     }
   }
@@ -209,7 +223,8 @@ class _PairingScreenState extends State<PairingScreen>
       setState(() => _error = 'Enter the other device address as host:port.');
       return;
     }
-    if (_currentPersonId() == null) {
+    final approvalId = _resumeApprovalId;
+    if (approvalId == null && _currentPersonId() == null) {
       setState(() => _error = 'Choose or create a person before pairing.');
       return;
     }
@@ -221,18 +236,28 @@ class _PairingScreenState extends State<PairingScreen>
       _stage = _Stage.connecting;
     });
     try {
-      final session = await runtime.join(endpoint.host, endpoint.port);
+      final session = await runtime.join(
+        endpoint.host,
+        endpoint.port,
+        approvalId: approvalId,
+      );
       if (!mounted || flow != _flow) {
         session.close();
         return;
       }
-      await _afterHandshake(session, false, flow);
+      if (approvalId == null) {
+        await _afterHandshake(session, false, flow);
+      } else {
+        await _afterResume(session, false, approvalId, flow);
+      }
     } catch (_) {
       if (!mounted || flow != _flow) return;
       setState(() {
         _busy = false;
         _stage = _Stage.idle;
-        _error = 'Could not connect to the other device. No diary was sent.';
+        _error = approvalId == null
+            ? 'Could not connect to the other device. No diary was sent.'
+            : 'Could not reconnect to the paired device. The saved pin, owner mapping or approval may no longer match. No diary was sent.';
       });
     }
   }
@@ -266,6 +291,62 @@ class _PairingScreenState extends State<PairingScreen>
         _stage = _Stage.approval;
         _busy = false;
         _offer = null;
+      });
+    } catch (_) {
+      session.close();
+      rethrow;
+    }
+  }
+
+  Future<void> _afterResume(
+    PairingUiSession session,
+    bool host,
+    String approvalId,
+    int flow,
+  ) async {
+    PairingApprovalSummary? found;
+    for (final item in _runtime!.approvals()) {
+      if (item.id == approvalId && item.active) {
+        found = item;
+        break;
+      }
+    }
+    final summary = found;
+    if (summary == null) {
+      session.close();
+      throw StateError('The paired approval is no longer active.');
+    }
+    try {
+      final remoteOwner = await session.exchangeProfile(
+        summary.localPerson.value,
+      );
+      if (!mounted || flow != _flow) {
+        session.close();
+        return;
+      }
+      if (!session.isOpen ||
+          session.approvalId != approvalId ||
+          remoteOwner != summary.remoteOwner) {
+        throw StateError('The paired owner mapping no longer matches.');
+      }
+      setState(() {
+        _session = session;
+        _hostSide = host;
+        _localPerson = summary.localPerson;
+        _localName = summary.localName;
+        _remoteOwner = summary.remoteOwner;
+        _approvalId = approvalId;
+        _resumeApprovalId = null;
+        _confirmed = false;
+        _scanning = false;
+        _scan = _ScanResult.none;
+        _stage = _Stage.linked;
+        _busy = false;
+        _offer = null;
+        _error = null;
+        _reloadApprovals();
+        _notice =
+            'Reconnected to ${summary.localName}. Pending changes can be retried and receipts stay tied to the existing approval.';
       });
     } catch (_) {
       session.close();
@@ -441,23 +522,54 @@ class _PairingScreenState extends State<PairingScreen>
     }
   }
 
-  void _unpair(String approvalId) {
-    _runtime?.revoke(approvalId);
+  Future<void> _unpair(String approvalId) async {
+    final runtime = _runtime;
+    if (runtime == null) return;
+    Object? failure;
+    try {
+      await runtime.revoke(approvalId);
+    } catch (error) {
+      failure = error;
+    }
     if (_approvalId == approvalId) {
       _flow++;
       _session?.close();
       _session = null;
       _approvalId = null;
+      _resumeApprovalId = null;
       _stage = _Stage.idle;
       _busy = false;
       _confirmed = false;
       _scanning = false;
       _scan = _ScanResult.none;
     }
+    if (!mounted) return;
     setState(() {
-      _error = null;
-      _notice = 'Unpaired on this device. Unsent changes were removed.';
+      _error = failure == null ? null : 'Unpair could not complete cleanly. Check the paired device status and protected key storage before retrying.';
+      _notice = failure == null
+          ? 'Unpaired on this device. Unsent changes were removed.'
+          : null;
       _reloadApprovals();
+    });
+  }
+
+  void _beginReconnect(PairingApprovalSummary summary) {
+    if (_busy || !summary.active) return;
+    _flow++;
+    _session?.close();
+    _session = null;
+    unawaited(_runtime?.cancel());
+    setState(() {
+      _resumeApprovalId = summary.id;
+      _stage = _Stage.idle;
+      _busy = false;
+      _confirmed = false;
+      _scanning = false;
+      _scan = _ScanResult.none;
+      _offer = null;
+      _error = null;
+      _notice = null;
+      _approvalId = null;
     });
   }
 
@@ -544,6 +656,7 @@ class _PairingScreenState extends State<PairingScreen>
     }
     if (_stage == _Stage.approval) return _approvalBody(personLine);
     if (_stage == _Stage.linked) return _linkedBody(personLine);
+    if (_resumeApprovalId != null) return _reconnectBody(personLine);
     return [
       Text(personLine, key: const Key('pairing-local-person')),
       const SizedBox(height: 12),
@@ -572,7 +685,9 @@ class _PairingScreenState extends State<PairingScreen>
         const SizedBox(height: 12),
         FilledButton(
           key: const Key('pairing-host'),
-          onPressed: _busy || _runtime == null ? null : _startHost,
+          onPressed: _busy || _runtime == null
+              ? null
+              : () => unawaited(_startHost()),
           child: const Text('Host this device'),
         ),
         const SizedBox(height: 12),
@@ -606,6 +721,96 @@ class _PairingScreenState extends State<PairingScreen>
             ),
           ),
       ],
+    ];
+  }
+
+  List<Widget> _reconnectBody(String personLine) {
+    final approvalId = _resumeApprovalId!;
+    PairingApprovalSummary? selected;
+    for (final summary in _approvals) {
+      if (summary.id == approvalId && summary.active) {
+        selected = summary;
+        break;
+      }
+    }
+    if (selected == null) {
+      return [
+        Text(personLine, key: const Key('pairing-local-person')),
+        _heading('Reconnect paired device'),
+        const Text('The selected paired device is no longer active.'),
+        OutlinedButton(
+          key: const Key('pairing-reconnect-cancel'),
+          onPressed: _busy ? null : () => unawaited(_stop(background: false)),
+          child: const Text('Cancel reconnect'),
+        ),
+      ];
+    }
+    if (_stage == _Stage.hosting && _offer != null) {
+      return [
+        Text(personLine, key: const Key('pairing-local-person')),
+        _heading('Reconnect invitation open'),
+        Text(
+          'On the other open app choose Reconnect for ${selected.localName} and enter this local address:',
+        ),
+        const SizedBox(height: 6),
+        SelectableText(_offer!, key: const Key('pairing-offer')),
+        const SizedBox(height: 8),
+        const Text(
+          'The saved pin and existing approval are verified before any pending change is retried. No new QR code is created.',
+        ),
+        const SizedBox(height: 12),
+        OutlinedButton(
+          key: const Key('pairing-cancel'),
+          onPressed: _busy ? null : () => unawaited(_stop(background: false)),
+          child: const Text('Cancel reconnect'),
+        ),
+      ];
+    }
+    return [
+      Text(personLine, key: const Key('pairing-local-person')),
+      _heading('Reconnect paired device'),
+      Text(
+        '${selected.localName} · ${selected.remoteOwner}',
+        key: const Key('pairing-reconnect-summary'),
+      ),
+      const Text(
+        'Resume the existing approval with its saved pin. No new QR or approval is created, and pending changes keep their identity until the intended recipient confirms a durable save.',
+      ),
+      const SizedBox(height: 12),
+      FilledButton(
+        key: const Key('pairing-reconnect-host'),
+        onPressed: _busy || _runtime == null
+            ? null
+            : () => unawaited(_startHost(approvalId: approvalId)),
+        child: const Text('Wait for paired device'),
+      ),
+      const SizedBox(height: 12),
+      TextField(
+        key: const Key('pairing-address'),
+        controller: _address,
+        enabled: !_busy,
+        decoration: const InputDecoration(
+          labelText: 'Other device address',
+          hintText: 'local-address:port',
+        ),
+      ),
+      const SizedBox(height: 8),
+      OutlinedButton(
+        key: const Key('pairing-connect'),
+        onPressed: _busy || _runtime == null ? null : _connect,
+        child: const Text('Reconnect to host'),
+      ),
+      if (_busy)
+        const Padding(
+          padding: EdgeInsets.only(top: 8),
+          child: LinearProgressIndicator(),
+        ),
+      const SizedBox(height: 8),
+      OutlinedButton(
+        key: const Key('pairing-reconnect-cancel'),
+        onPressed: _busy ? null : () => unawaited(_stop(background: false)),
+        child: const Text('Cancel reconnect'),
+      ),
     ];
   }
 
@@ -792,8 +997,13 @@ class _PairingScreenState extends State<PairingScreen>
                 ),
               ],
               OutlinedButton(
+                key: Key('pairing-reconnect-${summary.id}'),
+                onPressed: _busy ? null : () => _beginReconnect(summary),
+                child: const Text('Reconnect'),
+              ),
+              OutlinedButton(
                 key: Key('pairing-unpair-${summary.id}'),
-                onPressed: () => _unpair(summary.id),
+                onPressed: _busy ? null : () => unawaited(_unpair(summary.id)),
                 child: const Text('Unpair'),
               ),
             ],

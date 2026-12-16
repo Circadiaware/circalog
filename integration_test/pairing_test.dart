@@ -556,8 +556,8 @@ final class _HostRuntime implements PairingRuntime {
   Future<Uint8List> identityPublicKey() => inner.identityPublicKey();
 
   @override
-  Future<({String host, int port})> startHosting() async {
-    final value = await inner.startHosting();
+  Future<({String host, int port})> startHosting({String? approvalId}) async {
+    final value = await inner.startHosting(approvalId: approvalId);
     offer = value;
     return value;
   }
@@ -570,8 +570,8 @@ final class _HostRuntime implements PairingRuntime {
   }
 
   @override
-  Future<PairingUiSession> join(String host, int port) =>
-      inner.join(host, port);
+  Future<PairingUiSession> join(String host, int port, {String? approvalId}) =>
+      inner.join(host, port, approvalId: approvalId);
 
   @override
   Future<String> approve(
@@ -589,7 +589,10 @@ final class _HostRuntime implements PairingRuntime {
   Future<void> cancel() => inner.cancel();
 
   @override
-  void revoke(String approvalId) => inner.revoke(approvalId);
+  Future<void> revoke(String approvalId) => inner.revoke(approvalId);
+
+  @override
+  Future<void> clearLocalReset() => inner.clearLocalReset();
 
   @override
   Future<bool> syncNow(
@@ -623,14 +626,19 @@ final class _JoinRuntime implements PairingRuntime {
   Future<Uint8List> identityPublicKey() => inner.identityPublicKey();
 
   @override
-  Future<({String host, int port})> startHosting() => inner.startHosting();
+  Future<({String host, int port})> startHosting({String? approvalId}) =>
+      inner.startHosting(approvalId: approvalId);
 
   @override
   Future<PairingUiSession> acceptHost() => inner.acceptHost();
 
   @override
-  Future<PairingUiSession> join(String host, int port) async {
-    final value = await inner.join(host, port);
+  Future<PairingUiSession> join(
+    String host,
+    int port, {
+    String? approvalId,
+  }) async {
+    final value = await inner.join(host, port, approvalId: approvalId);
     session = value;
     return value;
   }
@@ -651,7 +659,10 @@ final class _JoinRuntime implements PairingRuntime {
   Future<void> cancel() => inner.cancel();
 
   @override
-  void revoke(String approvalId) => inner.revoke(approvalId);
+  Future<void> revoke(String approvalId) => inner.revoke(approvalId);
+
+  @override
+  Future<void> clearLocalReset() => inner.clearLocalReset();
 
   @override
   Future<bool> syncNow(

@@ -41,16 +41,28 @@ abstract interface class PairingUiSession {
 
 abstract interface class PairingRuntime {
   Future<Uint8List> identityPublicKey();
-  Future<({String host, int port})> startHosting();
+
+  /// Opens a local listener. Passing [approvalId] prepares a verified resume
+  /// using that active approval's stored remote pin instead of new enrollment.
+  Future<({String host, int port})> startHosting({String? approvalId});
   Future<PairingUiSession> acceptHost();
-  Future<PairingUiSession> join(String host, int port);
+
+  /// Connects to a host. Passing [approvalId] resumes that active approval
+  /// with its stored pin and binds the returned session to the same ID.
+  Future<PairingUiSession> join(String host, int port, {String? approvalId});
   Future<String> approve(
     PairingUiSession session,
     PersonId localPerson,
     String remoteOwnerId,
   );
   Future<void> cancel();
-  void revoke(String approvalId);
+
+  /// Revokes one approval, closes its live sessions and removes the shared
+  /// vault identity once no active approvals remain.
+  Future<void> revoke(String approvalId);
+
+  /// Closes local pairing sessions/trust and clears the protected identity.
+  Future<void> clearLocalReset();
   Future<bool> syncNow(
     PairingUiSession session, {
     required bool host,

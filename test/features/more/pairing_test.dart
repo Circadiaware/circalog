@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:circalog/app/app.dart';
 import 'package:circalog/data/export_service.dart';
+import 'package:circalog/data/pairing/native_pairing.dart';
 import 'package:circalog/data/pairing/pairing_runtime.dart';
 import 'package:circalog/data/sqlite_store.dart';
 import 'package:circalog/domain/clock.dart';
@@ -65,6 +67,56 @@ void main() {
     },
   );
 
+  test('Android Keystore vault clear invokes platform custody and surfaces failures', () async {
+    const channel = MethodChannel('org.circalog/pairing_keystore');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final library = Platform.environment['CIRCALOG_PAIRING_DLL'];
+    if (library == null || !File(library).existsSync()) {
+      fail('CIRCALOG_PAIRING_DLL must name the built native pairing library.');
+    }
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      switch (call.method) {
+        case 'exists':
+          return true;
+        case 'loadPublic':
+          return Uint8List.fromList(List.generate(32, (index) => index));
+        case 'clear':
+          return true;
+        default:
+          return null;
+      }
+    });
+    final vault = NativePairingVault.open(
+      'synthetic-android-vault',
+      libraryPath: library,
+      androidOverride: true,
+    );
+    final identity = await vault.identity();
+    expect(identity.publicKey, hasLength(32));
+    await vault.clear();
+    expect(calls.map((call) => call.method), ['exists', 'loadPublic', 'clear']);
+    expect(
+      calls.last.arguments,
+      containsPair('directory', 'synthetic-android-vault'),
+    );
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'clear') {
+        throw PlatformException(code: 'keystore');
+      }
+      return null;
+    });
+    final failing = NativePairingVault.open(
+      'synthetic-android-vault-2',
+      libraryPath: library,
+      androidOverride: true,
+    );
+    await expectLater(failing.clear(), throwsA(isA<NativePairingException>()));
+  });
+
   late String path;
   late SqliteStore store;
   late LogController controller;
@@ -88,7 +140,7 @@ void main() {
   Future<void> pumpScreen(
     WidgetTester tester,
     _FakeRuntime runtime, {
-    _FakeScanner? scanner,
+    PairingQrScanner? scanner,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -378,6 +430,205 @@ void main() {
       expect(runtime.sessions.last.closed, isTrue);
     },
   );
+
+  testWidgets(
+    'pending camera scan survives own Activity lifecycle and still refuses cancellation and background',
+    (tester) async {
+      final runtime = _FakeRuntime();
+      final scanner = _DeferredScanner();
+      await pumpScreen(tester, runtime, scanner: scanner);
+      await tester.enterText(
+        find.byKey(const Key('pairing-address')),
+        '127.0.0.1:4242',
+      );
+      await tester.tap(find.byKey(const Key('pairing-connect')));
+      await tester.pumpAndSettle();
+      final first = runtime.sessions.single;
+      final state =
+          tester.state(find.byType(PairingScreen)) as WidgetsBindingObserver;
+      await tester.tap(find.byKey(const Key('pairing-scan')));
+      await tester.pump();
+      expect(scanner.pending, isTrue);
+      state.didChangeAppLifecycleState(AppLifecycleState.inactive);
+      state.didChangeAppLifecycleState(AppLifecycleState.paused);
+      await tester.pump();
+      expect(first.closed, isFalse);
+      state.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await tester.pump();
+      scanner.complete(
+        PairingQrScanResult(
+          PairingQrScanStatus.scanned,
+          Uint8List.fromList(first.hash),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(first.closed, isFalse);
+      expect(find.byKey(const Key('pairing-scan-match')), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(find.byKey(const Key('pairing-approve')))
+            .onPressed,
+        isNotNull,
+      );
+
+      // Genuine backgrounding after the fresh match still closes the session
+      // and drops the local result.
+      state.didChangeAppLifecycleState(AppLifecycleState.paused);
+      await tester.pumpAndSettle();
+      expect(first.closed, isTrue);
+      expect(find.textContaining('left the foreground'), findsOneWidget);
+      expect(find.byKey(const Key('pairing-scan-match')), findsNothing);
+
+      // A cancelled scan after the same Activity lifecycle must not match.
+      await tester.tap(find.byKey(const Key('pairing-connect')));
+      await tester.pumpAndSettle();
+      final second = runtime.sessions.last;
+      await tester.tap(find.byKey(const Key('pairing-scan')));
+      await tester.pump();
+      state.didChangeAppLifecycleState(AppLifecycleState.inactive);
+      state.didChangeAppLifecycleState(AppLifecycleState.paused);
+      state.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await tester.pump();
+      scanner.complete(
+        const PairingQrScanResult(PairingQrScanStatus.cancelled),
+      );
+      await tester.pumpAndSettle();
+      expect(second.closed, isFalse);
+      expect(find.byKey(const Key('pairing-scan-match')), findsNothing);
+      expect(find.textContaining('Camera scan cancelled'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(find.byKey(const Key('pairing-approve')))
+            .onPressed,
+        isNull,
+      );
+    },
+  );
+
+  testWidgets(
+    'reconnect resumes existing approvals on listener and join without new enrollment',
+    (tester) async {
+      final runtime = _FakeRuntime()
+        ..entries.add(_FakeRuntime.summary(id: 'existing', pending: 1));
+      await pumpScreen(tester, runtime);
+      final reconnect = find.byKey(const Key('pairing-reconnect-existing'));
+      await tester.ensureVisible(reconnect);
+      await tester.pumpAndSettle();
+      await tester.tap(reconnect);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Reconnect paired device'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('pairing-reconnect-host')));
+      await tester.pumpAndSettle();
+      expect(runtime.startedApprovals, ['existing']);
+      expect(runtime.recordedApprovals, isEmpty);
+      expect(runtime.sessions.last.boundApproval, 'existing');
+      expect(find.byKey(const Key('pairing-qr')), findsNothing);
+      expect(find.byKey(const Key('pairing-confirm-code')), findsNothing);
+      expect(find.textContaining('Reconnected to Inez'), findsOneWidget);
+      runtime.syncResult = true;
+      await tester.tap(find.byKey(const Key('pairing-sync')));
+      await tester.pumpAndSettle();
+      expect(runtime.syncApprovals, ['existing']);
+      expect(
+        find.textContaining('No changes waiting for recipient confirmation'),
+        findsOneWidget,
+      );
+      (tester.state(find.byType(PairingScreen)) as WidgetsBindingObserver)
+          .didChangeAppLifecycleState(AppLifecycleState.paused);
+      await tester.pumpAndSettle();
+      expect(runtime.sessions.last.closed, isTrue);
+      expect(find.textContaining('left the foreground'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      final joinRuntime = _FakeRuntime()
+        ..entries.add(_FakeRuntime.summary(id: 'join-existing', pending: 1));
+      await pumpScreen(tester, joinRuntime);
+      final joinReconnect = find.byKey(
+        const Key('pairing-reconnect-join-existing'),
+      );
+      await tester.ensureVisible(joinReconnect);
+      await tester.pumpAndSettle();
+      await tester.tap(joinReconnect);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('pairing-address')),
+        '127.0.0.1:4242',
+      );
+      await tester.tap(find.byKey(const Key('pairing-connect')));
+      await tester.pumpAndSettle();
+      expect(joinRuntime.joinedApprovals, ['join-existing']);
+      expect(joinRuntime.recordedApprovals, isEmpty);
+      expect(joinRuntime.sessions.single.boundApproval, 'join-existing');
+      expect(find.textContaining('Reconnected to Inez'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'reconnect cancellation, pin mismatch and Unpair failure are truthful',
+    (tester) async {
+      final runtime = _FakeRuntime()
+        ..entries.add(_FakeRuntime.summary(id: 'existing', pending: 1));
+      await pumpScreen(tester, runtime);
+      final reconnect = find.byKey(const Key('pairing-reconnect-existing'));
+      await tester.ensureVisible(reconnect);
+      await tester.pumpAndSettle();
+      await tester.tap(reconnect);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('pairing-reconnect-cancel')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Pairing cancelled'), findsOneWidget);
+      expect(runtime.sessions, isEmpty);
+
+      await tester.ensureVisible(reconnect);
+      await tester.pumpAndSettle();
+      await tester.tap(reconnect);
+      await tester.pumpAndSettle();
+      runtime.resumeError = true;
+      await tester.enterText(
+        find.byKey(const Key('pairing-address')),
+        '127.0.0.1:4242',
+      );
+      await tester.tap(find.byKey(const Key('pairing-connect')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Could not reconnect'), findsOneWidget);
+      expect(runtime.recordedApprovals, isEmpty);
+      expect(runtime.sessions, isEmpty);
+      await tester.tap(find.byKey(const Key('pairing-reconnect-cancel')));
+      await tester.pumpAndSettle();
+
+      runtime.revokeError = StateError('vault unavailable');
+      final unpair = find.byKey(const Key('pairing-unpair-existing'));
+      await tester.ensureVisible(unpair);
+      await tester.pumpAndSettle();
+      await tester.tap(unpair);
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Unpair could not complete cleanly'),
+        findsOneWidget,
+      );
+      expect(reconnect, findsOneWidget);
+    },
+  );
+}
+
+final class _DeferredScanner implements PairingQrScanner {
+  Completer<PairingQrScanResult>? _completer;
+
+  bool get pending => _completer != null && !_completer!.isCompleted;
+
+  @override
+  Future<PairingQrScanResult> scan() {
+    final completer = Completer<PairingQrScanResult>();
+    _completer = completer;
+    return completer.future;
+  }
+
+  void complete(PairingQrScanResult result) {
+    final completer = _completer!;
+    _completer = null;
+    completer.complete(result);
+  }
 }
 
 final class _FakeScanner implements PairingQrScanner {
@@ -456,14 +707,21 @@ final class _FakeRuntime implements PairingRuntime {
   final List<_FakeSession> sessions = [];
   final List<String> recordedApprovals = [];
   final List<String> revoked = [];
+  final List<String?> startedApprovals = [];
+  final List<String?> joinedApprovals = [];
+  final List<String> syncApprovals = [];
   int syncCalls = 0;
   int conflictCount = 1;
   bool joinError = false;
+  bool resumeError = false;
   bool waitForApproval = false;
   bool acceptImmediate = true;
   bool syncResult = false;
+  bool clearedCustody = false;
+  Object? revokeError;
   String? lastRemoteOwner;
   Completer<PairingUiSession>? _accept;
+  String? _hostResumeApproval;
 
   static PairingApprovalSummary summary({
     required String id,
@@ -481,11 +739,14 @@ final class _FakeRuntime implements PairingRuntime {
     active: active,
   );
 
-  _FakeSession _newSession() {
+  _FakeSession _newSession({String? approvalId}) {
     final session = _FakeSession(
       remoteProfile: leoPerson().id.value,
-      confirmationGate: waitForApproval ? Completer<void>() : null,
+      confirmationGate: waitForApproval && approvalId == null
+          ? Completer<void>()
+          : null,
     );
+    if (approvalId != null) session.bindApproval(approvalId);
     sessions.add(session);
     return session;
   }
@@ -494,20 +755,33 @@ final class _FakeRuntime implements PairingRuntime {
   Future<Uint8List> identityPublicKey() async => Uint8List(32);
 
   @override
-  Future<({String host, int port})> startHosting() async =>
-      (host: '127.0.0.1', port: 4242);
+  Future<({String host, int port})> startHosting({String? approvalId}) async {
+    startedApprovals.add(approvalId);
+    _hostResumeApproval = approvalId;
+    return (host: '127.0.0.1', port: 4242);
+  }
 
   @override
   Future<PairingUiSession> acceptHost() async {
-    if (acceptImmediate) return _newSession();
+    if (acceptImmediate) {
+      final approvalId = _hostResumeApproval;
+      _hostResumeApproval = null;
+      return _newSession(approvalId: approvalId);
+    }
     final gate = _accept = Completer<PairingUiSession>();
     return gate.future;
   }
 
   @override
-  Future<PairingUiSession> join(String host, int port) async {
+  Future<PairingUiSession> join(
+    String host,
+    int port, {
+    String? approvalId,
+  }) async {
+    joinedApprovals.add(approvalId);
     if (joinError) throw StateError('offline');
-    return _newSession();
+    if (approvalId != null && resumeError) throw StateError('pin mismatch');
+    return _newSession(approvalId: approvalId);
   }
 
   @override
@@ -534,10 +808,25 @@ final class _FakeRuntime implements PairingRuntime {
   }
 
   @override
-  void revoke(String approvalId) {
+  Future<void> revoke(String approvalId) async {
+    final failure = revokeError;
+    if (failure != null) throw failure;
     revoked.add(approvalId);
     final index = entries.indexWhere((entry) => entry.id == approvalId);
     if (index >= 0) {
+      final old = entries[index];
+      entries[index] = summary(
+        id: old.id,
+        localName: old.localName,
+        active: false,
+      );
+    }
+  }
+
+  @override
+  Future<void> clearLocalReset() async {
+    clearedCustody = true;
+    for (var index = 0; index < entries.length; index++) {
       final old = entries[index];
       entries[index] = summary(
         id: old.id,
@@ -555,6 +844,7 @@ final class _FakeRuntime implements PairingRuntime {
     required PortableSnapshot snapshot,
   }) async {
     syncCalls++;
+    syncApprovals.add(approvalId);
     final index = entries.indexWhere((entry) => entry.id == approvalId);
     final old = entries[index];
     entries[index] = summary(
