@@ -9,16 +9,24 @@ import '../domain/ids.dart';
 
 /// Desktop choosers grant a folder for a new file, or an existing file for reading. Document providers return bytes while their one-time grant is valid. Tests substitute only the chooser.
 final class ExchangeFiles {
-  const ExchangeFiles({this.choose});
+  const ExchangeFiles({this.choose, this.openBytes});
   static const channel = MethodChannel('org.circalog/exchange');
   final String? Function(bool folder)? choose;
+  final Future<Uint8List?> Function()? openBytes;
 
   Future<Uint8List?> open() async {
-    final result = choose != null
+    final result = openBytes != null
+        ? await openBytes!()
+        : choose != null
         ? choose!(false)
         : await channel.invokeMethod<Object>('open');
     if (result == null) return null;
-    if (result is Uint8List) return result;
+    if (result is Uint8List) {
+      if (result.length > PortableSnapshot.maxBytes) {
+        throw const FormatException('Choose a file up to 32 MiB.');
+      }
+      return result;
+    }
     return _read(File(result as String));
   }
 

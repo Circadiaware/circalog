@@ -16,6 +16,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../support/exchange_fixture.dart';
 import '../../support/fixtures.dart';
+import '../../support/sleep_import_files.dart';
 import '../../support/temp_database.dart';
 
 void main() {
@@ -89,6 +90,86 @@ void main() {
       scrollable: find.byType(Scrollable).first,
     );
     await tap(tester, 'more-data');
+  }
+
+  for (final (size, scale) in [
+    (const Size(360, 720), 1.5),
+    (const Size(1120, 720), 1.0),
+  ]) {
+    testWidgets(
+      'sleep file requires an owner and can be corrected from History at $size',
+      (tester) async {
+        final db = await diary(path: path);
+        final first = await db.createPerson(inezPerson());
+        final second = await db.createPerson(leoPerson());
+        final bytes = sleepZip({
+          'sleep-export.csv': androidSleepFixture,
+          'prefs.xml': '<fixture/>',
+        });
+        await start(
+          tester,
+          ExchangeFiles(openBytes: () async => bytes),
+          size,
+          scale: scale,
+        );
+        await tap(tester, 'open-sleep-file');
+        final button = find.byKey(const Key('preview-sleep-import'));
+        expect(tester.widget<FilledButton>(button).onPressed, isNull);
+        await tap(tester, 'sleep-owner-${second.id.value}');
+        await tester.ensureVisible(button);
+        await tester.runAsync(() async {
+          await tester.tap(button);
+          for (var attempt = 0; attempt < 50; attempt++) {
+            await tester.pump();
+            if (find.byKey(const Key('confirm-import')).evaluate().isNotEmpty) {
+              return;
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+        });
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Alarms, preferences'), findsOneWidget);
+        expect(await db.history(second.id), isEmpty);
+        await tap(tester, 'confirm-import');
+        expect(
+          find.textContaining('Imported into ${second.displayName}'),
+          findsOneWidget,
+        );
+        final imported = (await db.history(second.id)).single;
+        expect(await db.history(first.id), isEmpty);
+
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Log').last);
+        await tester.pumpAndSettle();
+        await tap(tester, 'person-switcher');
+        await tap(tester, 'switch-${second.id.value}');
+        await tester.tap(find.text('History').last);
+        await tester.pumpAndSettle();
+        await tap(tester, 'history-${imported.id.value}');
+        if (find
+            .byKey(const Key('history-detail-edit'))
+            .evaluate()
+            .isNotEmpty) {
+          await tap(tester, 'history-detail-edit');
+        }
+        final provenance = find.text('Imported from Sleep as Android');
+        await tester.ensureVisible(provenance);
+        await tester.tap(provenance);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('3.25', findRichText: true), findsWidgets);
+
+        final note = find.byKey(const Key('editor-note'));
+        await tester.ensureVisible(note);
+        await tester.enterText(note, 'Local correction');
+        await tester.pumpAndSettle();
+        await tap(tester, 'editor-save');
+        final corrected = (await db.history(second.id)).single;
+        expect(corrected.note, 'Local correction');
+        expect(corrected.end, imported.end);
+        expect((await db.detailsFor(corrected)).importedSource, isNotNull);
+      },
+    );
   }
 
   testWidgets(

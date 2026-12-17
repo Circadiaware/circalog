@@ -22,7 +22,7 @@ static void choose_file(FlMethodChannel*, FlMethodCall* call, gpointer parent) {
     return;
   }
   g_autoptr(GtkFileChooserNative) picker = gtk_file_chooser_native_new(
-      folder ? "Choose a folder for the new file" : "Open a Circalog backup",
+      folder ? "Choose a folder for the new file" : "Open a local diary file",
       GTK_WINDOW(parent), folder ? GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER
                                  : GTK_FILE_CHOOSER_ACTION_OPEN,
       folder ? "Select" : "Open", "Cancel");

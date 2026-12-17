@@ -1,5 +1,9 @@
 # TODO
 
+## Sleep diary import verification
+
+* [ ] Review the [pinned format coverage and synthetic journeys](docs/decisions/0015-sleep-diary-import.md). Exercise the native picker, explicit owner mapping, review, recovery and imported-entry correction on Android, iOS, Windows, macOS and Linux (including GNOME and KDE on X11 and Wayland). Use synthetic files only; check screen-reader announcements and text scaling using the native targets.
+
 ## M9 file conflict verification
 
 * [ ] With isolated destinations, extend the [M8 native checks](#m8-portable-exchange-verification) to the [Friday comparison and returned question deletion](docs/decisions/0011-m9-evidence.md#file-journeys-and-representative-failures). Check focus, spoken alternatives, keyboard and touch, cancellation, deferred drafts, reopening, fixed end and settled totals on Android and iOS, Windows, macOS and Linux (GNOME and KDE, X11 and Wayland). The Windows and Android integration runs used real files with injected selections. Check a repeated hour after a device time-zone change and recovery from actual process interruption on isolated test systems.

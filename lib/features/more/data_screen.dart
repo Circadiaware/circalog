@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -7,6 +8,8 @@ import '../../data/import_service.dart';
 import '../../data/legacy_import.dart';
 import '../../data/pairing/pairing_runtime.dart';
 import '../../data/reset_service.dart';
+import '../../data/sleep_import/import.dart';
+import '../../data/sleep_import/reader.dart';
 import '../../data/sqlite_store.dart';
 import '../../domain/clock.dart';
 import '../../domain/graph_model.dart';
@@ -38,7 +41,7 @@ class DataScreen extends StatefulWidget {
   State<DataScreen> createState() => _DataScreenState();
 }
 
-enum _Step { home, write, owners, preview, reset, differences }
+enum _Step { home, write, owners, sleepOwner, preview, reset, differences }
 
 class _DataScreenState extends State<DataScreen> {
   final _confirm = FocusNode();
@@ -57,6 +60,15 @@ class _DataScreenState extends State<DataScreen> {
   final _owners = <PersonId, PersonId?>{};
   ImportPreview? _plan;
   LegacyReview? _legacy;
+  SleepImportReview? _sleepReview;
+  Uint8List? _sleepBytes;
+  List<Person> _sleepPeople = const [];
+  Person? _sleepDestination;
+  bool _separateSleep = false;
+  bool _sleepNeedsOffset = false;
+  SleepFileFormat _sleepFormat = SleepFileFormat.auto;
+  String _sleepName = '';
+  String _sleepOffset = '';
   List<Difference> _differences = [];
   bool _hasRecovery = false;
   List<String> _records = const [];
@@ -104,6 +116,13 @@ class _DataScreenState extends State<DataScreen> {
         _plan = null;
         _stage = null;
         _legacy = null;
+        _sleepReview = null;
+        _sleepBytes = null;
+        _sleepPeople = const [];
+        _sleepDestination = null;
+        _separateSleep = _sleepNeedsOffset = false;
+        _sleepFormat = SleepFileFormat.auto;
+        _sleepName = _sleepOffset = '';
         _owners.clear();
       }
     });
@@ -219,13 +238,69 @@ class _DataScreenState extends State<DataScreen> {
     _show(_Step.preview);
   }
 
+  void _openSleep() => _run(() async {
+    final bytes = await widget.files.open();
+    if (!mounted) return;
+    if (bytes == null) {
+      _show(_Step.home, 'Open cancelled. No changes were made.');
+      return;
+    }
+    if (bytes.isEmpty || bytes.length > maxSleepImportBytes) {
+      throw const FormatException(
+        'Choose a non-empty sleep file up to 16 MiB.',
+      );
+    }
+    final owners = await store.people();
+    if (!mounted) return;
+    _sleepBytes = bytes;
+    _sleepPeople = owners;
+    _show(_Step.sleepOwner);
+  });
+
+  void _previewSleep() => _run(() async {
+    try {
+      final destination = _separateSleep
+          ? Person(id: PersonId(newId()), displayName: _sleepName.trim())
+          : _sleepDestination!;
+      final offset = _sleepNeedsOffset ? _parseOffset(_sleepOffset) : null;
+      final diary = await compute(_decodeSleep, (
+        bytes: _sleepBytes!,
+        format: _sleepFormat,
+        offset: offset,
+      ), debugLabel: 'sleep-file-reader');
+      if (!mounted) return;
+      final review = store.sleepImport.preview(
+        diary,
+        destination,
+        newPerson: _separateSleep,
+      );
+      _sleepDestination = destination;
+      _sleepReview = review;
+      _plan = review.plan;
+      _stage = review.plan.stage;
+      _show(_Step.preview);
+    } on SleepOffsetRequired {
+      if (!mounted) return;
+      _sleepNeedsOffset = true;
+      _show(
+        _Step.sleepOwner,
+        'The source records clock times without an offset. Enter the offset used when they were recorded.',
+      );
+    } on FormatException catch (error) {
+      _show(_Step.sleepOwner, error.message);
+    } on ReviewRequired catch (error) {
+      _show(_Step.sleepOwner, error.message);
+    }
+  });
+
   void _apply() => _run(() async {
     final counts = _plan!.counts;
+    final destination = _sleepReview == null ? null : _sleepDestination;
     _plan!.importApply();
     _show(
       _Step.home,
       counts.hasChanges
-          ? 'Imported. ${counts.conflicts} new conflicts for review.'
+          ? '${destination == null ? 'Imported' : 'Imported into ${destination.displayName}'}. ${counts.conflicts} new conflicts for review.'
           : 'Already present. No changes were made.',
     );
     if (counts.hasChanges) {
@@ -285,6 +360,7 @@ class _DataScreenState extends State<DataScreen> {
       _Step.home => 'Data & devices',
       _Step.write => _csv ? 'Review CSV' : 'Review backup',
       _Step.owners => 'Choose each owner',
+      _Step.sleepOwner => 'Import a sleep diary',
       _Step.preview => 'Review import',
       _Step.reset => 'Review local reset',
       _Step.differences => 'Review conflicts',
@@ -330,6 +406,7 @@ class _DataScreenState extends State<DataScreen> {
                           _Step.home => _home(),
                           _Step.write => _writeReview(),
                           _Step.owners => _ownerReview(),
+                          _Step.sleepOwner => _sleepOwnerReview(),
                           _Step.preview => _importReview(),
                           _Step.reset => _resetReview(),
                           _Step.differences => _versions(_differences),
@@ -432,6 +509,7 @@ class _DataScreenState extends State<DataScreen> {
       ),
       _heading('Import and recovery'),
       _action('open-file', 'Open a Circalog file', _open),
+      _action('open-sleep-file', 'Import a sleep diary', _openSleep),
       if (_hasRecovery) ...[
         const Text(
           'The latest pre-import snapshot can be saved separately or reviewed for merging. It does not undo later edits.',
@@ -604,12 +682,96 @@ class _DataScreenState extends State<DataScreen> {
     ];
   }
 
+  List<Widget> _sleepOwnerReview() => [
+    const Text(
+      'Choose whose records are in this file. Import one person per file. '
+      'The file is read on this device.',
+    ),
+    _heading('Destination diary'),
+    for (final person in _sleepPeople)
+      _action(
+        'sleep-owner-${person.id.value}',
+        'Use ${_name(person)}',
+        () => setState(() {
+          _sleepDestination = person;
+          _separateSleep = false;
+        }),
+        chosen: !_separateSleep && _sleepDestination?.id == person.id,
+      ),
+    _action(
+      'sleep-owner-separate',
+      'Create a separate diary',
+      () => setState(() => _separateSleep = true),
+      chosen: _separateSleep,
+    ),
+    if (_separateSleep)
+      TextFormField(
+        initialValue: _sleepName,
+        enabled: !_busy,
+        maxLength: 120,
+        onChanged: (value) => setState(() => _sleepName = value),
+        decoration: const InputDecoration(labelText: 'Name for the new diary'),
+      ),
+    const SizedBox(height: 12),
+    DropdownButtonFormField<SleepFileFormat>(
+      initialValue: _sleepFormat,
+      isExpanded: true,
+      decoration: const InputDecoration(labelText: 'File format'),
+      items: [
+        for (final format in SleepFileFormat.values)
+          DropdownMenuItem(value: format, child: Text(format.label)),
+      ],
+      onChanged: _busy
+          ? null
+          : (format) => setState(() {
+              _sleepFormat = format!;
+              _sleepNeedsOffset = false;
+              _sleepOffset = '';
+            }),
+    ),
+    if (_sleepNeedsOffset)
+      TextFormField(
+        key: const Key('sleep-source-offset'),
+        initialValue: _sleepOffset,
+        enabled: !_busy,
+        autocorrect: false,
+        onChanged: (value) => setState(() => _sleepOffset = value),
+        decoration: const InputDecoration(
+          labelText: 'Source UTC offset',
+          hintText: '+02:00 or -05:00',
+        ),
+      ),
+    _action(
+      'preview-sleep-import',
+      'Preview sleep import',
+      (_separateSleep
+                  ? _sleepName.trim().isNotEmpty
+                  : _sleepDestination != null) &&
+              (!_sleepNeedsOffset || _sleepOffset.trim().isNotEmpty)
+          ? _previewSleep
+          : null,
+      primary: true,
+    ),
+  ];
+
   List<Widget> _importReview() {
     final plan = _plan!, c = plan.counts, stage = plan.stage;
     return [
-      Text(
-        'Verified file v${stage.file.fileVersion} · ${stage.file.counts['events']} entries',
-      ),
+      if (_sleepReview case final review?) ...[
+        _heading(review.format.label),
+        Text(
+          '${stage.file.counts['events']} entries ready to review · '
+          '${review.skipped} skipped · ${review.repeatedInFile} repeated within this file.',
+        ),
+        const Text(
+          'Source details include original tags, ratings and any supported source measurements. '
+          'They stay with the entry. Entries from different sources are kept separate.',
+        ),
+        for (final warning in review.warnings) Text(warning),
+      ] else
+        Text(
+          'Verified file v${stage.file.fileVersion} · ${stage.file.counts['events']} entries',
+        ),
       for (final owner in stage.owners)
         Text(
           '${_name(owner)} → ${stage.localPeople.where((p) => p.id.value == plan.mapping[owner.id.value]).map(_name).firstOrNull ?? 'separate new profile'}',
@@ -793,4 +955,25 @@ class _DataScreenState extends State<DataScreen> {
       ),
     ];
   }
+}
+
+typedef _SleepBytes = ({Uint8List bytes, SleepFileFormat format, int? offset});
+
+SleepDiaryRead _decodeSleep(_SleepBytes input) => readSleepDiary(
+  input.bytes,
+  format: input.format,
+  offsetMinutes: input.offset,
+);
+
+int _parseOffset(String input) {
+  final match = RegExp(r'^([+-])(\d{2}):(\d{2})$').firstMatch(input.trim());
+  if (match != null) {
+    final hour = int.parse(match[2]!);
+    final minute = int.parse(match[3]!);
+    final total = hour * 60 + minute;
+    if (minute < 60 && total <= 840) return match[1] == '-' ? -total : total;
+  }
+  throw const FormatException(
+    'Enter a UTC offset such as +02:00, -05:00 or +00:00.',
+  );
 }

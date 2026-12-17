@@ -90,6 +90,7 @@ class EditorController extends ChangeNotifier {
   /// Gaps and the latest correction preview. Flags are shown, never repaired.
   List<Interruption> interruptions = const <Interruption>[];
   List<Observation> observations = const [];
+  Map<String, Object?>? importedSource;
   StreamSubscription<void>? _observationChanges;
   int _observationRequest = 0;
   bool _disposed = false;
@@ -142,6 +143,7 @@ class EditorController extends ChangeNotifier {
     try {
       allTags = await store.tags();
       final details = await store.detailsFor(current);
+      importedSource = details.importedSource;
       note = current.note;
       _initialNote = note;
       selectedTagIds = <TagId>{for (final tag in details.tags) tag.id};

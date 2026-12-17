@@ -11,11 +11,13 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  crypto: 3.0.8
   material_ui: ^1.1.0
   path: 1.9.1
   path_provider: 2.1.6
   qr: 4.0.1
   sqlite3: 3.9.3
+  xml: 6.6.1
 
 dev_dependencies:
   flutter_test:
@@ -27,3 +29,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - third_party/sleepdiary_core/LICENSE

@@ -36,7 +36,7 @@ class MainFlutterWindow: NSWindow {
       picker.canChooseDirectories = folder
       picker.allowsMultipleSelection = false
       picker.canCreateDirectories = folder
-      picker.message = folder ? "Choose a folder for the new file" : "Open a Circalog backup"
+      picker.message = folder ? "Choose a folder for the new file" : "Open a local diary file"
       picker.begin { response in
         result(response == .OK ? picker.url?.path : nil)
       }

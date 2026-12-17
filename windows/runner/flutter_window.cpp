@@ -27,7 +27,7 @@ void PickFile(HWND window, const flutter::MethodCall<Value>& call, Reply reply) 
     hr = dialog->SetOptions(options | FOS_DONTADDTORECENT | FOS_FORCEFILESYSTEM |
         FOS_PATHMUSTEXIST | (folder ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST));
   }
-  if (SUCCEEDED(hr)) hr = dialog->SetTitle(folder ? L"Choose a folder for the new file" : L"Open a Circalog backup");
+  if (SUCCEEDED(hr)) hr = dialog->SetTitle(folder ? L"Choose a folder for the new file" : L"Open a local diary file");
   if (SUCCEEDED(hr)) hr = dialog->Show(window);
   if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
     reply->Success();
