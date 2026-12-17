@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -417,6 +418,10 @@ class _EventEditorState extends State<EventEditor> {
                   ),
                   onChanged: controller.setNote,
                 ),
+                if (controller.importedSource case final source?) ...[
+                  const SizedBox(height: 12),
+                  _ImportedSource(source),
+                ],
                 const SizedBox(height: 24),
                 _tagsSection(context, controller),
                 const SizedBox(height: 24),
@@ -772,6 +777,38 @@ class _EventEditorState extends State<EventEditor> {
   /// that would be normalized silently, such as month 13.
   DateTime? _parseWallClock(String text) {
     return parseWallClock(text);
+  }
+}
+
+class _ImportedSource extends StatelessWidget {
+  const _ImportedSource(this.source);
+  final Map<String, Object?> source;
+
+  @override
+  Widget build(BuildContext context) => ExpansionTile(
+    title: Text('Imported from ${source['format']}'),
+    subtitle: const Text('Original source details'),
+    childrenPadding: const EdgeInsets.all(12),
+    expandedCrossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      for (final field in source.entries)
+        if (field.key != 'format' && field.key != 'values')
+          _sourceField(field.key, field.value),
+      if (source['values'] case final Map<String, Object?> values)
+        for (final field in values.entries) _sourceField(field.key, field.value),
+    ],
+  );
+
+  Widget _sourceField(String name, Object? value) {
+    final display = switch (value) {
+      List values when values.length > 12 => '${values.length} values retained from the source',
+      String text => text,
+      _ => jsonEncode(value),
+    };
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: SelectableText('$name: $display'),
+    );
   }
 }
 

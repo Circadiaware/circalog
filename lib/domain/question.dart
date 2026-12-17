@@ -141,11 +141,13 @@ final class EventDetails {
     this.tags = const <Tag>[],
     this.links = const <EventLink>[],
     this.answers = const <QuestionId, String>{},
+    this.importedSource,
   });
 
   final List<Tag> tags;
   final List<EventLink> links;
   final Map<QuestionId, String> answers;
+  final Map<String, Object?>? importedSource;
 
   String? answerFor(QuestionId questionId) => answers[questionId];
 }

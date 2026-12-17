@@ -16,6 +16,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../support/exchange_fixture.dart';
 import '../../support/fixtures.dart';
+import '../../support/sleep_import_files.dart';
 import '../../support/temp_database.dart';
 
 void main() {
@@ -89,6 +90,53 @@ void main() {
       scrollable: find.byType(Scrollable).first,
     );
     await tap(tester, 'more-data');
+  }
+
+  for (final (size, scale) in [
+    (const Size(360, 720), 1.5),
+    (const Size(1120, 720), 1.0),
+  ]) {
+    testWidgets('sleep file requires an owner and confirmation at $size', (
+      tester,
+    ) async {
+      final db = await diary(path: path);
+      final first = await db.createPerson(inezPerson());
+      final second = await db.createPerson(leoPerson());
+      final bytes = sleepZip({
+        'sleep-export.csv': androidSleepFixture,
+        'prefs.xml': '<fixture/>',
+      });
+      await start(
+        tester,
+        ExchangeFiles(openBytes: () async => bytes),
+        size,
+        scale: scale,
+      );
+      await tap(tester, 'open-sleep-file');
+      final button = find.byKey(const Key('preview-sleep-import'));
+      expect(tester.widget<FilledButton>(button).onPressed, isNull);
+      await tap(tester, 'sleep-owner-${second.id.value}');
+      await tester.ensureVisible(button);
+      await tester.runAsync(() async {
+        await tester.tap(button);
+        for (var attempt = 0; attempt < 50; attempt++) {
+          await tester.pump();
+          if (find.byKey(const Key('confirm-import')).evaluate().isNotEmpty)
+            return;
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+      });
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Alarms, preferences'), findsOneWidget);
+      expect(await db.history(second.id), isEmpty);
+      await tap(tester, 'confirm-import');
+      expect(
+        find.textContaining('Imported into ${second.displayName}'),
+        findsOneWidget,
+      );
+      expect(await db.history(second.id), hasLength(1));
+      expect(await db.history(first.id), isEmpty);
+    });
   }
 
   testWidgets(

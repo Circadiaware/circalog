@@ -24,6 +24,7 @@ import 'pairing/pairing_store.dart';
 import 'reset_service.dart';
 import 'schema.dart';
 import 'settings_store.dart';
+import 'sleep_import/import.dart';
 
 /// Durable SQLite implementation of [LocalStore]. Every write runs in a
 /// `BEGIN IMMEDIATE` transaction; the operation receipt is checked before the
@@ -35,6 +36,7 @@ final class SqliteStore implements LocalStore {
   ExportService get exports => ExportService(_database);
   ImportService get imports => ImportService(_database);
   LegacyImport get legacy => LegacyImport(_database);
+  SleepImport get sleepImport => SleepImport(_database);
   ResetService get reset => ResetService(_database);
   PairingStore get pairing => PairingStore(_database);
   final _observedEntries = StreamController<(PersonId, EventId)>.broadcast();
@@ -571,12 +573,23 @@ final class SqliteStore implements LocalStore {
     );
     final links = await linksFor(event.id);
     final answers = await answersFor(event.id);
+    final sourceRow = event.id.value.startsWith(SleepImport.eventPrefix)
+        ? _database.select(
+            'SELECT additional_data FROM events WHERE id=? AND person_id=?',
+            [event.id.value, event.personId.value],
+          ).firstOrNull
+        : null;
+    final source = sourceRow?['additional_data'];
+    final import = source == null
+        ? null
+        : (jsonDecode(source as String) as DataRow)[SleepImport.detailsKey];
     return EventDetails(
       tags: <Tag>[for (final row in tagRows) _tagFromRow(row)],
       links: links,
       answers: <QuestionId, String>{
         for (final answer in answers) answer.questionId: answer.value,
       },
+      importedSource: import is DataRow ? import : null,
     );
   }
 
