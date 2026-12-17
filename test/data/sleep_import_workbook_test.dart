@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:circalog/data/sleep_import/reader.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -410,6 +412,140 @@ void main() {
     },
   );
 
+  test('graph accepts upstream-style shaded headers in both orientations', () {
+    // Upstream exports shade header cells with a nonzero fill.
+    final direct = sleepZip(
+      workbook(
+        row(1, [
+              for (final (index, text) in [
+                'midnight',
+                '6am',
+                '12 noon',
+                '6pm',
+              ].indexed)
+                label('${String.fromCharCode(66 + index)}1', text, style: 3),
+            ]) +
+            row(2, [
+              label('A2', '2024-06-03', style: 3),
+              fill('B2', 3),
+              fill('C2', 3),
+              fill('D2', 4),
+              fill('E2', 4),
+            ]) +
+            row(5, [fill('A5', 3), label('B5', 'Asleep')]) +
+            row(6, [fill('A6', 4), label('B6', 'Awake')]),
+      ),
+    );
+    final directDiary = readSleepDiary(direct, offsetMinutes: 0);
+    expect(directDiary.format, SleepFileFormat.spreadsheetGraph);
+    expect(
+      directDiary.records.map(
+        (record) =>
+            (record.kind, record.start.local.hour, record.end!.local.hour),
+      ),
+      [(SleepRecordKind.asleep, 0, 12), (SleepRecordKind.awake, 12, 0)],
+    );
+    expect(directDiary.records.last.end!.utc, DateTime.utc(2024, 6, 4));
+
+    final transposed = sleepZip(
+      workbook(
+        row(1, [
+              label('B1', '2024-06-03', style: 3),
+              label('C1', '2024-06-05', style: 3),
+            ]) +
+            row(2, [
+              label('A2', '00:00', style: 3),
+              fill('B2', 3),
+              fill('C2', 3),
+            ]) +
+            row(3, [
+              label('A3', '12:00', style: 3),
+              fill('B3', 3),
+              fill('C3', 3),
+            ]) +
+            row(6, [label('A6', 'Asleep', style: 3)]),
+      ),
+    );
+    final transposedDiary = readSleepDiary(transposed, offsetMinutes: 0);
+    expect(transposedDiary.format, SleepFileFormat.spreadsheetGraph);
+    expect(
+      transposedDiary.records.map((record) => record.kind),
+      everyElement(SleepRecordKind.asleep),
+    );
+    expect(transposedDiary.records.map((record) => record.start.utc), [
+      DateTime.utc(2024, 6, 3),
+      DateTime.utc(2024, 6, 5),
+    ]);
+    expect(transposedDiary.records.map((record) => record.end!.utc), [
+      DateTime.utc(2024, 6, 4),
+      DateTime.utc(2024, 6, 6),
+    ]);
+  });
+
+  test('graph rejects malformed shaded headers in both orientations', () {
+    Object? capture(Uint8List bytes) {
+      try {
+        readSleepDiary(bytes, offsetMinutes: 0);
+      } on FormatException catch (caught) {
+        return caught;
+      }
+      return null;
+    }
+
+    final direct = sleepZip(
+      workbook(
+        row(1, [
+              label('B1', 'midnight'),
+              label('C1', '1am'),
+              label('D1', 'not a clock', style: 3),
+            ]) +
+            row(2, [
+              label('A2', '2024-06-03'),
+              fill('B2', 3),
+              fill('C2', 3),
+              fill('D2', 3),
+            ]) +
+            row(5, [fill('A5', 3), label('B5', 'Asleep')]) +
+            row(6, [fill('A6', 4), label('B6', 'Awake')]),
+      ),
+    );
+    final directError = capture(direct);
+    expect(directError, isA<FormatException>());
+    expect(
+      (directError! as FormatException).message.toString(),
+      isNot(contains('not a clock')),
+    );
+
+    final transposed = sleepZip(
+      workbook(
+        row(1, [
+              label('B1', '2024-06-03'),
+              label('C1', '2024-06-04'),
+              label('D1', 'not a date', style: 3),
+            ]) +
+            row(2, [
+              label('A2', '00:00'),
+              fill('B2', 3),
+              fill('C2', 3),
+              fill('D2', 3),
+            ]) +
+            row(3, [
+              label('A3', '12:00'),
+              fill('B3', 3),
+              fill('C3', 3),
+              fill('D3', 3),
+            ]) +
+            row(6, [label('A6', 'Asleep', style: 3)]),
+      ),
+    );
+    final transposedError = capture(transposed);
+    expect(transposedError, isA<FormatException>());
+    expect(
+      (transposedError! as FormatException).message.toString(),
+      isNot(contains('not a date')),
+    );
+  });
+
   test('graph rejects malformed, gapped or decreasing headers without source text', () {
     final messages = <String>{};
     for (final headers in [
@@ -429,6 +565,10 @@ void main() {
       label('B1', 'midnight') + label('C1', '1am') + label('D1', '12 am'),
       // Strict 12-hour validation rejects hours outside 1..12.
       label('B1', '12 midnight') + label('C1', '13 pm') + label('D1', '2 am'),
+      // The upstream sample's context-dependent "11-midnight" alias stays refused.
+      label('B1', 'midnight') +
+          label('C1', '10pm') +
+          label('D1', '11-midnight'),
     ]) {
       final bytes = sleepZip(
         workbook(
@@ -448,6 +588,7 @@ void main() {
       final message = (error! as FormatException).message.toString();
       expect(message, isNot(contains('not a clock')));
       expect(message, isNot(contains('13 pm')));
+      expect(message, isNot(contains('11-midnight')));
       messages.add(message);
     }
     expect(messages, hasLength(1));

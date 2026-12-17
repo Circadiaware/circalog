@@ -435,46 +435,95 @@ int? _elapsedClock(String text) {
 
 void _graph(Map<_Position, _Cell> cells, _Read read) {
   _Cell cell(int row, int column) => cells[(row, column)] ?? _emptyCell;
-  // Only A1 is a corner. Every other unfilled text cell on a header line is a
-  // header label and must occupy the contiguous run starting at index 2. The
-  // legend's filled swatches are style samples rather than header labels.
+  bool statusText(String text) {
+    if (text.trim().isEmpty) return false;
+    try {
+      _status(text);
+      return true;
+    } on FormatException {
+      return false;
+    }
+  }
+
+  // A genuine legend label is a recognized sleep/wake status on a filled
+  // swatch, or an unfilled status cell beside a filled swatch. Shaded header
+  // cells carry clock/date labels instead, so fill alone never hides a header.
+  bool legendCell(int row, int column, _Cell value) {
+    final text = value.text.trim();
+    if (!statusText(text)) return false;
+    if (value.fill != 0) return true;
+    for (final (r, c) in [
+      (row - 1, column),
+      (row, column + 1),
+      (row + 1, column),
+      (row, column - 1),
+    ]) {
+      if (r < 1 || c < 1) continue;
+      if (cell(r, c).fill != 0) return true;
+    }
+    return false;
+  }
+
+  DateTime? headerTime(String value, bool dates) {
+    try {
+      if (dates) {
+        final match = _isoClock.firstMatch(value.trim());
+        if (match == null) return null;
+        return _wall(
+          int.parse(match[1]!),
+          int.parse(match[2]!),
+          int.parse(match[3]!),
+        );
+      }
+      return _timeOnly(value);
+    } on FormatException {
+      // An invalid twelve-hour label is a header parse failure, not a
+      // diagnostic that embeds source text.
+      return null;
+    }
+  }
+
   _Axis? axis(bool horizontal, bool dates) {
-    final line = <int>[];
+    // Only A1 is a corner and is ignored in both axes. Header cells may be
+    // shaded (upstream exports shade headers), so fill does not exclude them.
+    final line = <int, _Cell>{};
     for (final entry in cells.entries) {
       final (row, column) = entry.key;
       if (row == 1 && column == 1) continue;
       if ((horizontal ? row : column) != 1) continue;
-      final value = entry.value;
-      if (value.fill != 0 || value.text.trim().isEmpty) continue;
-      line.add(horizontal ? column : row);
+      if (entry.value.text.trim().isEmpty) continue;
+      line[horizontal ? column : row] = entry.value;
     }
-    line.sort();
     final result = <({int index, DateTime time})>[];
     var expected = 2;
-    for (final index in line) {
-      if (index != expected++) return null;
-      final value = (horizontal ? cell(1, index) : cell(index, 1)).text;
-      DateTime? time;
-      try {
-        if (dates) {
-          final match = _isoClock.firstMatch(value.trim());
-          if (match == null) return null;
-          time = _wall(
-            int.parse(match[1]!),
-            int.parse(match[2]!),
-            int.parse(match[3]!),
-          );
-        } else {
-          time = _timeOnly(value);
+    var ended = false;
+    for (final index in line.keys.toList()..sort()) {
+      final value = line[index]!;
+      final row = horizontal ? 1 : index;
+      final column = horizontal ? index : 1;
+      final legend = legendCell(row, column, value);
+      if (!ended && index == expected) {
+        // Headers start immediately after A1 and continue without gaps.
+        if (result.isEmpty && legend) return null;
+        if (result.isNotEmpty && legend) {
+          ended = true;
+          continue;
         }
-      } on FormatException {
-        // An invalid twelve-hour label is a header parse failure, not a
-        // diagnostic that embeds source text.
-        return null;
+        final time = headerTime(value.text, dates);
+        if (time == null) return null;
+        if (result.isNotEmpty && !time.isAfter(result.last.time)) {
+          return null;
+        }
+        result.add((index: index, time: time));
+        expected++;
+        continue;
       }
-      if (time == null) return null;
-      if (result.isNotEmpty && !time.isAfter(result.last.time)) return null;
-      result.add((index: index, time: time));
+      // Text outside the contiguous header run ends header parsing; only
+      // genuine legend labels may be ignored, and later header labels are
+      // rejected as non-contiguous.
+      ended = true;
+      if (legend) continue;
+      return null;
     }
     return result;
   }
