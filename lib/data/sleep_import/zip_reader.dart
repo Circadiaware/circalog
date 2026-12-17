@@ -8,22 +8,25 @@ final class _SleepZip {
     final floor = eocd > 65535 ? eocd - 65535 : 0;
     for (; eocd >= floor; eocd--) {
       if (_u32(eocd) == 0x06054b50 &&
-          eocd + 22 + _u16(eocd + 20) == bytes.length)
+          eocd + 22 + _u16(eocd + 20) == bytes.length) {
         break;
+      }
     }
     if (eocd < floor || _u16(eocd + 4) != 0 || _u16(eocd + 6) != 0) _badZip();
     final count = _u16(eocd + 10);
     final size = _u32(eocd + 12);
     final start = _u32(eocd + 16);
-    if (count != _u16(eocd + 8) || count > 4096 || start + size != eocd)
+    if (count != _u16(eocd + 8) || count > 4096 || start + size != eocd) {
       _badZip();
+    }
     _directoryStart = start;
     var cursor = start;
     for (var i = 0; i < count; i++) {
       if (cursor + 46 > eocd ||
           _u32(cursor) != 0x02014b50 ||
-          _u16(cursor + 34) != 0)
+          _u16(cursor + 34) != 0) {
         _badZip();
+      }
       final nameLength = _u16(cursor + 28);
       final next =
           cursor + 46 + nameLength + _u16(cursor + 30) + _u16(cursor + 32);
@@ -63,10 +66,11 @@ final class _SleepZip {
 
   Uint8List read(String name) {
     final entry = _entries[name];
-    if (entry == null)
+    if (entry == null) {
       throw const FormatException(
         'A required diary archive member is missing.',
       );
+    }
     final (:flags, :method, :crc, :packed, :size, :offset) = entry;
     if (size > maxSleepImportBytes || _readBytes + size > 24 * 1024 * 1024) {
       throw const FormatException('The expanded diary archive is too large.');
@@ -79,18 +83,21 @@ final class _SleepZip {
     if (offset + 30 > _directoryStart ||
         _u32(offset) != 0x04034b50 ||
         _u16(offset + 6) != flags ||
-        _u16(offset + 8) != method)
+        _u16(offset + 8) != method) {
       _badZip();
+    }
     final nameEnd = offset + 30 + _u16(offset + 26);
     final start = nameEnd + _u16(offset + 28);
     if (start + packed > _directoryStart ||
-        String.fromCharCodes(bytes, offset + 30, nameEnd) != name)
+        String.fromCharCodes(bytes, offset + 30, nameEnd) != name) {
       _badZip();
+    }
     if (flags & 8 == 0 &&
         (_u32(offset + 14) != crc ||
             _u32(offset + 18) != packed ||
-            _u32(offset + 22) != size))
+            _u32(offset + 22) != size)) {
       _badZip();
+    }
     final data = Uint8List.sublistView(bytes, start, start + packed);
     final Uint8List output;
     if (method == 0) {

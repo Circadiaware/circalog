@@ -158,8 +158,9 @@ final class SleepImport {
 
   void _putDefinition(Database stage, EventType type) {
     final id = type.id.value;
-    if (stage.select('SELECT 1 FROM event_types WHERE id=?', [id]).isNotEmpty)
+    if (stage.select('SELECT 1 FROM event_types WHERE id=?', [id]).isNotEmpty) {
       return;
+    }
     final existing = _db.select('SELECT * FROM event_types WHERE id=?', [
       id,
     ]).firstOrNull;

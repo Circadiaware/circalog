@@ -6,6 +6,120 @@ import 'package:flutter_test/flutter_test.dart';
 import '../support/sleep_import_files.dart';
 
 void main() {
+  test('generic interval tables require explicit confirmation that they describe sleep', () {
+    final input = sleepText(
+      'Start,End\n2024-06-03T23:10:00Z,2024-06-04T06:35:00Z\n',
+    );
+    expect(() => readSleepDiary(input), throwsFormatException);
+    final diary = readSleepDiary(
+      input,
+      format: SleepFileFormat.spreadsheetTable,
+    );
+    expect(diary.records.single.kind, SleepRecordKind.asleep);
+    expect(diary.warnings.join(' '), contains('without a status column'));
+  });
+
+  test('manually entered sleep is distinguished from recording boundaries', () {
+    final parsed = readSleepDiary(
+      sleepText(
+        '$androidSleepHeader\n'
+        '"1729985400000","Europe/Paris","27. 10. 2024 1:30","27. 10. 2024 3:30",'
+        '"27. 10. 2024 7:00","3.000","4.25","Synthetic manual night","10000",'
+        '"-1","-1.0","-1","-1.0","-1.0",""\n',
+      ),
+    );
+    expect(parsed.records.single.kind, SleepRecordKind.asleep);
+    expect(parsed.records.single.start.utc, DateTime.utc(2024, 10, 26, 23, 30));
+  });
+
+  test(
+    'mismatched source wall time does not manufacture an odd UTC offset',
+    () {
+      final diary = readSleepDiary(
+        sleepText(
+          androidSleepFixture.replaceFirst(
+            '1:30","27. 10. 2024',
+            '1:39","27. 10. 2024',
+          ),
+        ),
+      );
+      expect(diary.records.single.start.offsetMinutes, 0);
+      expect(diary.records.single.start.zoneName, 'Europe/Paris');
+      expect(diary.warnings.join(' '), contains('shown in UTC'));
+    },
+  );
+
+  test(
+    'paired stage epochs remain available as device labels, not sleep onsets',
+    () {
+      final staged = androidSleepFixture
+          .replaceFirst(
+            '"1:30","Event","Event"',
+            '"1:30","Event","Event","Event","Event"',
+          )
+          .replaceFirst(
+            '"AWAKE_END-1729993200000"',
+            '"AWAKE_END-1729993200000","REM_START-1729993800000","REM_END-1729994400000"',
+          );
+      final record = readSleepDiary(sleepText(staged)).records.single;
+      expect(record.kind, SleepRecordKind.recording);
+      expect(record.details['device stage intervals'], [
+        {'stage': 'REM', 'start_ms': 1729993800000, 'end_ms': 1729994400000},
+      ]);
+    },
+  );
+
+  test(
+    'tabular start and end dates do not erase separately supplied times',
+    () {
+      final source = sleepText(
+        'Start Date,Start Time,End Date,End Time,Note\n'
+        '2024-10-26,23:10,2024-10-27,08:35,Exact clocks\n'
+        '2024-10-26,23:10,2024-10-26,08:35,Invalid explicit end\n',
+      );
+      final diary = readSleepDiary(
+        source,
+        format: SleepFileFormat.spreadsheetTable,
+        offsetMinutes: 60,
+      );
+      expect(
+        diary.records.single.start.utc,
+        DateTime.utc(2024, 10, 26, 22, 10),
+      );
+      expect(diary.records.single.end!.utc, DateTime.utc(2024, 10, 27, 7, 35));
+      expect(diary.skipped, 1);
+    },
+  );
+
+  test(
+    'owner-bearing Standard files require separate review of the source people',
+    () {
+      final input = sleepText(
+        '{"file_format":"Standard","records":['
+        '{"status":"asleep","start":1717452000000,"end":1717480800000},'
+        '{"status":"asleep","start":1717492000000,"end":1717500800000,"ownerId":"another"}]}',
+      );
+      expect(() => readSleepDiary(input), throwsFormatException);
+    },
+  );
+
+  test('Activity Log settings after records are used exactly once', () {
+    final tail = 'Setting,Value\nmaximum_day_length_ms,21600000\n';
+    const body =
+        'ActivityStart,ActivityEnd\n'
+        '2024-06-03T22:00:00Z,2024-06-03T22:30:00Z\n'
+        '2024-06-04T06:00:00Z,2024-06-04T06:30:00Z\n';
+    final diary = readSleepDiary(sleepText('$body$tail'));
+    expect(
+      diary.records.map((r) => r.kind),
+      everyElement(SleepRecordKind.activity),
+    );
+    expect(
+      () => readSleepDiary(sleepText('$body$tail$tail')),
+      throwsFormatException,
+    );
+  });
+
   test(
     'recording epoch and elapsed duration resolve both fall-back offsets',
     () {

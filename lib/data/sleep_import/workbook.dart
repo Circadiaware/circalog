@@ -35,10 +35,11 @@ void _workbook(_SleepZip zip, _Read read) {
     }
     sheets.add((sheet.getAttribute('name') ?? '', path));
   }
-  if (sheets.isEmpty)
+  if (sheets.isEmpty) {
     throw const FormatException(
       'The workbook has no readable local worksheet.',
     );
+  }
   final date1904 = const {
     '1',
     'true',
@@ -52,8 +53,9 @@ void _workbook(_SleepZip zip, _Read read) {
     final cells = <_Position, _Cell>{};
     for (final xml in sheet.named('c')) {
       final address = _cellAddress.firstMatch(xml.getAttribute('r') ?? '');
-      if (address == null)
+      if (address == null) {
         throw const FormatException('Invalid workbook cell reference.');
+      }
       final row = int.parse(address[2]!);
       var column = 0;
       for (final letter in address[1]!.codeUnits) {
@@ -78,10 +80,12 @@ void _workbook(_SleepZip zip, _Read read) {
         'str' || 'b' || 'd' => raw,
         _ => styles.represent(raw, style, date1904),
       };
-      if (value.length > _maxCellLength)
+      if (value.length > _maxCellLength) {
         throw const FormatException('A workbook cell is too long.');
-      if (cells.containsKey((row, column)))
+      }
+      if (cells.containsKey((row, column))) {
         throw const FormatException('Duplicate workbook cell reference.');
+      }
       cells[(row, column)] = (
         text: value,
         fill: styles.fill(style),
@@ -96,8 +100,9 @@ void _workbook(_SleepZip zip, _Read read) {
       : sheets.where((sheet) => sheet.$1 == 'Records').firstOrNull ??
             sheets.first;
   final body = readSheet(selected.$2);
-  if (body.isEmpty)
+  if (body.isEmpty) {
     throw const FormatException('The diary worksheet is empty.');
+  }
   final first = body.entries.where((entry) => entry.key.$1 == 1).toList()
     ..sort((a, b) => a.key.$2.compareTo(b.key.$2));
   final header = first.map((entry) => _key(entry.value.text)).toList();
@@ -122,8 +127,9 @@ void _workbook(_SleepZip zip, _Read read) {
   if (read.format == SleepFileFormat.spreadsheetGraph ||
       (read.format == SleepFileFormat.auto && !tabular)) {
     read.recognize(SleepFileFormat.spreadsheetGraph);
-    if (sheets.length > 1)
+    if (sheets.length > 1) {
       read.warnings.add('Only the first worksheet of a graph is read.');
+    }
     _graph(body, read);
     return;
   }
@@ -146,8 +152,7 @@ void _workbook(_SleepZip zip, _Read read) {
       ...secondary('Custom Hindrances'),
       ...secondary('Custom Tags'),
       _sleepmeterHeader.split(','),
-      for (final row in rows.skip(1))
-        _sleepmeterWorkbookRow(rows.first, row, read),
+      for (final row in rows.skip(1)) _sleepmeterWorkbookRow(rows.first, row),
     ], read);
   } else if (header.contains('start_timezone') &&
       header.contains('end_timezone')) {
@@ -199,8 +204,9 @@ extension on XmlNode {
 
 XmlDocument _xml(_SleepZip zip, String path) {
   final bytes = zip.read(path);
-  if (bytes.length > 10 * 1024 * 1024)
+  if (bytes.length > 10 * 1024 * 1024) {
     throw const FormatException('A workbook XML member is too large.');
+  }
   final text = _text(bytes);
   if (text.contains('<!DOCTYPE') || text.contains('<!ENTITY')) {
     throw const FormatException(
@@ -254,8 +260,9 @@ final class _WorkbookStyles {
         value == null ||
         !value.isFinite ||
         value < 0 ||
-        value > 2957000)
+        value > 2957000) {
       return raw;
+    }
     final millis = (value * Duration.millisecondsPerDay).round();
     if (value < 1) {
       return DateTime.fromMillisecondsSinceEpoch(
@@ -302,33 +309,41 @@ List<List<String>> _sheetRows(Map<_Position, _Cell> cells, _Read read) {
     }
     rows.add(List.generate(width, (i) => values[i + 1] ?? ''));
   }
-  if (rows.isEmpty)
+  if (rows.isEmpty) {
     throw const FormatException('No readable rows in the diary worksheet.');
+  }
   return rows;
 }
 
 int? _workbookEpoch(String value) {
-  if (value.isEmpty || !_isoClock.hasMatch(value)) return null;
-  final utc = DateTime.tryParse(value.endsWith('Z') ? value : '${value}Z');
-  return utc?.millisecondsSinceEpoch;
+  final match = _isoClock.firstMatch(value);
+  if (match == null) return null;
+  try {
+    final wall = _isoWall(match);
+    final rawOffset = match[8];
+    final offset = rawOffset == null ? 0 : _zoneOffset(rawOffset.toUpperCase());
+    if (offset == null) return null;
+    return _atWall(wall, offset).utc.millisecondsSinceEpoch;
+  } on FormatException {
+    return null;
+  }
 }
 
-List<String> _sleepmeterWorkbookRow(
-  List<String> labels,
-  List<String> values,
-  _Read read,
-) {
+List<String> _sleepmeterWorkbookRow(List<String> labels, List<String> values) {
   final fields = <String, String>{
     for (final (index, label) in labels.indexed)
       _key(label): values.elementAtOrNull(index) ?? '',
   };
   String local(String field) {
     final epoch = _workbookEpoch(fields[field] ?? '');
-    final offset = _zoneOffset(fields['${field}_offset'] ?? '');
-    if (epoch == null || offset == null) return '';
+    final raw = fields['${field}_offset'] ?? '';
+    final offset = _zoneOffset(raw) ?? int.tryParse(raw);
+    if (epoch == null || offset == null || offset.abs() > 840) return '';
     final local = _epoch(epoch).add(Duration(minutes: offset));
-    final date = local.toIso8601String().substring(0, 16);
-    return '$date${fields['${field}_offset']}';
+    final date = local.toIso8601String().replaceFirst('Z', '');
+    final hours = (offset.abs() ~/ 60).toString().padLeft(2, '0');
+    final minutes = (offset.abs() % 60).toString().padLeft(2, '0');
+    return '$date${offset < 0 ? '-' : '+'}$hours:$minutes';
   }
 
   return [
@@ -351,10 +366,11 @@ List<String> _sleepmeterWorkbookRow(
 
 void _standardWorkbook(List<List<String>> rows, _Read read) {
   final labels = rows.first.map(_key).toList();
-  if (labels.any(_ownerField))
+  if (labels.any(_ownerField)) {
     throw const FormatException(
       'Split the workbook by source owner before importing.',
     );
+  }
   final records = <Map<String, Object?>>[];
   for (final row in rows.skip(1)) {
     String cell(String label) {
@@ -425,8 +441,9 @@ void _graph(Map<_Position, _Cell> cells, _Read read) {
         continue;
       }
       if (result.isNotEmpty &&
-          (index != result.last.index + 1 || !time.isAfter(result.last.time)))
+          (index != result.last.index + 1 || !time.isAfter(result.last.time))) {
         break;
+      }
       result.add((index: index, time: time));
     }
     return result;
@@ -463,8 +480,9 @@ void _graph(Map<_Position, _Cell> cells, _Read read) {
         (row <= lastRow &&
             column <= lastColumn &&
             row >= firstRow - 1 &&
-            column >= firstColumn - 1))
+            column >= firstColumn - 1)) {
       continue;
+    }
     for (final text in [
       value.text,
       cell(row, column + 1).text,

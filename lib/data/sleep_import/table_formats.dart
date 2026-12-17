@@ -8,6 +8,19 @@ final _plainClock = RegExp(
   caseSensitive: false,
 );
 
+DateTime _isoWall(Match match) {
+  int number(int index) => int.parse(match[index] ?? '0');
+  return _wall(
+    number(1),
+    number(2),
+    number(3),
+    number(4),
+    number(5),
+    number(6),
+    int.parse((match[7] ?? '').padRight(6, '0')),
+  );
+}
+
 DateTime? _timeOnly(String input) {
   final text = _key(input);
   if (text == 'noon') return _wall(2000, 1, 1, 12);
@@ -20,8 +33,9 @@ DateTime? _timeOnly(String input) {
   var hour = int.parse(match[1]!);
   final period = match[4];
   if (period != null) {
-    if (hour < 1 || hour > 12)
+    if (hour < 1 || hour > 12) {
       throw const FormatException('Invalid 12-hour clock time.');
+    }
     hour = hour % 12 + (_key(period) == 'pm' ? 12 : 0);
   }
   return _wall(
@@ -44,23 +58,15 @@ Instant _timestamp(String source, _Read read, {DateTime? date}) {
   }
   final match = _isoClock.firstMatch(text);
   if (match != null) {
-    int number(int index) => int.parse(match[index] ?? '0');
-    final wall = _wall(
-      number(1),
-      number(2),
-      number(3),
-      number(4),
-      number(5),
-      number(6),
-      int.parse((match[7] ?? '').padRight(6, '0')),
-    );
+    final wall = _isoWall(match);
     final zone = match[8];
     if (zone == null) return read.floating(wall);
     final offset = _zoneOffset(zone.toUpperCase());
-    if (offset == null)
+    if (offset == null) {
       throw const FormatException(
         'Invalid UTC offset in the source timestamp.',
       );
+    }
     return _atWall(wall, offset);
   }
   final time = date == null ? null : _timeOnly(text);
@@ -79,23 +85,32 @@ Instant _timestamp(String source, _Read read, {DateTime? date}) {
   throw const FormatException('Unrecognized date or time.');
 }
 
-bool _ownerField(String name) =>
-    RegExp(r'(^|\b)(owner|participant|person|profile|user)(\b|[_-])')
-        .hasMatch(_key(name));
+final _ownerHeader = RegExp(
+  r'(^|[\s_-])(owners?|participants?|persons?|people|profiles?|users?|subject)(id|name|email|identifier)?($|[\s_-])',
+);
+bool _ownerField(String name) => _ownerHeader.hasMatch(_key(name));
 
 void _table(List<List<String>> rows, _Read read) {
   if (rows.isEmpty) throw const FormatException('The spreadsheet has no rows.');
   final headers = rows.first.map(_key).toList();
-  final startColumn = headers.indexWhere(
+  final startDateColumn = headers.indexWhere(
+    (label) => const {'start date', 'start_date', 'sleep date'}.contains(label),
+  );
+  final endDateColumn = headers.indexWhere(
+    (label) => const {'end date', 'end_date', 'wake date'}.contains(label),
+  );
+  var startColumn = headers.indexWhere(
     (label) => RegExp(
-      r'^(?:sleep(?: time| start| onset)?|start(?:[ _]?(?:date|time))?|begin(?:ning| time)?)$',
+      r'^(?:sleep(?: time| start| onset)?|start(?:[ _]?time)?|begin(?:ning| time)?)$',
     ).hasMatch(label),
   );
-  final endColumn = headers.indexWhere(
-    (label) => RegExp(
-      r'^(?:wake(?:[ _]?time)?|end(?:[ _]?(?:date|time))?|stop(?: time)?)$',
-    ).hasMatch(label),
+  var endColumn = headers.indexWhere(
+    (label) =>
+        RegExp(r'^(?:wake(?:[ _]?time)?|end(?:[ _]?time)?|stop(?: time)?)$')
+            .hasMatch(label),
   );
+  if (startColumn < 0) startColumn = startDateColumn;
+  if (endColumn < 0) endColumn = endDateColumn;
   if (startColumn < 0 || endColumn < 0) {
     throw const FormatException(
       'No supported diary header found. A table needs named start and end columns.',
@@ -119,6 +134,14 @@ void _table(List<List<String>> rows, _Read read) {
   final standard =
       read.format == SleepFileFormat.standard ||
       (headers.contains('start_timezone') && headers.contains('end_timezone'));
+  if (statusColumn < 0 &&
+      read.format == SleepFileFormat.auto &&
+      !headers[startColumn].startsWith('sleep') &&
+      !headers[endColumn].startsWith('wake')) {
+    throw const FormatException(
+      'This table does not identify sleep records. If it is a sleep diary, select Spreadsheet table and preview again.',
+    );
+  }
   read.recognize(
     standard ? SleepFileFormat.standard : SleepFileFormat.spreadsheetTable,
   );
@@ -131,21 +154,41 @@ void _table(List<List<String>> rows, _Read read) {
     read.row(() {
       String cell(int i) =>
           row.elementAtOrNull(i < 0 ? row.length : i)?.trim() ?? '';
-      final dateMatch = _isoClock.firstMatch(cell(dateColumn));
-      final date = dateMatch == null
-          ? null
-          : _wall(
-              int.parse(dateMatch[1]!),
-              int.parse(dateMatch[2]!),
-              int.parse(dateMatch[3]!),
-            );
+      DateTime? day(int index) {
+        final value = cell(index);
+        if (value.isEmpty) return null;
+        final match = _isoClock.firstMatch(value);
+        if (match == null) {
+          throw const FormatException(
+            'A table date column needs a valid calendar date.',
+          );
+        }
+        return _wall(
+          int.parse(match[1]!),
+          int.parse(match[2]!),
+          int.parse(match[3]!),
+        );
+      }
+
+      final date =
+          (startDateColumn != startColumn ? day(startDateColumn) : null) ??
+          day(dateColumn);
       final start = _timestamp(cell(startColumn), read, date: date);
       final rawEnd = cell(endColumn);
       final endTime = rawEnd.isEmpty ? null : _timeOnly(rawEnd);
       Instant? end;
       if (rawEnd.isNotEmpty) {
-        end = _timestamp(rawEnd, read, date: date ?? start.local);
-        if (endTime != null && end.utc.isBefore(start.utc)) {
+        final explicitEndDate = endDateColumn == endColumn
+            ? null
+            : day(endDateColumn);
+        end = _timestamp(
+          rawEnd,
+          read,
+          date: explicitEndDate ?? date ?? start.local,
+        );
+        if (explicitEndDate == null &&
+            endTime != null &&
+            end.utc.isBefore(start.utc)) {
           end = _timestamp(
             rawEnd,
             read,
@@ -158,9 +201,10 @@ void _table(List<List<String>> rows, _Read read) {
           : _status(cell(statusColumn));
       final details = <String, Object?>{};
       for (final (i, value) in row.indexed) {
-        if (value.isNotEmpty)
+        if (value.isNotEmpty) {
           details['${headers.elementAtOrNull(i) ?? 'column'} (${i + 1})'] =
               value;
+        }
       }
       return SleepImportRecord(
         kind: kind,

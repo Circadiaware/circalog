@@ -43,7 +43,7 @@ void _android(List<List<String>> rows, _Read read) {
     );
   }
   read.warnings.add(
-    'Recording start and end are tracking times. Stage labels, samples and ratings are source details, not sleep measurements made by Circalog.',
+    'Tracking start and end are recording boundaries. Explicit manual sleep entries are separate. Device stage labels, samples and ratings remain source details.',
   );
   for (var index = 0; index < rows.length;) {
     final header = rows[index++];
@@ -106,28 +106,33 @@ SleepImportRecord _androidRecord(
       );
       // These text fields are minute-resolution. Using the source epoch and
       // elapsed Hours avoids choosing either occurrence of a repeated hour.
-      final difference =
-          wall.millisecondsSinceEpoch -
-          (epoch ~/ Duration.millisecondsPerMinute) *
-              Duration.millisecondsPerMinute;
-      final offset = difference ~/ Duration.millisecondsPerMinute;
       final fixed = _zoneOffset(zone);
       if (fixed != null) return fixed;
-      return offset.abs() <= 14 * 60 ? offset : null;
+      final difference = wall.millisecondsSinceEpoch - epoch;
+      final offset = (difference / (15 * 60000)).round() * 15;
+      // Modern civil offsets are multiples of 15 minutes. A disagreement
+      // bigger than the wall-clock/Hours rounding error is not an offset.
+      final tolerance = field == 'to' ? 63000 : 59999;
+      return offset.abs() <= 840 &&
+              (difference - offset * 60000).abs() <= tolerance
+          ? offset
+          : null;
     } on FormatException {
       return _zoneOffset(zone);
     }
   }
 
+  final startOffset = offset('from', millis);
+  final endOffset = offset('to', endMillis);
   final start = read.epoch(
     millis,
     zone: zone.isEmpty ? null : zone,
-    minutes: offset('from', millis),
+    minutes: startOffset,
   );
   final end = read.epoch(
     endMillis,
     zone: zone.isEmpty ? null : zone,
-    minutes: offset('to', endMillis),
+    minutes: endOffset,
   );
   final note = named['comment']!.replaceAll(r' \n ', '\n');
   final tags = [
@@ -175,29 +180,48 @@ SleepImportRecord _androidRecord(
   if ((named['geo'] ?? '').isNotEmpty) {
     read.warnings.add('Device identifiers and location tokens are skipped.');
   }
-  if (unmapped.isNotEmpty)
+  if (unmapped.isNotEmpty) {
     read.warnings.add(
       'Some recording fields have no reliable time or event label; they are retained unplaced.',
     );
+  }
   labels.sort((a, b) => a.millis.compareTo(b.millis));
-  final pending = <String, int>{};
+  final pending = <String, int?>{};
   final gaps = <SleepImportGap>[];
-  const starts = {'AWAKE_START': 'awake', 'TRACKING_PAUSED': 'pause'};
-  const ends = {'AWAKE_END': 'awake', 'TRACKING_RESUMED': 'pause'};
+  final phases = <Map<String, Object?>>[];
+  const starts = {
+    'AWAKE_START': 'awake',
+    'TRACKING_PAUSED': 'pause',
+    'LIGHT_START': 'LIGHT',
+    'DEEP_START': 'DEEP',
+    'REM_START': 'REM',
+  };
+  const ends = {
+    'AWAKE_END': 'awake',
+    'TRACKING_RESUMED': 'pause',
+    'LIGHT_END': 'LIGHT',
+    'DEEP_END': 'DEEP',
+    'REM_END': 'REM',
+  };
   for (final item in labels) {
     final key = starts[item.label];
     if (key != null) {
-      pending.putIfAbsent(key, () => item.millis);
+      pending[key] = pending.containsKey(key) ? null : item.millis;
+      continue;
     }
-    final from = pending.remove(ends[item.label]);
+    final closing = ends[item.label];
+    if (closing == null) continue;
+    final from = pending.remove(closing);
     if (from != null &&
         millis <= from &&
         from < item.millis &&
         item.millis <= endMillis) {
+      if (closing != 'awake' && closing != 'pause') {
+        phases.add({'stage': closing, 'start_ms': from, 'end_ms': item.millis});
+        continue;
+      }
       // At a clock change, the raw UTC labels have no local endpoint offset.
-      final minutes = start.offsetMinutes == end.offsetMinutes
-          ? start.offsetMinutes
-          : null;
+      final minutes = startOffset == endOffset ? startOffset : null;
       gaps.add((
         start: read.epoch(from, minutes: minutes),
         end: read.epoch(item.millis, minutes: minutes),
@@ -208,12 +232,18 @@ SleepImportRecord _androidRecord(
   final rating = double.tryParse(named['rating']!);
   final ratingSupported =
       rating != null && rating.isFinite && rating >= 0 && rating <= 5;
-  if (!ratingSupported)
+  if (!ratingSupported) {
     read.warnings.add(
       'A rating outside the documented scale was retained as source text.',
     );
+  }
   return SleepImportRecord(
-    kind: SleepRecordKind.recording,
+    kind:
+        named['cycles'] == '-1' &&
+            named['lenadjust'] == '-1.0' &&
+            labels.isEmpty
+        ? SleepRecordKind.asleep
+        : SleepRecordKind.recording,
     sourceId: '$millis',
     start: start,
     end: end,
@@ -243,6 +273,7 @@ SleepImportRecord _androidRecord(
               if (item.value != null) 'value': item.value,
             },
         ],
+      if (phases.isNotEmpty) 'device stage intervals': phases,
       if (samples.isNotEmpty) 'samples': samples,
       if (noise.length > sample)
         'unplaced noise samples': noise.sublist(sample),
@@ -269,8 +300,9 @@ void _fitbit(List<List<String>> rows, _Read read) {
     }
     final usesYearFirst = match[1]!.length == 4;
     final hour = int.parse(match[4]!);
-    if (hour < 1 || hour > 12)
+    if (hour < 1 || hour > 12) {
       throw const FormatException('Invalid 12-hour clock time.');
+    }
     return _wall(
       int.parse(match[usesYearFirst ? 1 : 3]!),
       int.parse(match[2]!),
@@ -282,15 +314,29 @@ void _fitbit(List<List<String>> rows, _Read read) {
 
   for (final row in rows.skip(index + 1)) {
     read.row(() {
-      if (row.length != 9)
-        throw const FormatException('Fitbit rows need nine columns.');
-      final start = read.floating(clock(row[0]));
-      final end = read.floating(clock(row[1]));
+      if (row.length < 4 || row.length > 9) {
+        throw const FormatException(
+          'Fitbit rows need their two boundaries and sleep and awake totals.',
+        );
+      }
+      Instant instant(String value) => _fitbitDate.hasMatch(value.trim())
+          ? read.floating(clock(value))
+          : _timestamp(value, read);
+      final start = instant(row[0]);
+      final end = instant(row[1]);
       final asleep = _integer(row[2].replaceAll(',', ''));
       final awake = _integer(row[3].replaceAll(',', ''));
-      if (asleep < 0 || awake < 0)
-        throw const FormatException('Negative sleep or wake total.');
-      final agrees = end.utc.difference(start.utc).inMinutes == asleep + awake;
+      const maxMinutes = 31 * 24 * 60;
+      if (asleep < 0 ||
+          awake < 0 ||
+          asleep > maxMinutes ||
+          awake > maxMinutes) {
+        throw const FormatException(
+          'Sleep or wake total is outside the supported range.',
+        );
+      }
+      final agrees =
+          end.utc.difference(start.utc) == Duration(minutes: asleep + awake);
       if (!agrees) {
         read.warnings.add(
           'Some Fitbit totals disagree with the recorded clock times. Those intervals are retained as recordings and excluded from sleep analysis.',
@@ -305,7 +351,10 @@ void _fitbit(List<List<String>> rows, _Read read) {
         gaps: agrees && awake > 0
             ? [(start: null, end: null, minutes: awake)]
             : const [],
-        details: {for (final (i, name) in rows[index].indexed) name: row[i]},
+        details: {
+          for (final (i, name) in rows[index].indexed)
+            name: row.elementAtOrNull(i),
+        },
       );
     });
   }
@@ -314,13 +363,15 @@ void _fitbit(List<List<String>> rows, _Read read) {
 void _plees(List<List<String>> rows, _Read read) {
   for (final row in rows.skip(1)) {
     read.row(() {
-      if (row.length != 4)
+      if (row.length != 4) {
         throw const FormatException('Plees Tracker rows need four columns.');
+      }
       final id = _integer(row[0]);
       final start = _integer(row[1]);
       final end = _integer(row[2]);
-      if (id < 1 || end <= start)
+      if (id < 1 || end <= start) {
         throw const FormatException('Missing ID or invalid tracking interval.');
+      }
       final rating = int.tryParse(row[3], radix: 10);
       if (rating == null || rating < 0 || rating > 5) {
         read.warnings.add(
@@ -374,8 +425,9 @@ void _sleepmeter(List<List<String>> rows, _Read read) {
 
   for (final row in rows.skip(index + 1)) {
     read.row(() {
-      if (row.length < 11)
+      if (row.length < 11) {
         throw const FormatException('A Sleepmeter row is incomplete.');
+      }
       final wake = _timestamp(row[0], read);
       final sleep = _timestamp(row[1], read);
       final bed = _timestamp(row[2], read);
@@ -467,10 +519,11 @@ void _sleepChart(Uint8List bytes, _Read read) {
     read.row(() {
       final from = time(start);
       final to = time(end);
-      if (!to.utc.isAfter(from.utc))
+      if (!to.utc.isAfter(from.utc)) {
         throw const FormatException(
           'SleepChart span rounds to less than one minute.',
         );
+      }
       return SleepImportRecord(
         kind: SleepRecordKind.asleep,
         start: from,
@@ -494,10 +547,20 @@ void _activity(List<List<String>> rows, _Read read) {
   final header = rows.indexWhere(
     (row) => _activityHeaders.contains(row.map(_key).join(',')),
   );
+  if (header < 0) {
+    throw const FormatException('Activity Log is missing its header.');
+  }
   var maximumGap = const Duration(hours: 32);
-  for (final row in rows.take(header)) {
+  var maximumSeen = false;
+  void setting(List<String> row) {
     final value = row.join('=').split('=');
     if (value.length == 2 && _key(value.first) == 'maximum_day_length_ms') {
+      if (maximumSeen) {
+        throw const FormatException(
+          'Activity Log repeats the maximum day length.',
+        );
+      }
+      maximumSeen = true;
       final length = _integer(value.last);
       if (length <= 0 || length > const Duration(days: 31).inMilliseconds) {
         throw const FormatException(
@@ -509,6 +572,7 @@ void _activity(List<List<String>> rows, _Read read) {
       read.warnings.add('Unknown Activity Log settings were skipped.');
     }
   }
+
   Instant clock(String time) {
     final value = int.tryParse(time, radix: 10);
     if (value == null) return _timestamp(time, read);
@@ -517,23 +581,26 @@ void _activity(List<List<String>> rows, _Read read) {
     );
   }
 
-  for (final (i, row) in rows.skip(header + 1).indexed) {
+  var readingSettings = true;
+  for (final (index, row) in rows.indexed) {
+    if (index == header) {
+      readingSettings = false;
+      continue;
+    }
     if (row.length == 2 &&
         _key(row.first) == 'setting' &&
         _key(row.last) == 'value') {
-      // The upstream common CSV writer can append the Settings sheet.
-      final continued = [
-        ...rows.skip(header + 2 + i),
-        rows[header],
-        ...rows.skip(header + 1).take(i),
-      ];
-      read.records.clear();
-      _activity(continued, read);
-      return;
+      readingSettings = true;
+      continue;
+    }
+    if (readingSettings) {
+      setting(row);
+      continue;
     }
     read.row(() {
-      if (row.length != 2)
+      if (row.length != 2) {
         throw const FormatException('Activity records need two timestamps.');
+      }
       return SleepImportRecord(
         kind: SleepRecordKind.activity,
         start: clock(row[0]),
@@ -587,8 +654,9 @@ void _standardJson(String text, _Read read) {
     } else if (char == 34) {
       quoted = true;
     } else if (char == 123 || char == 91) {
-      if (++depth > 32)
+      if (++depth > 32) {
         throw const FormatException('The JSON diary is nested too deeply.');
+      }
     } else if (char == 125 || char == 93) {
       depth--;
     }
@@ -604,23 +672,27 @@ void _standardJson(String text, _Read read) {
       root['records'] is! List) {
     throw const FormatException('Expected Sleep Diary Standard JSON.');
   }
-  if ((root['records'] as List).length > _recordLimit) {
+  final records = root['records'] as List;
+  if (records.length > _recordLimit) {
     throw const FormatException(
       'This file has more than 10,000 records. Split the source file.',
+    );
+  }
+  if (root.keys.any(_ownerField) ||
+      records.any(
+        (row) => row is Map<String, Object?> && row.keys.any(_ownerField),
+      )) {
+    throw const FormatException(
+      'This file identifies source owners. Split it into separate diaries before importing.',
     );
   }
   read.warnings.add(
     'Standard JSON stores source tags, timed comments and duration. File settings and inferred day statistics are skipped.',
   );
-  for (final item in root['records'] as List) {
+  for (final item in records) {
     read.row(() {
       if (item is! Map<String, Object?> || item['start'] is! int) {
         throw const FormatException('A Standard entry has no start epoch.');
-      }
-      if (item.keys.any(_ownerField)) {
-        throw const FormatException(
-          'Entries with a source owner field need to be separated before importing.',
-        );
       }
       final kind = _status(
         item['status'] is String ? item['status']! as String : '',
@@ -630,8 +702,9 @@ void _standardJson(String text, _Read read) {
         zone: _zone(item['start_timezone']),
       );
       final rawEnd = item['end'];
-      if (rawEnd != null && rawEnd is! int)
+      if (rawEnd != null && rawEnd is! int) {
         throw const FormatException('Invalid end epoch.');
+      }
       final end = rawEnd == null
           ? null
           : read.epoch(rawEnd as int, zone: _zone(item['end_timezone']));
@@ -673,6 +746,13 @@ void _standardJson(String text, _Read read) {
       if (item.keys.any((key) => !retained.contains(key))) {
         read.warnings.add('Additional Standard record fields are skipped.');
       }
+      final details = {
+        for (final entry in item.entries)
+          if (retained.contains(entry.key)) entry.key: entry.value,
+      };
+      if (!_finiteJson(details)) {
+        throw const FormatException('A Standard entry has a non-finite value.');
+      }
       final uncertainDuration =
           kind == SleepRecordKind.asleep &&
           end != null &&
@@ -685,16 +765,20 @@ void _standardJson(String text, _Read read) {
         end: end,
         note: note,
         gaps: gaps,
-        details: {
-          for (final entry in item.entries)
-            if (retained.contains(entry.key)) entry.key: entry.value,
-        },
+        details: details,
       );
     });
   }
 }
 
 String? _zone(Object? raw) => raw is String && raw.isNotEmpty ? raw : null;
+
+bool _finiteJson(Object? value) => switch (value) {
+  num number => number.isFinite,
+  Map map => map.values.every(_finiteJson),
+  List list => list.every(_finiteJson),
+  _ => true,
+};
 
 SleepRecordKind _status(String status) => switch (_key(status)) {
   'asleep' || 'sleep' || 'sleeping' || 'nap' => SleepRecordKind.asleep,

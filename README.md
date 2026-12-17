@@ -86,6 +86,10 @@ Additional named blockers and limits from the current validation matrix:
 3. On Windows, extract the portable ZIP and run `circalog.exe` from the extracted folder, keeping the DLLs and `data` directory alongside it. On Android, install the APK using your device's normal package installer; the release notes state the exact build type and signing status.
 4. Create or select the local person, use the Log tiles to record events, and open History, Graphs, and More to correct entries, configure types/questions, export backups, or manage devices. No account or network connection is required for local logging.
 
+### Bring in a sleep diary
+
+In source builds containing the importer, open **More → Data & devices → Import a sleep diary**. Choose a local file, choose the person whose diary it belongs to, then review and confirm. For Sleep as Android, select the backup ZIP or `sleep-export.csv`. A recording shows the source’s tracking window; only explicitly reported sleep enters sleep totals. Open an imported entry in History to inspect its original source details. The [supported file list and limits](docs/decisions/0015-sleep-diary-import.md#evidence) also cover other wearable and diary sources.
+
 ### Development prerequisites
 
 - **Flutter and Dart:** Flutter stable compatible with Dart SDK `^3.14.3` (validated with Flutter 3.50.3 stable and Dart 3.14.3). The app uses Flutter's Material UI package and native platform folders for Windows, Android, iOS, macOS, and Linux.
@@ -180,4 +184,4 @@ For code or documentation contributions, read `AGENTS.md`, `CORE_VALUES.md`, the
 
 Circalog is distributed under the **GNU General Public License v3.0**. See [LICENSE](LICENSE) for the full license text.
 
-Bundled third-party components, including reviewed ZXing QR decoding sources, retain their own license and notice files under [third_party/zxing/LICENSE](third_party/zxing/LICENSE) and [third_party/zxing/NOTICE](third_party/zxing/NOTICE). Preserve those notices when redistributing or repackaging builds.
+Bundled third-party components retain their own notices, including [ZXing](third_party/zxing/NOTICE) and [Sleep Diary Core](third_party/sleepdiary_core/LICENSE). Preserve those notices when redistributing or repackaging builds.

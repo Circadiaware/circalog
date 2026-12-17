@@ -318,8 +318,9 @@ List<List<String>> _csv(String text, {bool looseQuotes = false}) {
       throw const FormatException('A diary field exceeds 65,536 characters.');
     }
   }
-  if (quoted)
+  if (quoted) {
     throw const FormatException('An open CSV quote has no closing quote.');
+  }
   if (row.isNotEmpty || value.isNotEmpty || closed) finishRow();
   return rows;
 }

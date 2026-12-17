@@ -30,6 +30,92 @@ Map<String, String> workbook(
 };
 
 void main() {
+  test(
+    'Sleepmeter workbook uses numeric endpoint offsets from the upstream sheet',
+    () {
+      final headers = [
+        'start',
+        'start_offset',
+        'end',
+        'end_offset',
+        'duration',
+        'sleep',
+        'sleep_offset',
+        'holes',
+        'type',
+        'dreams',
+        'aids',
+        'hindrances',
+        'tags',
+        'quality',
+        'notes',
+      ];
+      final bytes = sleepZip(
+        workbook(
+          row(1, [
+                for (final (i, header) in headers.indexed)
+                  label('${String.fromCharCode(65 + i)}1', header),
+              ]) +
+              row(2, [
+                label('A2', '2024-10-26T22:45:00'),
+                number('B2', 120, style: 0),
+                label('C2', '2024-10-27T02:00:00'),
+                number('D2', 60, style: 0),
+                label('F2', '2024-10-26T23:00:00'),
+                number('G2', 120, style: 0),
+                label('H2', '30-40'),
+                label('I2', 'NIGHT_SLEEP'),
+                label('M2', 'SCHOOL_NIGHT'),
+                number('N2', 8, style: 0),
+                label('O2', 'Synthetic'),
+              ]),
+        ),
+      );
+      final diary = readSleepDiary(bytes);
+      expect(diary.format, SleepFileFormat.sleepmeter);
+      expect(diary.records.single.inBed!.offsetMinutes, 120);
+      expect(diary.records.single.end!.offsetMinutes, 60);
+      expect(
+        diary.records.single.gaps.single.start!.utc,
+        DateTime.utc(2024, 10, 26, 23, 30),
+      );
+      expect(diary.records.single.note, 'Synthetic');
+    },
+  );
+
+  test('Fitbit workbook date cells and blank optional cells remain usable', () {
+    const labels = [
+      'Start Time',
+      'End Time',
+      'Minutes Asleep',
+      'Minutes Awake',
+      'Number of Awakenings',
+      'Time in Bed',
+      'Minutes REM Sleep',
+      'Minutes Light Sleep',
+      'Minutes Deep Sleep',
+    ];
+    final bytes = sleepZip(
+      workbook(
+        row(1, [
+              for (final (i, text) in labels.indexed)
+                label('${String.fromCharCode(65 + i)}1', text),
+            ]) +
+            row(2, [
+              number('A2', 2, style: 1),
+              number('B2', 2.25, style: 1),
+              number('C2', 350, style: 0),
+              number('D2', 10, style: 0),
+            ]),
+      ),
+    );
+    final diary = readSleepDiary(bytes, offsetMinutes: 60);
+    expect(diary.format, SleepFileFormat.fitbit);
+    expect(diary.records.single.start.utc, DateTime.utc(1900, 1, 1, 23));
+    expect(diary.records.single.gaps.single.minutes, 10);
+    expect(diary.records.single.details['Minutes Deep Sleep'], isNull);
+  });
+
   test('workbook table honors the 1904 date system and keeps comments', () {
     final bytes = sleepZip(
       workbook(
@@ -46,7 +132,11 @@ void main() {
         date1904: true,
       ),
     );
-    final diary = readSleepDiary(bytes, offsetMinutes: 60);
+    final diary = readSleepDiary(
+      bytes,
+      format: SleepFileFormat.spreadsheetTable,
+      offsetMinutes: 60,
+    );
     expect(diary.format, SleepFileFormat.spreadsheetTable);
     expect(diary.records.single.start.utc, DateTime.utc(1904, 1, 2, 5));
     expect(diary.records.single.end!.utc, DateTime.utc(1904, 1, 2, 11));
