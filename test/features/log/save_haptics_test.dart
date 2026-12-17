@@ -1,12 +1,16 @@
 import 'dart:async';
 
+import 'package:circalog/app/theme.dart';
 import 'package:circalog/data/sqlite_store.dart';
 import 'package:circalog/domain/diary_issue.dart';
 import 'package:circalog/domain/ids.dart';
 import 'package:circalog/domain/operation.dart';
 import 'package:circalog/features/log/log_controller.dart';
+import 'package:circalog/features/more/more_screen.dart';
 import 'package:circalog/platform/haptics.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../support/delegating_store.dart';
 import '../../support/fake_save_haptics.dart';
@@ -205,6 +209,70 @@ void main() {
     await controller.retry();
     expect(controller.receipt, isA<Saved>());
     expect(haptics.confirmations, 1);
+  });
+
+  test('platform save haptics degrades to unavailable and maps a live channel', () async {
+    final binding = TestWidgetsFlutterBinding.ensureInitialized();
+    final messenger = binding.defaultBinaryMessenger;
+    const channel = MethodChannel('org.circalog/haptics');
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    const adapter = PlatformSaveHaptics();
+    expect(
+      await adapter.capability(),
+      SaveHapticCapability.unavailable,
+    );
+    await adapter.confirmSave();
+
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      if (call.method == 'capability') {
+        return true;
+      }
+      return null;
+    });
+    expect(await adapter.capability(), SaveHapticCapability.available);
+    await adapter.confirmSave();
+    expect(calls, ['capability', 'confirmSave']);
+  });
+
+  testWidgets('More exposes a saved preference switch for optional save haptics', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(600, 1200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final path = await tempDatabasePath();
+    final store = await SqliteStore.open(path);
+    addTearDown(() async {
+      await store.close();
+      await removeDatabaseFiles(path);
+    });
+    final controller = LogController(
+      store: store,
+      clock: fakeClockAt(atUtc(2026, 12, 11, 16, 5, 60)),
+      haptics: FakeSaveHaptics(),
+    );
+    addTearDown(controller.dispose);
+    await controller.load();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: circalogTheme(),
+        home: Scaffold(body: MoreScreen(controller: controller)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final toggle = find.byKey(const Key('more-save-haptics'));
+    expect(toggle, findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(controller.saveHapticsEnabled, isFalse);
+    expect(store.settings.saveHaptics, isFalse);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(controller.saveHapticsEnabled, isTrue);
+    expect(store.settings.saveHaptics, isTrue);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
   });
 }
 
