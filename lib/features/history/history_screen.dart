@@ -26,6 +26,7 @@ class HistoryScreen extends StatefulWidget {
     required this.types,
     required this.clock,
     this.onChanged,
+    this.initialTypeId,
   });
 
   final LocalStore store;
@@ -33,6 +34,10 @@ class HistoryScreen extends StatefulWidget {
   final List<EventType> types;
   final Clock clock;
   final VoidCallback? onChanged;
+
+  /// Optional initial type filter used by Log's Entries shortcut. Normal
+  /// History mounts leave this null and keep the all-types default.
+  final EventTypeId? initialTypeId;
 
   @override
   State<HistoryScreen> createState() => _HistoryScreenState();
@@ -71,6 +76,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget.initialTypeId != null) {
+      _typeFilters = <EventTypeId>{widget.initialTypeId!};
+    }
     _load();
   }
 
@@ -89,7 +97,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
         _allTags = const <Tag>[];
         _questions = const <Question>[];
         _query = '';
-        _typeFilters = <EventTypeId>{};
+        _typeFilters = widget.initialTypeId == null
+            ? <EventTypeId>{}
+            : <EventTypeId>{widget.initialTypeId!};
         _tagFilters = <String>{};
         _answerQuestionId = null;
         _answerQuery = '';

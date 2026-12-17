@@ -1,3 +1,4 @@
+import 'package:circalog/app/format.dart';
 import 'package:circalog/app/theme.dart';
 import 'package:circalog/data/sqlite_store.dart';
 import 'package:circalog/domain/clock.dart';
@@ -162,7 +163,75 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('missed coffee: add, set time and Save with no extra confirmation', (
+  testWidgets('missed coffee uses Log + Add, set time and Save in exactly three actions', (
+    tester,
+  ) async {
+    final path = await tempDatabasePath();
+    final store = await SqliteStore.open(path);
+    addTearDown(() async {
+      await store.close();
+      await removeDatabaseFiles(path);
+    });
+    final clock = fakeClockAt(atUtc(2026, 12, 12, 8, 0, 60));
+    final controller = await pumpLog(
+      tester,
+      store,
+      size: const Size(600, 900),
+      clock: clock,
+    );
+    final person = controller.person!;
+    final add = find.byKey(const Key('add-t-coffee'));
+    expect(add, findsOneWidget);
+    expect(tester.getSize(add).width, greaterThanOrEqualTo(48));
+    expect(tester.getSize(add).height, greaterThanOrEqualTo(48));
+    final actions = <String>[];
+
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    actions.add('add');
+    expect(actions, hasLength(1));
+    expect(find.byKey(const Key('log-draft-title')), findsOneWidget);
+    expect(find.byKey(const Key('draft-fixed-type')), findsOneWidget);
+    expect(
+      tester.widget<Text>(find.byKey(const Key('draft-fixed-type'))).data,
+      'Coffee',
+    );
+    // + Add on the Coffee tile opens the Coffee draft directly: no type menu.
+    expect(find.byKey(const Key('draft-type')), findsNothing);
+    final dateField = tester.widget<TextField>(
+      find.byKey(const Key('draft-date')),
+    );
+    final timeField = tester.widget<TextField>(
+      find.byKey(const Key('draft-time')),
+    );
+    expect(dateField.controller!.text, dateOnlyLabel(clock.now()));
+    expect(timeField.controller!.text, timeOnlyLabel(clock.now()));
+
+    await tester.enterText(find.byKey(const Key('draft-time')), '09:30');
+    await tester.pumpAndSettle();
+    actions.add('set time');
+    expect(actions, hasLength(2));
+
+    await tester.tap(find.byKey(const Key('draft-save')));
+    await tester.pumpAndSettle();
+    actions.add('save');
+    expect(actions, <String>['add', 'set time', 'save']);
+    expect(actions, hasLength(3));
+    expect(find.byKey(const Key('draft-editor')), findsNothing);
+    expect(find.byKey(const Key('tile-t-coffee')), findsOneWidget);
+    expect(find.byType(AlertDialog), findsNothing);
+    final events = await store.history(person.id);
+    expect(events, hasLength(1));
+    final EventRecord coffee = events.single;
+    expect(coffee.typeId, coffeeType().id);
+    expect(coffee.start.local.hour, 9);
+    expect(coffee.start.local.minute, 30);
+    expect(coffee.end, isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
+  testWidgets('tile + Add targets its own type and Entries opens that type history', (
     tester,
   ) async {
     final path = await tempDatabasePath();
@@ -173,62 +242,68 @@ void main() {
     });
     await store.ensureDefaultTypes();
     final person = await store.ensureDefaultPerson();
-    final clock = fakeClockAt(atUtc(2026, 12, 12, 8, 0, 60));
-    await tester.binding.setSurfaceSize(const Size(1200, 800));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: circalogTheme(),
-        home: Scaffold(
-          body: GraphScreen(
-            store: store,
-            person: person,
-            types: await store.types(),
-            clock: clock,
-          ),
-        ),
+    final coffee = (await store.apply(
+      StartEvent(
+        operationId: const OperationId('action-count-entries-coffee'),
+        personId: person.id,
+        requestedAt: DateTime.utc(2026, 12, 11, 15, 5),
+        typeId: coffeeType().id,
+        start: atUtc(2026, 12, 11, 16, 5, 60),
       ),
+    ) as Committed).event;
+    final sleep = (await store.apply(
+      CreateEvent(
+        operationId: const OperationId('action-count-entries-sleep'),
+        personId: person.id,
+        requestedAt: DateTime.utc(2026, 12, 12, 7, 10),
+        typeId: sleepType().id,
+        start: atUtc(2026, 12, 11, 23, 10, 60),
+        end: atUtc(2026, 12, 12, 7, 10, 60),
+      ),
+    ) as Committed).event;
+    await pumpLog(
+      tester,
+      store,
+      size: const Size(600, 900),
+      clock: fakeClockAt(atUtc(2026, 12, 12, 8, 0, 60)),
     );
-    await tester.pumpAndSettle();
-    final state = tester.state<GraphScreenState>(find.byType(GraphScreen));
-    final actions = <String>[];
-    Future<void> tapAction(String label, Finder finder) async {
-      await tester.ensureVisible(finder);
-      await tester.tap(finder);
-      await tester.pumpAndSettle();
-      actions.add(label);
+    for (final key in <Key>[
+      const Key('add-t-sleep'),
+      const Key('entries-t-sleep'),
+      const Key('add-t-coffee'),
+      const Key('entries-t-coffee'),
+    ]) {
+      final finder = find.byKey(key);
+      expect(finder, findsOneWidget, reason: '$key');
+      final size = tester.getSize(finder);
+      expect(size.width, greaterThanOrEqualTo(48), reason: '$key width');
+      expect(size.height, greaterThanOrEqualTo(48), reason: '$key height');
     }
 
-    await tapAction('add', find.byKey(const Key('graph-add')));
-    expect(state.controller.draft, isNotNull);
-    expect(find.byKey(const Key('draft-editor')), findsOneWidget);
-    expect(actions.where((action) => action == 'add'), hasLength(1));
-
-    // The draft opens on Sleep; choose Coffee in the existing type selector.
-    await tapAction('type menu', find.byKey(const Key('draft-type')));
-    await tapAction('choose coffee', find.text('Coffee').last);
-    expect(state.controller.draft!.typeId, coffeeType().id);
-
-    await tester.ensureVisible(find.byKey(const Key('draft-time')));
-    await tester.enterText(find.byKey(const Key('draft-time')), '16:05');
+    await tester.tap(find.byKey(const Key('add-t-sleep')));
     await tester.pumpAndSettle();
-    actions.add('set time');
-    expect(state.controller.draft!.start.local.hour, 16);
-    expect(state.controller.draft!.start.local.minute, 5);
+    expect(
+      tester.widget<Text>(find.byKey(const Key('draft-fixed-type'))).data,
+      'Sleep',
+    );
+    expect(find.byKey(const Key('draft-end-time')), findsOneWidget);
+    expect(find.byKey(const Key('draft-type')), findsNothing);
+    await tester.tap(find.byKey(const Key('draft-cancel')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('tile-t-sleep')), findsOneWidget);
 
-    await tapAction('save', find.byKey(const Key('draft-save')));
-    expect(state.controller.draft, isNull);
-    expect(actions.where((action) => action == 'save'), hasLength(1));
-    expect(actions.where((action) => action == 'set time'), hasLength(1));
-    expect(actions.where((action) => action == 'add'), hasLength(1));
-    expect(find.byType(AlertDialog), findsNothing);
-    final events = await store.history(person.id);
-    expect(events, hasLength(1));
-    final EventRecord coffee = events.single;
-    expect(coffee.typeId, coffeeType().id);
-    expect(coffee.start.local.hour, 16);
-    expect(coffee.start.local.minute, 5);
-    expect(coffee.end, isNull);
+    await tester.tap(find.byKey(const Key('entries-t-coffee')));
+    await tester.pumpAndSettle();
+    expect(find.text('Coffee · History'), findsOneWidget);
+    expect(find.byKey(Key('history-${coffee.id.value}')), findsOneWidget);
+    expect(find.byKey(Key('history-${sleep.id.value}')), findsNothing);
+    final chip = tester.widget<FilterChip>(
+      find.byKey(const Key('history-filter-type-t-coffee')),
+    );
+    expect(chip.selected, isTrue);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('tile-t-coffee')), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
   });

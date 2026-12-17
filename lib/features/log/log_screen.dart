@@ -8,6 +8,8 @@ import '../../app/night_mode.dart';
 import '../../app/responsive.dart';
 import '../../app/semantics.dart';
 import '../../app/strings.dart';
+import '../../data/local_store.dart';
+import '../../domain/clock.dart';
 import '../../domain/event.dart';
 import '../../domain/event_type.dart';
 import '../../domain/ids.dart';
@@ -15,6 +17,9 @@ import '../../domain/instant.dart';
 import '../../domain/interruption.dart';
 import '../../domain/person.dart';
 import '../../domain/question.dart';
+import '../graph/graph_controller.dart';
+import '../graph/graph_screen.dart' show GraphDraftPane;
+import '../history/history_screen.dart';
 import '../light/light_capture.dart';
 import '../log/log_controller.dart';
 
@@ -805,80 +810,215 @@ class _TypeTile extends StatelessWidget {
         ),
       ],
     ];
-    return SizedBox(
+    final addButton = TextButton(
+      key: Key('add-${type.id.value}'),
+      style: TextButton.styleFrom(
+        minimumSize: const Size(48, 48),
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+      ),
+      onPressed: controller.canSubmit
+          ? () => _openMissedEntry(context)
+          : null,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          CircalogStrings.add,
+          semanticsLabel: formatSemanticsLabel(<String>[
+            person,
+            type.name,
+            CircalogStrings.add,
+          ]),
+        ),
+      ),
+    );
+    final entriesButton = TextButton(
+      key: Key('entries-${type.id.value}'),
+      style: TextButton.styleFrom(
+        minimumSize: const Size(48, 48),
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+      ),
+      onPressed: () => _openEntries(context),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          CircalogStrings.entries,
+          semanticsLabel: formatSemanticsLabel(<String>[
+            person,
+            type.name,
+            CircalogStrings.entries,
+          ]),
+        ),
+      ),
+    );
+    // The mock-up puts the shortcut row below the tile face. At enlarged text
+    // scale, place the same 48 by 48 controls beside the face instead so the
+    // tile does not grow taller and push the next tile out of a narrow view.
+    final highScale = MediaQuery.textScalerOf(context).scale(1) > 1.3;
+    final mainTile = SizedBox(
       width: 220,
-      key: active == null ? null : Key('active-${active.id.value}'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 112),
-            child: FilledButton.tonal(
-              key: Key('tile-${type.id.value}'),
-              focusNode: focusNode,
-              onPressed: controller.canSubmit
-                  ? () => controller.onTapType(type.id)
-                  : null,
-              style: FilledButton.styleFrom(
-                minimumSize: const Size(220, 112),
-                alignment: Alignment.centerLeft,
-                padding: const EdgeInsets.all(16),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
-              ),
-              // One complete spoken sentence replaces the visible split of
-              // title and subtitle; the button keeps its own tap action.
-              child: Semantics(
-                label: spoken,
-                child: ExcludeSemantics(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: <Widget>[
-                      Text(
-                        label,
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                      if (subtitle != null && !hideTime) ...<Widget>[
-                        const SizedBox(height: 4),
-                        Text(
-                          subtitle,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ],
-                    ],
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 112),
+        child: FilledButton.tonal(
+          key: Key('tile-${type.id.value}'),
+          focusNode: focusNode,
+          onPressed: controller.canSubmit
+              ? () => controller.onTapType(type.id)
+              : null,
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(220, 112),
+            alignment: Alignment.centerLeft,
+            padding: const EdgeInsets.all(16),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+            ),
+          ),
+          // One complete spoken sentence replaces the visible split of
+          // title and subtitle; the button keeps its own tap action.
+          child: Semantics(
+            label: spoken,
+            child: ExcludeSemantics(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: <Widget>[
+                  Text(
+                    label,
+                    style: Theme.of(context).textTheme.titleMedium,
                   ),
-                ),
+                  if (subtitle != null && !hideTime) ...<Widget>[
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ],
               ),
             ),
           ),
-          if (isInterval && active != null) ...<Widget>[
-            _GapLine(controller: controller, event: active),
-            RovingFocusGroup(
-              id: 'sleep-actions',
-              count: actions.length,
-              spacing: 4,
-              itemBuilder: (context, index, node) {
-                final action = actions[index];
-                return TextButton(
-                  key: action.key,
-                  focusNode: node,
-                  onPressed: controller.canSubmit ? action.onPressed : null,
-                  child: Text(action.label, semanticsLabel: action.spoken),
-                );
-              },
-            ),
-          ],
-          for (final event in additional)
-            _AdditionalActiveTile(
-              controller: controller,
-              event: event,
-              hideTime: hideTime,
-              personName: person,
-              typeName: type.name,
-            ),
+        ),
+      ),
+    );
+    final shortcutColumn = SizedBox(
+      width: 104,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          addButton,
+          const SizedBox(height: 4),
+          entriesButton,
         ],
+      ),
+    );
+    final tileBody = <Widget>[
+      mainTile,
+      if (isInterval && active != null) ...<Widget>[
+        _GapLine(controller: controller, event: active),
+        RovingFocusGroup(
+          id: 'sleep-actions',
+          count: actions.length,
+          spacing: 4,
+          itemBuilder: (context, index, node) {
+            final action = actions[index];
+            return TextButton(
+              key: action.key,
+              focusNode: node,
+              onPressed: controller.canSubmit ? action.onPressed : null,
+              child: Text(action.label, semanticsLabel: action.spoken),
+            );
+          },
+        ),
+      ],
+    ];
+    final trailingTiles = <Widget>[
+      for (final event in additional)
+        _AdditionalActiveTile(
+          controller: controller,
+          event: event,
+          hideTime: hideTime,
+          personName: person,
+          typeName: type.name,
+        ),
+    ];
+    return SizedBox(
+      width: highScale ? 328 : 220,
+      key: active == null ? null : Key('active-${active.id.value}'),
+      child: highScale
+          // Keep focus traversal in the same order as the normal layout:
+          // primary tile, active actions, then the shortcut controls.
+          ? Stack(
+              children: <Widget>[
+                SizedBox(
+                  width: 328,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[...tileBody, ...trailingTiles],
+                  ),
+                ),
+                Positioned(top: 0, right: 0, child: shortcutColumn),
+              ],
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                ...tileBody,
+                Wrap(
+                  spacing: 4,
+                  runSpacing: 4,
+                  children: <Widget>[addButton, entriesButton],
+                ),
+                ...trailingTiles,
+              ],
+            ),
+    );
+  }
+
+  Future<void> _openMissedEntry(BuildContext context) async {
+    final person = controller.displayedPerson;
+    if (person == null) {
+      return;
+    }
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => _LogDraftScreen(
+          store: controller.store,
+          person: person,
+          types: controller.types,
+          clock: controller.clock,
+          type: type,
+        ),
+      ),
+    );
+    if (saved == true) {
+      await controller.load();
+    }
+  }
+
+  Future<void> _openEntries(BuildContext context) async {
+    final person = controller.displayedPerson;
+    if (person == null) {
+      return;
+    }
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => Scaffold(
+          appBar: AppBar(
+            title: Text(
+              CircalogStrings.entriesTitle(type.name),
+              key: const Key('entries-title'),
+            ),
+          ),
+          body: HistoryScreen(
+            store: controller.store,
+            person: person,
+            types: controller.types,
+            clock: controller.clock,
+            initialTypeId: type.id,
+            onChanged: () {
+              controller.load();
+            },
+          ),
+        ),
       ),
     );
   }
@@ -923,6 +1063,110 @@ class _TypeTile extends StatelessWidget {
         end: input.end!,
       );
     }
+  }
+}
+
+/// Log's missed-entry draft route. It reuses the shared dated draft and editor
+/// controls, opens with the tapped tile's type and current local date/time, and
+/// collects Save or Cancel without any extra type-selection or confirmation.
+class _LogDraftScreen extends StatefulWidget {
+  const _LogDraftScreen({
+    required this.store,
+    required this.person,
+    required this.types,
+    required this.clock,
+    required this.type,
+  });
+
+  final LocalStore store;
+  final Person person;
+  final List<EventType> types;
+  final Clock clock;
+  final EventType type;
+
+  @override
+  State<_LogDraftScreen> createState() => _LogDraftScreenState();
+}
+
+class _LogDraftScreenState extends State<_LogDraftScreen> {
+  GraphController? _controller;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _prepare();
+  }
+
+  Future<void> _prepare() async {
+    final controller = GraphController(
+      store: widget.store,
+      person: widget.person,
+      types: widget.types,
+      clock: widget.clock,
+    );
+    try {
+      await controller.load();
+      if (!mounted) {
+        controller.dispose();
+        return;
+      }
+      final now = widget.clock.now().local;
+      controller.openDraft(
+        date: DateTime.utc(now.year, now.month, now.day),
+        hour: now.hour,
+        minute: now.minute,
+        typeId: widget.type.id,
+      );
+      _controller = controller;
+      setState(() {});
+    } catch (_) {
+      if (!mounted) {
+        controller.dispose();
+        return;
+      }
+      controller.dispose();
+      setState(() {
+        _error = CircalogStrings.changeNotSaved;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = _controller;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          '${CircalogStrings.newEntry} · ${widget.type.name}',
+          key: const Key('log-draft-title'),
+        ),
+      ),
+      body: _error != null
+          ? Center(child: Text(_error!))
+          : controller == null
+          ? const Center(child: CircularProgressIndicator())
+          : GraphDraftPane(
+              controller: controller,
+              typeLocked: true,
+              onSaved: () {
+                if (mounted) {
+                  Navigator.of(context).pop(true);
+                }
+              },
+              onCancel: () {
+                if (mounted) {
+                  Navigator.of(context).pop(false);
+                }
+              },
+            ),
+    );
   }
 }
 
