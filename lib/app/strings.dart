@@ -214,6 +214,8 @@ abstract final class CircalogStrings {
       'Optional vibration once a local save succeeds on this device.';
   static const String saveHapticsNotSaved =
       'The vibration setting was not saved. Try again.';
+  static const String saveHapticsUnavailable =
+      'Vibration is not available on this device.';
   static const String sleepLinksTitle = 'Sleep links';
   static const String sleepLinksSubtitle =
       'Link sleep sessions into a chain or remove a link';

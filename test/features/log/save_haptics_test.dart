@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:circalog/app/strings.dart';
 import 'package:circalog/app/theme.dart';
 import 'package:circalog/data/sqlite_store.dart';
 import 'package:circalog/domain/diary_issue.dart';
@@ -270,6 +271,44 @@ void main() {
     await tester.tap(toggle);
     await tester.pumpAndSettle();
     expect(controller.saveHapticsEnabled, isTrue);
+    expect(store.settings.saveHaptics, isTrue);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
+  testWidgets('More labels and disables save haptics when unsupported while preserving the preference', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(600, 1200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final path = await tempDatabasePath();
+    final store = await SqliteStore.open(path);
+    addTearDown(() async {
+      await store.close();
+      await removeDatabaseFiles(path);
+    });
+    final controller = LogController(
+      store: store,
+      clock: fakeClockAt(atUtc(2026, 12, 11, 16, 5, 60)),
+      haptics: FakeSaveHaptics(
+        capabilityResult: SaveHapticCapability.unavailable,
+      ),
+    );
+    addTearDown(controller.dispose);
+    await controller.load();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: circalogTheme(),
+        home: Scaffold(body: MoreScreen(controller: controller)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final tile = tester.widget<SwitchListTile>(
+      find.byKey(const Key('more-save-haptics')),
+    );
+    expect(tile.onChanged, isNull);
+    expect(tile.value, isFalse);
+    expect(find.text(CircalogStrings.saveHapticsUnavailable), findsOneWidget);
     expect(store.settings.saveHaptics, isTrue);
     await tester.pumpWidget(const SizedBox());
     await tester.pump();

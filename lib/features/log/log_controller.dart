@@ -114,6 +114,7 @@ class LogController extends ChangeNotifier {
   final LightCapture? _capture;
   bool saveHapticsEnabled = true;
   bool hapticsSettingNotSaved = false;
+  bool? saveHapticsAvailable;
   bool _foreground = true;
   bool? _lightEnabled;
   bool get supportsLightSetting => _capture != null;
@@ -163,6 +164,25 @@ class LogController extends ChangeNotifier {
       _notify();
       return false;
     }
+  }
+
+  /// Probes the injected adapter for the More settings surface. The persisted
+  /// preference stays untouched; an unavailable platform simply shows the
+  /// preference as unavailable and disabled instead of presenting a no-op on.
+  Future<void> refreshSaveHapticsAvailability() async {
+    final adapter = haptics;
+    if (adapter == null) {
+      saveHapticsAvailable = false;
+      _notify();
+      return;
+    }
+    try {
+      saveHapticsAvailable =
+          (await adapter.capability()) == SaveHapticCapability.available;
+    } catch (_) {
+      saveHapticsAvailable = false;
+    }
+    _notify();
   }
 
   /// Confirms one committed save only when the preference is on and the

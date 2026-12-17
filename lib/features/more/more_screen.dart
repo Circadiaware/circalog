@@ -34,8 +34,23 @@ class MoreScreen extends StatefulWidget {
 
 class _MoreScreenState extends State<MoreScreen> {
   @override
+  void initState() {
+    super.initState();
+    _probeHaptics();
+  }
+
+  Future<void> _probeHaptics() async {
+    await widget.controller.refreshSaveHapticsAvailability();
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
+    final hapticsAvailable = controller.saveHapticsAvailable;
+    final hapticsUsable = hapticsAvailable == true;
     return ListView(
       padding: const EdgeInsets.all(16),
       children: <Widget>[
@@ -151,19 +166,25 @@ class _MoreScreenState extends State<MoreScreen> {
           key: const Key('more-save-haptics'),
           secondary: const Icon(Icons.vibration),
           title: const Text(CircalogStrings.saveHapticsTitle),
-          subtitle: const Text(CircalogStrings.saveHapticsHelp),
-          value: controller.saveHapticsEnabled,
-          onChanged: (enabled) {
-            final saved = controller.setSaveHapticsEnabled(enabled);
-            if (!saved && mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text(CircalogStrings.saveHapticsNotSaved),
-                ),
-              );
-            }
-            setState(() {});
-          },
+          subtitle: Text(
+            hapticsAvailable == false
+                ? CircalogStrings.saveHapticsUnavailable
+                : CircalogStrings.saveHapticsHelp,
+          ),
+          value: hapticsUsable && controller.saveHapticsEnabled,
+          onChanged: hapticsUsable
+              ? (enabled) {
+                  final saved = controller.setSaveHapticsEnabled(enabled);
+                  if (!saved && mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text(CircalogStrings.saveHapticsNotSaved),
+                      ),
+                    );
+                  }
+                  setState(() {});
+                }
+              : null,
         ),
         const Divider(),
         const ListTile(
