@@ -747,10 +747,19 @@ class GraphDraftPane extends StatefulWidget {
     super.key,
     required this.controller,
     this.onChanged,
+    this.typeLocked = false,
+    this.onSaved,
+    this.onCancel,
   });
 
   final GraphController controller;
   final VoidCallback? onChanged;
+
+  /// Log's per-tile + Add route already owns the type context, so it hides the
+  /// type selector and keeps the draft on that tile's type.
+  final bool typeLocked;
+  final VoidCallback? onSaved;
+  final VoidCallback? onCancel;
 
   @override
   State<GraphDraftPane> createState() => _GraphDraftPaneState();
@@ -954,26 +963,38 @@ class _GraphDraftPaneState extends State<GraphDraftPane> {
             style: Theme.of(context).textTheme.titleSmall,
           ),
           const SizedBox(height: 12),
-          DropdownButtonFormField<EventTypeId>(
-            key: const Key('draft-type'),
-            initialValue: draft.typeId,
-            decoration: const InputDecoration(
-              labelText: CircalogStrings.entryType,
-              border: OutlineInputBorder(),
+          if (widget.typeLocked)
+            InputDecorator(
+              decoration: const InputDecoration(
+                labelText: CircalogStrings.entryType,
+                border: OutlineInputBorder(),
+              ),
+              child: Text(
+                type?.name ?? CircalogStrings.entry,
+                key: const Key('draft-fixed-type'),
+              ),
+            )
+          else
+            DropdownButtonFormField<EventTypeId>(
+              key: const Key('draft-type'),
+              initialValue: draft.typeId,
+              decoration: const InputDecoration(
+                labelText: CircalogStrings.entryType,
+                border: OutlineInputBorder(),
+              ),
+              items: <DropdownMenuItem<EventTypeId>>[
+                for (final type in controller.types)
+                  DropdownMenuItem<EventTypeId>(
+                    value: type.id,
+                    child: Text(type.name),
+                  ),
+              ],
+              onChanged: (value) {
+                if (value != null) {
+                  controller.setDraftType(value);
+                }
+              },
             ),
-            items: <DropdownMenuItem<EventTypeId>>[
-              for (final type in controller.types)
-                DropdownMenuItem<EventTypeId>(
-                  value: type.id,
-                  child: Text(type.name),
-                ),
-            ],
-            onChanged: (value) {
-              if (value != null) {
-                controller.setDraftType(value);
-              }
-            },
-          ),
           const SizedBox(height: 12),
           TextField(
             key: const Key('draft-date'),
@@ -1094,13 +1115,19 @@ class _GraphDraftPaneState extends State<GraphDraftPane> {
                         }
                         if (saved) {
                           widget.onChanged?.call();
+                          widget.onSaved?.call();
                         }
                       },
                 child: const Text(CircalogStrings.saveDraft),
               ),
               OutlinedButton(
                 key: const Key('draft-cancel'),
-                onPressed: _saving ? null : controller.cancelDraft,
+                onPressed: _saving
+                    ? null
+                    : () {
+                        controller.cancelDraft();
+                        widget.onCancel?.call();
+                      },
                 child: const Text(CircalogStrings.cancel),
               ),
             ],

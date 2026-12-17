@@ -108,5 +108,59 @@ void main() {
         throwsA(isA<semver.BreakingChangeRequiresAuthorization>()),
       );
     });
+
+    test('a release commit contributes none and the accumulated result keeps the build independent', () {
+      final plan = semver.computePlan(base(), <semver.CommitEntry>[
+        entry('feat(one): add capability'),
+        entry('fix(two): repair capability'),
+        entry('chore(release): allocate 0.2.1+2'),
+        entry('docs(notes): explain'),
+      ]);
+      expect(plan.version.semver, '0.2.1');
+      expect(plan.increments, hasLength(2));
+      expect(plan.version.toString(), '0.2.1+1');
+      expect(plan.version.withBuild(plan.version.build + 1).toString(), '0.2.1+2');
+    });
+
+    test('before-merge apply refuses a branch that already contains a release commit', () {
+      final entries = <semver.CommitEntry>[
+        entry('chore(release): allocate 0.1.0+2'),
+        entry('fix(one): next repair'),
+      ];
+      expect(
+        semver.beforeMergeApplyError(
+          apply: true,
+          beforeMerge: true,
+          entries: entries,
+        ),
+        contains('--base'),
+      );
+      expect(
+        semver.beforeMergeApplyError(
+          apply: false,
+          beforeMerge: true,
+          entries: entries,
+        ),
+        isNull,
+      );
+      expect(
+        semver.beforeMergeApplyError(
+          apply: true,
+          beforeMerge: false,
+          entries: entries,
+        ),
+        isNull,
+      );
+      expect(
+        semver.beforeMergeApplyError(
+          apply: true,
+          beforeMerge: true,
+          entries: <semver.CommitEntry>[
+            entry('feat(one): first release on this branch'),
+          ],
+        ),
+        isNull,
+      );
+    });
   });
 }

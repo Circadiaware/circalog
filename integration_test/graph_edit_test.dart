@@ -582,7 +582,9 @@ void main() {
           expectedRevision: event.revisionId,
         ),
       ) as Committed).event;
-      await store.apply(
+      // Answering advances the event revision like any child-detail change, so
+      // the following dated-gap seed must use the returned head.
+      event = (await store.apply(
         AnswerQuestion(
           operationId: OperationId('op-device-$prefix-answer'),
           personId: person.id,
@@ -591,7 +593,7 @@ void main() {
           questionId: question.id,
           value: answer,
         ),
-      );
+      ) as Committed).event;
       if (withGap) {
         event = (await store.apply(
           AddInterruption.known(
