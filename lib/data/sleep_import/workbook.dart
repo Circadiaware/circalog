@@ -236,12 +236,13 @@ final class _WorkbookStyles {
     if (cells == null) return;
     for (final cell in cells.childElements) {
       final format = int.tryParse(cell.getAttribute('numFmtId') ?? '') ?? 0;
-      final code = (formats[format] ?? '').toLowerCase().replaceAll(
-        RegExp(r'"[^"]*"|\\.|\[[^\]]+\]'),
-        '',
-      );
+      final rawCode = (formats[format] ?? '').toLowerCase();
+      final duration =
+          format == 46 || RegExp(r'\[(h+|m+|s+)\]').hasMatch(rawCode);
+      final code = rawCode.replaceAll(RegExp(r'"[^"]*"|\\.|\[[^\]]+\]'), '');
       _styles.add((
         fill: int.tryParse(cell.getAttribute('fillId') ?? '') ?? 0,
+        duration: duration,
         clock:
             format >= 14 && format <= 22 ||
             const {45, 46, 47}.contains(format) ||
@@ -250,20 +251,28 @@ final class _WorkbookStyles {
     }
   }
 
-  final _styles = <({int fill, bool clock})>[];
+  final _styles = <({int fill, bool clock, bool duration})>[];
   int fill(int id) => id >= 0 ? _styles.elementAtOrNull(id)?.fill ?? 0 : 0;
 
   String represent(String raw, int id, bool date1904) {
     final value = double.tryParse(raw);
     if (id < 0 ||
-        !(_styles.elementAtOrNull(id)?.clock ?? false) ||
         value == null ||
         !value.isFinite ||
         value < 0 ||
         value > 2957000) {
       return raw;
     }
+    final style = _styles.elementAtOrNull(id);
+    if (style == null || (!style.clock && !style.duration)) return raw;
     final millis = (value * Duration.millisecondsPerDay).round();
+    if (style.duration) {
+      final seconds = (millis / 1000).round();
+      final minute = (seconds ~/ 60 % 60).toString().padLeft(2, '0');
+      final second = (seconds % 60).toString().padLeft(2, '0');
+      final clock = '${seconds ~/ 3600}:$minute';
+      return seconds % 60 == 0 ? clock : '$clock:$second';
+    }
     if (value < 1) {
       return DateTime.fromMillisecondsSinceEpoch(
         millis,
@@ -379,7 +388,7 @@ void _standardWorkbook(List<List<String>> rows, _Read read) {
     }
 
     final duration = cell('duration');
-    final clock = _timeOnly(duration);
+    final elapsed = _elapsedClock(duration);
     records.add({
       'status': cell('status'),
       'start': _workbookEpoch(cell('start')) ?? int.tryParse(cell('start')),
@@ -401,9 +410,8 @@ void _standardWorkbook(List<List<String>> rows, _Read read) {
           else
             text.trim(),
       ],
-      if (clock != null)
-        'duration':
-            (clock.hour * 3600 + clock.minute * 60 + clock.second) * 1000
+      if (elapsed != null)
+        'duration': elapsed
       else if (duration.isNotEmpty)
         'duration': int.tryParse(duration) ?? duration,
     });
@@ -412,6 +420,15 @@ void _standardWorkbook(List<List<String>> rows, _Read read) {
     jsonEncode({'file_format': 'Standard', 'records': records}),
     read,
   );
+}
+
+int? _elapsedClock(String text) {
+  final match = RegExp(r'^(\d{1,8}):(\d{2})(?::(\d{2}))?$').firstMatch(text);
+  if (match == null) return null;
+  final minutes = int.parse(match[2]!);
+  final seconds = int.parse(match[3] ?? '0');
+  if (minutes > 59 || seconds > 59) return null;
+  return (int.parse(match[1]!) * 3600 + minutes * 60 + seconds) * 1000;
 }
 
 void _graph(Map<_Position, _Cell> cells, _Read read) {

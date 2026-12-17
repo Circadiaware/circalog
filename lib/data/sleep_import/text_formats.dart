@@ -67,7 +67,7 @@ final _androidDate = RegExp(
   r'^(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})\s+(\d{1,2}):(\d{2})$',
 );
 final _androidEvent = RegExp(r'^([A-Z][A-Z0-9_]*)-(-?\d{9,15})(?:-(.*))?$');
-final _sampleClock = RegExp(r'^\d{1,2}:\d{2}$');
+final _sampleClock = RegExp(r'^\d{1,2}:\d{2}(?::\d{2})?$');
 final _tagPattern = RegExp(r'(?:^|\s)#([^\s#]+)');
 
 SleepImportRecord _androidRecord(
@@ -142,14 +142,36 @@ SleepImportRecord _androidRecord(
   final labels = <({String label, int millis, String? value})>[];
   final samples = <Map<String, Object?>>[];
   final unmapped = <String>[];
+  // The upstream CSV and workbook writers pad the third row with 13 empty
+  // fields. Match noise by bin only when its remaining length is consistent.
+  const noisePrefix = 13;
+  final noiseValues =
+      noise.length > noisePrefix &&
+          noise.take(noisePrefix).every((value) => value.isEmpty)
+      ? noise.sublist(noisePrefix)
+      : noise;
+  final expectedBins = header.where(_sampleClock.hasMatch).length;
+  final noiseMatches = noiseValues.length == expectedBins;
   var sample = 0;
-  for (final (index, cell) in cells.indexed) {
+  final width = header.length > cells.length ? header.length : cells.length;
+  for (var index = 0; index < width; index++) {
+    final cell = cells.elementAtOrNull(index) ?? '';
     final column = header.elementAtOrNull(index) ?? '';
     final event = _androidEvent.firstMatch(cell);
-    if (event != null &&
-        (column.isEmpty ||
-            _key(column) == 'event' ||
-            _sampleClock.hasMatch(column))) {
+    final isSample = _sampleClock.hasMatch(column);
+    final isEvent =
+        event != null &&
+        (column.isEmpty || _key(column) == 'event' || isSample);
+    if (isSample) {
+      samples.add({
+        'clock': column,
+        if (cell.isNotEmpty && !isEvent) 'movement': cell,
+        if (noiseMatches && noiseValues[sample].isNotEmpty)
+          'noise': noiseValues[sample],
+      });
+      sample++;
+    }
+    if (isEvent) {
       if (event[1] == 'DEVICE') {
         read.warnings.add(
           'Device identifiers and location tokens are skipped.',
@@ -161,18 +183,11 @@ SleepImportRecord _androidRecord(
           value: event[3],
         ));
       }
-    } else if (_sampleClock.hasMatch(column)) {
-      samples.add({
-        'clock': column,
-        if (cell.isNotEmpty) 'movement': cell,
-        if (sample < noise.length) 'noise': noise[sample],
-      });
-      sample++;
     } else if (column.isEmpty || _key(column) == 'event') {
       if (cell.isNotEmpty) unmapped.add(cell);
     }
   }
-  if (noise.length > sample) {
+  if (!noiseMatches && noiseValues.isNotEmpty) {
     read.warnings.add(
       'Some noise samples lack matching time columns and are retained unplaced.',
     );
@@ -275,8 +290,8 @@ SleepImportRecord _androidRecord(
         ],
       if (phases.isNotEmpty) 'device stage intervals': phases,
       if (samples.isNotEmpty) 'samples': samples,
-      if (noise.length > sample)
-        'unplaced noise samples': noise.sublist(sample),
+      if (!noiseMatches && noiseValues.isNotEmpty)
+        'unplaced noise samples': noiseValues,
       if (unmapped.isNotEmpty) 'unplaced values': unmapped,
     },
   );

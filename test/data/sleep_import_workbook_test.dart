@@ -11,6 +11,11 @@ String fill(String cell, int style) => '<c r="$cell" s="$style"/>';
 String row(int index, List<String> cells) =>
     '<row r="$index">${cells.join()}</row>';
 
+String headings(List<String> labels) => row(1, [
+  for (final (i, text) in labels.indexed)
+    label('${String.fromCharCode(65 + i)}1', text),
+]);
+
 Map<String, String> workbook(
   String rows, {
   bool date1904 = false,
@@ -22,14 +27,118 @@ Map<String, String> workbook(
       '<workbookPr date1904="${date1904 ? 1 : 0}"/><sheets><sheet name="Diary" sheetId="1" r:id="rId3"/></sheets></workbook>',
   'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/diary.xml"/></Relationships>',
   'xl/styles.xml':
-      '<styleSheet><cellXfs><xf numFmtId="0" fillId="0"/><xf numFmtId="14" fillId="0"/>'
+      '<styleSheet><numFmts><numFmt numFmtId="164" formatCode="[h]:mm"/></numFmts>'
+      '<cellXfs><xf numFmtId="0" fillId="0"/><xf numFmtId="14" fillId="0"/>'
       '<xf numFmtId="20" fillId="0"/><xf numFmtId="0" fillId="2"/>'
-      '<xf numFmtId="0" fillId="3"/><xf numFmtId="0" fillId="4"/></cellXfs></styleSheet>',
+      '<xf numFmtId="0" fillId="3"/><xf numFmtId="0" fillId="4"/>'
+      '<xf numFmtId="164" fillId="0"/></cellXfs></styleSheet>',
   'xl/worksheets/diary.xml':
       worksheet ?? '<worksheet><sheetData>$rows</sheetData></worksheet>',
 };
 
 void main() {
+  test('recording workbook separates clock-formatted bins, movement and padded noise', () {
+    final columns = [...androidSleepHeader.split(',')..insert(8, 'Tags')];
+    final header = headings(columns).replaceFirst(
+      '</row>',
+      '${number('Q1', 0.125, style: 6)}${label('R1', 'Event')}</row>',
+    );
+    final bytes = sleepZip(
+      workbook(
+        header +
+            row(2, [
+              label('A2', '1729985400000'),
+              label('B2', 'Etc/GMT-2'),
+              label('C2', '2024-10-26T23:30:00'),
+              label('D2', '2024-10-27T02:30:00'),
+              label('E2', '2024-10-27T06:00:00'),
+              number('F2', 3, style: 0),
+              number('G2', 4, style: 0),
+              label('H2', 'Synthetic'),
+              label('I2', '#tag'),
+              number('Q2', 0.2, style: 0),
+              label('R2', 'REM_START-1729992600000'),
+            ]) +
+            row(3, [number('N3', 0.4, style: 0)]),
+      ),
+    );
+    final diary = readSleepDiary(bytes);
+    expect(diary.format, SleepFileFormat.sleepAsAndroid);
+    expect(diary.records.single.details['samples'], [
+      {'clock': '3:00', 'movement': '0.2', 'noise': '0.4'},
+    ]);
+    expect(diary.records.single.details['tags'], ['tag']);
+  });
+
+  test(
+    'Standard workbook duration is elapsed time, not an Excel calendar date',
+    () {
+      final bytes = sleepZip(
+        workbook(
+          headings([
+                'status',
+                'start',
+                'end',
+                'start_timezone',
+                'end_timezone',
+                'duration',
+                'comments',
+              ]) +
+              row(2, [
+                label('A2', 'asleep'),
+                label('B2', '2024-06-03T22:00:00'),
+                label('C2', '2024-06-05T05:00:00'),
+                label('D2', 'UTC'),
+                label('E2', 'UTC'),
+                number('F2', 1.25, style: 6),
+                label('G2', 'TIME=1717452000000 Synthetic'),
+              ]),
+        ),
+      );
+      final diary = readSleepDiary(bytes);
+      expect(diary.format, SleepFileFormat.standard);
+      expect(diary.records.single.gaps.single.minutes, 60);
+      expect(diary.records.single.note, 'Synthetic');
+    },
+  );
+
+  test('tracker workbook times are absolute source epochs', () {
+    final bytes = sleepZip(
+      workbook(
+        headings(['sid', 'start', 'stop', 'rating']) +
+            row(2, [
+              number('A2', 7, style: 0),
+              label('B2', '2024-06-03T22:00:00'),
+              label('C2', '2024-06-04T06:00:00'),
+              number('D2', 4, style: 0),
+            ]),
+      ),
+    );
+    final diary = readSleepDiary(bytes);
+    expect(diary.format, SleepFileFormat.pleesTracker);
+    expect(diary.records.single.start.utc, DateTime.utc(2024, 6, 3, 22));
+    expect(diary.records.single.details['rating'], {'value': 4, 'maximum': 5});
+  });
+
+  test(
+    'activity workbook records timestamp pairs without claiming observed sleep',
+    () {
+      final bytes = sleepZip(
+        workbook(
+          headings(['ActivityStart', 'ActivityEnd']) +
+              row(2, [
+                label('A2', '2024-06-04T06:00:00'),
+                label('B2', '2024-06-04T06:30:00'),
+              ]),
+        ),
+      );
+      final diary = readSleepDiary(bytes);
+      expect(diary.format, SleepFileFormat.activityLog);
+      expect(diary.records.single.kind, SleepRecordKind.activity);
+      expect(diary.records.single.start.utc, DateTime.utc(2024, 6, 4, 6));
+    },
+  );
+
   test(
     'Sleepmeter workbook uses numeric endpoint offsets from the upstream sheet',
     () {

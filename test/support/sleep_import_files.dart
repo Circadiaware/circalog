@@ -7,7 +7,7 @@ const androidSleepHeader =
 const androidSleepFixture =
     '$androidSleepHeader,"1:30","Event","Event"\r\n'
     '"1729985400000","Europe/Paris","27. 10. 2024 1:30","27. 10. 2024 3:30","27. 10. 2024 7:00","3.000","3.25","Quiet, ""synthetic"" #test","10000","-1","-1.0","2","0.2","-10","private-location-token","0.1","AWAKE_START-1729992600000","AWAKE_END-1729993200000"\r\n'
-    '"0.4"\r\n';
+    ',,,,,,,,,,,,,"0.4"\r\n';
 
 Uint8List sleepText(String input) => Uint8List.fromList(utf8.encode(input));
 

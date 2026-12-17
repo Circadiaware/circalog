@@ -134,7 +134,9 @@ void main() {
       expect(record.note, 'Quiet, "synthetic" #test');
       expect(record.details['rating'], {'value': 3.25, 'maximum': 5});
       expect(record.details['tags'], ['test']);
-      expect(record.details['samples'], isNotEmpty);
+      expect(record.details['samples'], [
+        {'clock': '1:30', 'movement': '0.1', 'noise': '0.4'},
+      ]);
       expect(record.details.values, isNot(contains('private-location-token')));
       expect(record.gaps.single.start!.utc, DateTime.utc(2024, 10, 27, 1, 30));
       expect(record.gaps.single.end!.utc, DateTime.utc(2024, 10, 27, 1, 40));
