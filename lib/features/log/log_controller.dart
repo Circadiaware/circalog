@@ -1039,6 +1039,7 @@ class LogController extends ChangeNotifier {
       StartInterruption() => operation.start,
       ResumeSleep() => operation.end,
       LinkSessions() => null,
+      UnlinkSessions() => null,
       SetEventNote() => null,
       SetEventTags() => null,
       SetEventLinks() => null,

@@ -214,6 +214,29 @@ abstract final class CircalogStrings {
       'Optional vibration once a local save succeeds on this device.';
   static const String saveHapticsNotSaved =
       'The vibration setting was not saved. Try again.';
+  static const String sleepLinksTitle = 'Sleep links';
+  static const String sleepLinksSubtitle =
+      'Link sleep sessions into a chain or remove a link';
+  static const String sleepLinksExplanation =
+      'Explicit links connect closed sleep sessions and preserve the gap between them. Select two or more sessions to build a chain.';
+  static const String sleepLinksSessionsTitle = 'Sleep sessions';
+  static const String sleepLinksChainsTitle = 'Linked chains';
+  static const String sleepLinksNone = 'No linked sleep sessions yet.';
+  static const String sleepLinksSelectHelp =
+      'Select at least two closed sleep sessions.';
+  static const String sleepLinksInvalid =
+      'Select closed, non-overlapping sessions in time order. Overlapping or open sessions cannot be linked.';
+  static const String sleepLinksOpen = 'Open · end before linking';
+  static const String sleepLinksLink = 'Link selected sessions';
+  static const String sleepLinksUnlink = 'Unlink';
+  static const String sleepLinksLinked = 'Linked sessions into a chain.';
+  static const String sleepLinksUnlinked = 'Link removed.';
+  static const String sleepLinksGapPreserved = 'Gap preserved';
+  static const String sleepLinksConflict = 'The session changed. Try again.';
+  static const String sleepLinksNotSaved =
+      'The sleep link was not saved. Try again.';
+  static String sleepLinksChainTitle(int count) =>
+      'Sleep chain · $count sessions';
 
   static String undoExpired(int minutes) =>
       'The $minutes min Undo window has passed.';

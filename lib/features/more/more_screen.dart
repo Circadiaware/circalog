@@ -8,6 +8,7 @@ import '../log/log_controller.dart';
 import 'data_screen.dart';
 import 'profiles_screen.dart';
 import 'questions_screen.dart';
+import 'session_links_screen.dart';
 import 'types_screen.dart';
 
 /// More groups local customization and device settings.
@@ -117,6 +118,33 @@ class _MoreScreenState extends State<MoreScreen> {
           ),
           trailing: const Icon(Icons.chevron_right),
           onTap: _editUndoWindow,
+        ),
+        const Divider(),
+        ListTile(
+          key: const Key('more-session-links'),
+          leading: const Icon(Icons.link),
+          title: const Text(CircalogStrings.sleepLinksTitle),
+          subtitle: const Text(CircalogStrings.sleepLinksSubtitle),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () {
+            final person = controller.displayedPerson;
+            if (person == null) {
+              return;
+            }
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (context) => SessionLinksScreen(
+                  store: controller.store,
+                  person: person,
+                  types: controller.types,
+                  clock: controller.clock,
+                  onChanged: () {
+                    controller.load();
+                  },
+                ),
+              ),
+            );
+          },
         ),
         const Divider(),
         SwitchListTile(

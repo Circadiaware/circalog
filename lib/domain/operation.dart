@@ -228,6 +228,21 @@ final class LinkSessions extends DiaryOperation {
   final RevisionId expectedLaterRevision;
 }
 
+/// Removes an explicit link between two sleep sessions without changing either
+/// session's times, revision or any gap between them.
+final class UnlinkSessions extends DiaryOperation {
+  UnlinkSessions({
+    required super.operationId,
+    required super.personId,
+    required super.requestedAt,
+    required this.earlierId,
+    required this.laterId,
+  });
+
+  final EventId earlierId;
+  final EventId laterId;
+}
+
 /// Stores note text on one event and creates a new revision.
 final class SetEventNote extends DiaryOperation {
   SetEventNote({
