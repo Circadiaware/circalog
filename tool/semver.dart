@@ -22,6 +22,13 @@
 //   --apply         write the computed version and increment the build number;
 //   --before-merge  select the merge base with main (or master) as the base.
 //
+// Protocol for a second release on the same branch: never use
+// `--apply --before-merge` after that branch already contains a
+// `chore(release):` commit, because the merge base would predate the previous
+// release and reuse its build number. The tool refuses that combination; use
+// `--apply --base <latest-release>` to start from the previous release commit,
+// and `--check --before-merge` to verify the accumulated result.
+//
 // Exit codes: 0 success, 1 failure or inconsistency, 2 breaking marker needs
 // authorization, 64 usage error.
 
@@ -58,6 +65,14 @@ Future<int> _dispatch(List<String> arguments) async {
       head: 'HEAD',
       workingDirectory: root,
     );
+    final guard = beforeMergeApplyError(
+      apply: options.apply,
+      beforeMerge: options.beforeMerge && options.base == null,
+      entries: entries,
+    );
+    if (guard != null) {
+      throw ToolError(guard);
+    }
     final plan = computePlan(baseVersion, entries);
     if (options.check) {
       return await _checkPlan(root, base, plan);
@@ -270,6 +285,30 @@ VersionPlan computePlan(SemVersion base, List<CommitEntry> entries) {
     current = next;
   }
   return VersionPlan(base: base, version: current, increments: increments);
+}
+
+/// Returns the refusal message when a second release attempt asks
+/// `--apply --before-merge` on a branch whose range already includes a release
+/// commit. The merge-base version would restart the per-commit accumulation
+/// and reuse the already-consumed build number. Explicit `--base` and
+/// `--check --before-merge` stay allowed.
+String? beforeMergeApplyError({
+  required bool apply,
+  required bool beforeMerge,
+  required Iterable<CommitEntry> entries,
+}) {
+  if (!apply || !beforeMerge) {
+    return null;
+  }
+  final hasRelease = entries.any(
+    (entry) => entry.subject.trim().startsWith('chore(release):'),
+  );
+  if (!hasRelease) {
+    return null;
+  }
+  return '--apply --before-merge cannot create a second release on a branch that '
+      'already contains a chore(release) commit. Use --apply --base '
+      '<latest-release> and --check --before-merge.';
 }
 
 /// Parses the records emitted by `git log --reverse
