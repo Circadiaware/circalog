@@ -2,10 +2,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:xml/xml.dart';
+
 import '../../domain/instant.dart';
 
 part 'table_formats.dart';
 part 'text_formats.dart';
+part 'workbook.dart';
 part 'zip_reader.dart';
 
 enum SleepFileFormat {
@@ -322,6 +325,10 @@ List<List<String>> _csv(String text, {bool looseQuotes = false}) {
 }
 
 void _readArchive(_SleepZip zip, _Read read) {
+  if (zip.has('xl/workbook.xml')) {
+    _workbook(zip, read);
+    return;
+  }
   if (zip.has('sleep-export.csv')) {
     read.recognize(SleepFileFormat.sleepAsAndroid);
     if (zip.entryCount > 1) {

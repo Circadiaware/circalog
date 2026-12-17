@@ -1,0 +1,144 @@
+import 'package:circalog/data/sleep_import/reader.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../support/sleep_import_files.dart';
+
+String label(String cell, String text, {int? style}) =>
+    '<c r="$cell" t="inlineStr"${style == null ? '' : ' s="$style"'}><is><t>$text</t></is></c>';
+String number(String cell, num value, {required int style}) =>
+    '<c r="$cell" s="$style"><v>$value</v></c>';
+String fill(String cell, int style) => '<c r="$cell" s="$style"/>';
+String row(int index, List<String> cells) =>
+    '<row r="$index">${cells.join()}</row>';
+
+Map<String, String> workbook(
+  String rows, {
+  bool date1904 = false,
+  String? worksheet,
+}) => {
+  '[Content_Types].xml': '<Types/>',
+  'xl/workbook.xml':
+      '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+      '<workbookPr date1904="${date1904 ? 1 : 0}"/><sheets><sheet name="Diary" sheetId="1" r:id="rId3"/></sheets></workbook>',
+  'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/diary.xml"/></Relationships>',
+  'xl/styles.xml':
+      '<styleSheet><cellXfs><xf numFmtId="0" fillId="0"/><xf numFmtId="14" fillId="0"/>'
+      '<xf numFmtId="20" fillId="0"/><xf numFmtId="0" fillId="2"/>'
+      '<xf numFmtId="0" fillId="3"/><xf numFmtId="0" fillId="4"/></cellXfs></styleSheet>',
+  'xl/worksheets/diary.xml':
+      worksheet ?? '<worksheet><sheetData>$rows</sheetData></worksheet>',
+};
+
+void main() {
+  test('workbook table honors the 1904 date system and keeps comments', () {
+    final bytes = sleepZip(
+      workbook(
+        row(1, [
+              label('A1', 'Start'),
+              label('B1', 'End'),
+              label('C1', 'Notes'),
+            ]) +
+            row(2, [
+              number('A2', 1.25, style: 1),
+              number('B2', 1.5, style: 1),
+              label('C2', 'synthetic &amp; portable'),
+            ]),
+        date1904: true,
+      ),
+    );
+    final diary = readSleepDiary(bytes, offsetMinutes: 60);
+    expect(diary.format, SleepFileFormat.spreadsheetTable);
+    expect(diary.records.single.start.utc, DateTime.utc(1904, 1, 2, 5));
+    expect(diary.records.single.end!.utc, DateTime.utc(1904, 1, 2, 11));
+    expect(diary.records.single.note, 'synthetic & portable');
+  });
+
+  test('graph honors explicitly keyed styles and skips unknown styles', () {
+    final bytes = sleepZip(
+      workbook(
+        row(1, [
+              label('B1', '00:00'),
+              label('C1', '01:00'),
+              label('D1', '02:00'),
+              label('E1', '03:00'),
+            ]) +
+            row(2, [
+              label('A2', '2024-06-03'),
+              fill('B2', 3),
+              fill('C2', 3),
+              fill('D2', 4),
+              fill('E2', 5),
+            ]) +
+            row(5, [fill('A5', 3), label('B5', 'Asleep')]) +
+            row(6, [fill('A6', 4), label('B6', 'Awake')]),
+      ),
+    );
+    final diary = readSleepDiary(bytes, offsetMinutes: -240);
+    expect(diary.format, SleepFileFormat.spreadsheetGraph);
+    expect(diary.records.map((r) => r.kind), [
+      SleepRecordKind.asleep,
+      SleepRecordKind.awake,
+    ]);
+    expect(diary.records.first.start.utc, DateTime.utc(2024, 6, 3, 4));
+    expect(diary.records.first.end!.utc, DateTime.utc(2024, 6, 3, 6));
+    expect(diary.records.last.end!.utc, DateTime.utc(2024, 6, 3, 7));
+    expect(diary.skipped, 1);
+  });
+
+  test('transposed graph never infers a missing historical day', () {
+    final bytes = sleepZip(
+      workbook(
+        row(1, [label('B1', '2024-06-03'), label('C1', '2024-06-05')]) +
+            row(2, [number('A2', 0, style: 2), fill('B2', 3), fill('C2', 3)]) +
+            row(3, [
+              number('A3', 0.5, style: 2),
+              fill('B3', 3),
+              fill('C3', 3),
+            ]) +
+            row(6, [label('A6', 'Asleep', style: 3)]),
+      ),
+    );
+    final diary = readSleepDiary(
+      bytes,
+      format: SleepFileFormat.spreadsheetGraph,
+      offsetMinutes: 0,
+    );
+    expect(diary.records.map((r) => r.start.utc), [
+      DateTime.utc(2024, 6, 3),
+      DateTime.utc(2024, 6, 5),
+    ]);
+    expect(diary.records.map((r) => r.end!.utc), [
+      DateTime.utc(2024, 6, 4),
+      DateTime.utc(2024, 6, 6),
+    ]);
+  });
+
+  test(
+    'workbook does not follow external XML or evaluate formula-only cells',
+    () {
+      final unsafe = sleepZip(
+        workbook(
+          '',
+          worksheet: '<!DOCTYPE worksheet SYSTEM "https://example.invalid/synthetic"><worksheet/>',
+        ),
+      );
+      expect(
+        () => readSleepDiary(unsafe, offsetMinutes: 0),
+        throwsFormatException,
+      );
+      final formula = sleepZip(
+        workbook(
+          row(1, [label('A1', 'Start'), label('B1', 'End')]) +
+              row(2, [
+                label('A2', '2024-06-03T22:00:00Z'),
+                '<c r="B2"><f>NOW()</f></c>',
+              ]),
+        ),
+      );
+      expect(
+        () => readSleepDiary(formula, offsetMinutes: 0),
+        throwsFormatException,
+      );
+    },
+  );
+}
