@@ -81,7 +81,17 @@ void main() {
     expect(find.bySemanticsLabel('Me, Coffee, Edit.'), findsOneWidget);
 
     edited.clear();
-    await tester.longPress(find.byKey(const Key('log-receipt')));
+    // Holding a child action button must not be claimed by the parent receipt
+    // long-press gesture.
+    final held = await tester.startGesture(
+      tester.getCenter(find.byKey(const Key('receipt-edit'))),
+    );
+    await tester.pump(const Duration(milliseconds: 700));
+    expect(edited, isEmpty);
+    await held.cancel();
+    await tester.pumpAndSettle();
+
+    await tester.longPress(find.byKey(const Key('log-receipt-longpress')));
     await tester.pumpAndSettle();
     expect(edited, hasLength(1));
 

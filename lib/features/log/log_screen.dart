@@ -437,17 +437,7 @@ class _Receipt extends StatelessWidget {
     final actions = _actions(context, receipt, person);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-      child: GestureDetector(
-        key: const Key('log-receipt-longpress'),
-        behavior: HitTestBehavior.opaque,
-        excludeFromSemantics: true,
-        // Touch users can duplicate the Edit action by long-pressing the saved
-        // receipt. The visible Edit button and receipt live region stay the
-        // keyboard and screen-reader routes; buttons inside still receive taps.
-        onLongPress: receipt is Saved && onEditEvent != null
-            ? () => onEditEvent!(receipt.event)
-            : null,
-        child: Card(
+      child: Card(
         key: const Key('log-receipt'),
         color: Theme.of(context).colorScheme.surface,
         elevation: 0,
@@ -462,6 +452,19 @@ class _Receipt extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
+              // Touch users can duplicate Edit by long-pressing the receipt
+              // content. The action buttons stay outside this gesture so their
+              // own tap/long-hold paths are never intercepted by the parent.
+              GestureDetector(
+                key: const Key('log-receipt-longpress'),
+                behavior: HitTestBehavior.opaque,
+                excludeFromSemantics: true,
+                onLongPress: receipt is Saved && onEditEvent != null
+                    ? () => onEditEvent!(receipt.event)
+                    : null,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
               Row(
                 key: statusKey,
                 children: <Widget>[
@@ -518,6 +521,9 @@ class _Receipt extends StatelessWidget {
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ],
+                  ],
+                ),
+              ),
               if (actions.isNotEmpty)
                 Align(
                   alignment: AlignmentDirectional.centerEnd,
@@ -542,7 +548,6 @@ class _Receipt extends StatelessWidget {
                 ),
             ],
           ),
-        ),
         ),
       ),
     );
