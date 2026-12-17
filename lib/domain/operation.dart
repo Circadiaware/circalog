@@ -5,6 +5,23 @@ import 'interruption.dart';
 import 'question.dart';
 import 'stage.dart';
 
+/// The unlink operation receipt carries the pair without a schema change:
+/// `operations.event_id` is the earlier session and the kind suffix names the
+/// later session. Export/import and pairing read this receipt as an ordered
+/// tombstone so a removed link cannot be revived by an older snapshot.
+const String sessionUnlinkKindPrefix = 'session-unlink:';
+
+String sessionUnlinkKind(EventId laterId) =>
+    '$sessionUnlinkKindPrefix${laterId.value}';
+
+EventId? sessionUnlinkLaterId(String kind) {
+  if (!kind.startsWith(sessionUnlinkKindPrefix)) {
+    return null;
+  }
+  final value = kind.substring(sessionUnlinkKindPrefix.length);
+  return value.isEmpty ? null : EventId(value);
+}
+
 /// One idempotent write, bound to a person, the original instant and a unique
 /// operation ID. Replaying the same operation must never duplicate a record.
 sealed class DiaryOperation {

@@ -1332,7 +1332,11 @@ final class SqliteStore implements LocalStore {
       'DELETE FROM event_session_links WHERE id = ?',
       <Object?>[existing.first['id']! as String],
     );
-    _insertOperation(operation, earlier.id, 'session-unlink');
+    _insertOperation(
+      operation,
+      earlier.id,
+      sessionUnlinkKind(later.id),
+    );
     return Committed(earlier);
   }
 

@@ -8,6 +8,7 @@ import '../domain/ids.dart';
 import '../domain/instant.dart';
 import '../domain/interruption.dart';
 import '../domain/merge.dart';
+import '../domain/operation.dart';
 import '../domain/person.dart';
 import 'export_service.dart';
 import 'mapping.dart';
@@ -414,7 +415,7 @@ class _Merge {
       }
     }
     newOperations = _independent('operations', 'operation_id');
-    newLinks = _independent('event_session_links', 'id');
+    newLinks = _mergeSessionLinks();
     newObservations = _independent('light_observations', 'id');
     _compatible(db.select('PRAGMA foreign_key_check').isEmpty);
     return (
@@ -430,6 +431,67 @@ class _Merge {
       newOperations: newOperations,
       conflicts: conflicts,
     );
+  }
+
+  // Session links are pair state, not append-only facts. Unlink receipts are
+  // ordered tombstones: when a receipt is at least as new as a link row, the
+  // removed link loses; a later relink wins over the older unlink receipt.
+  int _mergeSessionLinks() {
+    final tombstones = <(String, String), DateTime>{};
+    for (final row in db.select(
+      'SELECT kind, event_id, requested_at_utc FROM operations',
+    )) {
+      final laterId = sessionUnlinkLaterId(row['kind']! as String);
+      if (laterId == null) continue;
+      final key = (row['event_id']! as String, laterId.value);
+      final requested = DateTime.parse(row['requested_at_utc']! as String).toUtc();
+      final prior = tombstones[key];
+      if (prior == null || requested.isAfter(prior)) {
+        tombstones[key] = requested;
+      }
+    }
+    bool removedByTombstone(DataRow link) {
+      final tomb = tombstones[(
+        link['earlier_event_id']! as String,
+        link['later_event_id']! as String,
+      )];
+      if (tomb == null) return false;
+      final created = DateTime.parse(link['created_at_utc']! as String).toUtc();
+      return !created.isAfter(tomb);
+    }
+
+    for (final link in db.select('SELECT * FROM event_session_links')) {
+      if (removedByTombstone(link)) {
+        db.execute('DELETE FROM event_session_links WHERE id=?', [
+          link['id'],
+        ]);
+      }
+    }
+    var count = 0;
+    for (final row in source.select('SELECT * FROM event_session_links')) {
+      final data = {...row};
+      final old = db.select('SELECT * FROM event_session_links WHERE id=?', [
+        row['id'],
+      ]).firstOrNull;
+      if (old != null) {
+        _compatible(jsonEncode(old) == jsonEncode(data));
+        continue;
+      }
+      // Two devices can link the same sessions independently. Keep the local
+      // link identity unless an older snapshot is stale against a tombstone.
+      if (db.select(
+        'SELECT 1 FROM event_session_links WHERE earlier_event_id=? AND later_event_id=?',
+        [row['earlier_event_id'], row['later_event_id']],
+      ).isNotEmpty) {
+        continue;
+      }
+      if (removedByTombstone(data)) {
+        continue;
+      }
+      insertRow(db, 'event_session_links', data);
+      count++;
+    }
+    return count;
   }
 
   DataRow? _sameAnswer(DataRow answer) {

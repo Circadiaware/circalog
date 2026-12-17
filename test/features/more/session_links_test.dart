@@ -1,7 +1,11 @@
+import 'dart:typed_data';
+
 import 'package:circalog/app/strings.dart';
 import 'package:circalog/app/theme.dart';
 import 'package:circalog/data/export_service.dart';
 import 'package:circalog/data/import_service.dart';
+import 'package:circalog/data/pairing/pair_transport.dart';
+import 'package:circalog/data/pairing/pairing_store.dart';
 import 'package:circalog/data/sqlite_store.dart';
 import 'package:circalog/domain/event.dart';
 import 'package:circalog/domain/graph_model.dart';
@@ -267,4 +271,205 @@ void main() {
     addTearDown(store.close);
     expect(await store.sessionLinksFor(first.id), isEmpty);
   });
+
+  test('unlink propagates through export/import, stale snapshots and newer relink', () async {
+    final sourcePath = await tempDatabasePath();
+    final targetPath = await tempDatabasePath();
+    final source = await SqliteStore.open(sourcePath);
+    final target = await SqliteStore.open(targetPath);
+    addTearDown(() async {
+      await source.close();
+      await target.close();
+      await removeDatabaseFiles(sourcePath);
+      await removeDatabaseFiles(targetPath);
+    });
+    await source.ensureDefaultTypes();
+    await target.ensureDefaultTypes();
+    final sourcePerson = await source.ensureDefaultPerson();
+    final first = await createSleep(source, 'prop-first', at(8, 23), at(9, 5));
+    final second = await createSleep(source, 'prop-second', at(9, 5, 30), at(9, 9));
+    PortableSnapshot exported(SqliteStore db, PersonId id) =>
+        db.exports.exportSnapshot(ExportScope.person, personId: id);
+    Future<PortableSnapshot> exportSource() => Future.value(
+      exported(source, sourcePerson.id),
+    );
+
+    final t1 = at(11, 12).utc;
+    final t2 = t1.add(const Duration(minutes: 1));
+    final t4 = t2.add(const Duration(minutes: 2));
+    final linkOp = LinkSessions(
+      operationId: const OperationId('prop-link'),
+      personId: sourcePerson.id,
+      requestedAt: t1,
+      earlierId: first.id,
+      laterId: second.id,
+      expectedEarlierRevision: first.revisionId,
+      expectedLaterRevision: second.revisionId,
+    );
+    expect(await source.apply(linkOp), isA<Committed>());
+    final linkedSnapshot = await exportSource();
+    final importTarget = target.imports
+        .stage(linkedSnapshot.bytes)
+        .importPreview({sourcePerson.id: null});
+    importTarget.importApply();
+    final targetPerson = (await target.people()).single;
+    expect((await target.sessionLinksFor(first.id)).single.laterId, second.id);
+    final linkedAnalysis = AnalysisController(
+      store: target,
+      person: targetPerson,
+      types: await target.types(),
+      clock: fakeClockAt(now),
+      zone: const GraphZone(offsetMinutes: 60, zoneName: 'Europe/Paris'),
+    );
+    addTearDown(linkedAnalysis.dispose);
+    await linkedAnalysis.load();
+    expect(linkedAnalysis.wakeSeries.clearSamples.single.kind, WakeKind.linked);
+    expect(linkedAnalysis.wakeSeries.clearSamples.single.wake, second.end);
+
+    final unlinkOp = UnlinkSessions(
+      operationId: const OperationId('prop-unlink'),
+      personId: sourcePerson.id,
+      requestedAt: t2,
+      earlierId: first.id,
+      laterId: second.id,
+    );
+    expect(await source.apply(unlinkOp), isA<Committed>());
+    expect(await source.apply(unlinkOp), isA<AlreadyApplied>());
+    expect(await source.sessionLinksFor(first.id), isEmpty);
+    expect(await source.apply(linkOp), isA<AlreadyApplied>());
+    expect(await source.sessionLinksFor(first.id), isEmpty);
+    final unlinkedSnapshot = await exportSource();
+    final unlinkPreview = target.imports
+        .stage(unlinkedSnapshot.bytes)
+        .importPreview({sourcePerson.id: targetPerson.id});
+    expect(unlinkPreview.counts.hasChanges, isTrue);
+    unlinkPreview.importApply();
+    expect(await target.sessionLinksFor(first.id), isEmpty);
+    await linkedAnalysis.load();
+    expect(linkedAnalysis.wakeSeries.clearSamples, isEmpty);
+    expect(linkedAnalysis.wakeSeries.samples, hasLength(2));
+
+    // A stale older linked snapshot must not revive the removed link.
+    final stale = target.imports
+        .stage(linkedSnapshot.bytes)
+        .importPreview({sourcePerson.id: targetPerson.id});
+    expect(stale.counts.hasChanges, isFalse);
+    stale.importApply();
+    expect(await target.sessionLinksFor(first.id), isEmpty);
+
+    // A newer relink survives replay of the older unlink snapshot.
+    expect(
+      await target.apply(
+        LinkSessions(
+          operationId: const OperationId('prop-target-relink'),
+          personId: targetPerson.id,
+          requestedAt: t4,
+          earlierId: first.id,
+          laterId: second.id,
+          expectedEarlierRevision: (await target.eventById(first.id))!.revisionId,
+          expectedLaterRevision: (await target.eventById(second.id))!.revisionId,
+        ),
+      ),
+      isA<Committed>(),
+    );
+    expect(
+      target.imports
+          .stage(unlinkedSnapshot.bytes)
+          .importPreview({sourcePerson.id: targetPerson.id})
+          .counts.hasChanges,
+      isFalse,
+    );
+    expect((await target.sessionLinksFor(first.id)).single.laterId, second.id);
+
+  });
+
+  test('pairing snapshot merge propagates unlink and ignores stale linked snapshots', () async {
+    final sourcePath = await tempDatabasePath();
+    final targetPath = await tempDatabasePath();
+    final source = await SqliteStore.open(sourcePath);
+    final target = await SqliteStore.open(targetPath);
+    addTearDown(() async {
+      await source.close();
+      await target.close();
+      await removeDatabaseFiles(sourcePath);
+      await removeDatabaseFiles(targetPath);
+    });
+    await source.ensureDefaultTypes();
+    final sourcePerson = await source.createPerson(inezPerson());
+    final targetPerson = await target.createPerson(leoPerson());
+    final first = await createSleep(source, 'pair-first', at(8, 23), at(9, 5));
+    final second = await createSleep(source, 'pair-second', at(9, 5, 30), at(9, 9));
+    final t1 = at(11, 12).utc;
+    expect(
+      await source.apply(
+        LinkSessions(
+          operationId: const OperationId('pair-link'),
+          personId: sourcePerson.id,
+          requestedAt: t1,
+          earlierId: first.id,
+          laterId: second.id,
+          expectedEarlierRevision: first.revisionId,
+          expectedLaterRevision: second.revisionId,
+        ),
+      ),
+      isA<Committed>(),
+    );
+    PairingStore targetPairing = target.pairing;
+    final approval = targetPairing.recordApproval(
+      owner: targetPerson.id,
+      remoteOwner: sourcePerson.id,
+      remoteKey: Uint8List(32)..[0] = 7,
+      keyHandle: 'pair-handle',
+    );
+    final session = _PairSession(approval, 'pair-handle');
+    PortableSnapshot sourceSnapshot() => source.exports.exportSnapshot(
+      ExportScope.person,
+      personId: sourcePerson.id,
+    );
+    final linked = sourceSnapshot();
+    expect(
+      targetPairing.receivePaired(approval, session, (id: 'c1', bytes: linked.bytes)),
+      isTrue,
+    );
+    expect((await target.sessionLinksFor(first.id)).single.laterId, second.id);
+    expect(
+      await source.apply(
+        UnlinkSessions(
+          operationId: const OperationId('pair-unlink'),
+          personId: sourcePerson.id,
+          requestedAt: t1.add(const Duration(minutes: 1)),
+          earlierId: first.id,
+          laterId: second.id,
+        ),
+      ),
+      isA<Committed>(),
+    );
+    final unlinked = sourceSnapshot();
+    expect(
+      targetPairing.receivePaired(approval, session, (id: 'c2', bytes: unlinked.bytes)),
+      isTrue,
+    );
+    expect(await target.sessionLinksFor(first.id), isEmpty);
+    expect(
+      targetPairing.receivePaired(approval, session, (id: 'c3', bytes: linked.bytes)),
+      isTrue,
+    );
+    expect(await target.sessionLinksFor(first.id), isEmpty);
+  });
+}
+
+final class _PairSession implements PairSession {
+  _PairSession(this.approvalId, this.localKeyHandle)
+    : remoteStaticKey = Uint8List(32)..[0] = 7;
+
+  @override
+  final String approvalId;
+  @override
+  final String localKeyHandle;
+  @override
+  final Uint8List remoteStaticKey;
+  @override
+  bool get isOpen => true;
+  @override
+  Future<String?> sendChange(PairChange change) async => change.id;
 }
