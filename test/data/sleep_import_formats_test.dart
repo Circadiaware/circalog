@@ -5,6 +5,76 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../support/sleep_import_files.dart';
 
+String _csvRow(List<String> cells) => cells
+    .map(
+      (value) => value.contains(RegExp(r'[",\r\n]'))
+          ? '"${value.replaceAll('"', '""')}"'
+          : value,
+    )
+    .join(',');
+
+String _holes(int count) =>
+    [for (var i = 0; i < count; i++) '${i * 2}-${i * 2 + 1}'].join('|');
+
+String _sleepmeterSource(String holes, {int records = 1}) {
+  final lines = <String>[
+    'wake,sleep,bedtime,holes,type,dreams,aid,hindrances,tags,quality,notes',
+    for (var i = 0; i < records; i++)
+      _csvRow([
+        '2024-10-27T00:00:00+0200',
+        '2024-10-26T00:00:00+0200',
+        '2024-10-26T00:00:00+0200',
+        holes,
+        '',
+        '',
+        '',
+        '',
+        '',
+        '8',
+        'Synthetic',
+      ]),
+  ];
+  return '${lines.join('\n')}\n';
+}
+
+String _androidSource(int gaps, {int records = 1}) {
+  final header = [
+    ...androidSleepHeader.split(','),
+    for (var i = 0; i < gaps; i++) ...['Event', 'Event'],
+  ];
+  const baseMillis = 1729985400000;
+  final lines = <String>[];
+  for (var record = 0; record < records; record++) {
+    final cells = <String>[
+      '$baseMillis',
+      'UTC',
+      '26. 10. 2024 23:30',
+      '27. 10. 2024 23:30',
+      '',
+      '24',
+      '4',
+      'Synthetic',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+    ];
+    for (var i = 0; i < gaps; i++) {
+      final start = baseMillis + i * 120000;
+      cells
+        ..add('AWAKE_START-$start')
+        ..add('AWAKE_END-${start + 60000}');
+    }
+    lines
+      ..add(_csvRow(header))
+      ..add(_csvRow(cells));
+  }
+  return '${lines.join('\r\n')}\r\n';
+}
+
 void main() {
   test('generic interval tables require explicit confirmation that they describe sleep', () {
     final input = sleepText(
@@ -300,6 +370,111 @@ void main() {
     expect(result.format, SleepFileFormat.spreadsheetTable);
     expect(result.records.single.end!.utc, DateTime.utc(2024, 6, 4, 6, 35));
     expect(result.skipped, 1);
+  });
+
+  test(
+    'table clock labels accept named, twelve-prefixed and spaced period forms',
+    () {
+      final labels = <String, int>{
+        '12 noon': 12,
+        '12 NOON': 12,
+        '12:00 noon': 12,
+        '12:00 NOON': 12,
+        '12 midday': 12,
+        'midday': 12,
+        'noon': 12,
+        '12 midnight': 0,
+        '12 MIDNIGHT': 0,
+        '12:00 midnight': 0,
+        'midnight': 0,
+        '3p m': 15,
+        '3 P M': 15,
+        '3 pm': 15,
+        '3 PM': 15,
+        '3:00pm': 15,
+        '3:00 P M': 15,
+      };
+      final rows = [
+        'Sleep,Wake',
+        for (final label in labels.keys) '2024-06-02T22:00:00Z,"$label"',
+      ].join('\n');
+      final diary = readSleepDiary(sleepText(rows), offsetMinutes: 0);
+      expect(diary.records, hasLength(labels.length));
+      for (final (index, entry) in labels.entries.indexed) {
+        expect(
+          diary.records[index].end!.utc,
+          DateTime.utc(2024, 6, 3, entry.value),
+          reason: entry.key,
+        );
+      }
+    },
+  );
+
+  test('strict twelve-hour labels reject out-of-range hours', () {
+    final diary = readSleepDiary(
+      sleepText(
+        'Sleep,Wake\n'
+        '2024-06-02T22:00:00Z,12 noon\n'
+        '2024-06-02T22:00:00Z,13 pm\n'
+        '2024-06-02T22:00:00Z,0:30 am\n',
+      ),
+      offsetMinutes: 0,
+    );
+    expect(diary.records, hasLength(1));
+    expect(diary.skipped, 2);
+    expect(diary.records.single.end!.utc, DateTime.utc(2024, 6, 3, 12));
+  });
+
+  test(
+    'Sleepmeter and Sleep as Android reject over 512 interruptions per record',
+    () {
+      for (final entry in {
+        'Sleepmeter': _sleepmeterSource(_holes(513)),
+        'Sleep as Android': _androidSource(513),
+      }.entries) {
+        Object? error;
+        try {
+          readSleepDiary(sleepText(entry.value));
+        } on FormatException catch (caught) {
+          error = caught;
+        }
+        expect(error, isA<SleepImportLimitException>(), reason: entry.key);
+        expect(error, isA<FormatException>(), reason: entry.key);
+        expect(
+          (error! as FormatException).message,
+          contains('512'),
+          reason: entry.key,
+        );
+      }
+      for (final entry in {
+        'Sleepmeter': _sleepmeterSource(_holes(512)),
+        'Sleep as Android': _androidSource(512),
+      }.entries) {
+        final diary = readSleepDiary(sleepText(entry.value));
+        expect(diary.records, hasLength(1), reason: entry.key);
+        expect(diary.records.single.gaps, hasLength(512), reason: entry.key);
+      }
+    },
+  );
+
+  test('Sleepmeter and Sleep as Android reject over 10,000 interruptions across records', () {
+    for (final entry in {
+      'Sleepmeter': _sleepmeterSource(_holes(500), records: 21),
+      'Sleep as Android': _androidSource(500, records: 21),
+    }.entries) {
+      Object? error;
+      try {
+        readSleepDiary(sleepText(entry.value));
+      } on FormatException catch (caught) {
+        error = caught;
+      }
+      expect(error, isA<SleepImportLimitException>(), reason: entry.key);
+      expect(
+        (error! as FormatException).message,
+        contains('10,000'),
+        reason: entry.key,
+      );
+    }
   });
 
   test(

@@ -22,12 +22,28 @@ DateTime _isoWall(Match match) {
 }
 
 DateTime? _timeOnly(String input) {
-  final text = _key(input);
-  if (text == 'noon') return _wall(2000, 1, 1, 12);
-  if (text == 'midnight') return _wall(2000, 1, 1);
-  final short = RegExp(r'^(\d{1,2})\s*(am|pm)$').firstMatch(text);
+  // Normalize spreadsheet clock labels the way people write them: outer and
+  // repeated whitespace is ignored and separated period letters ("3p m",
+  // "3 P M", "3 pm") describe the same 12-hour clock form.
+  final text = _key(input).replaceAll(RegExp(r'\s+'), ' ');
+  final compact = text.replaceAllMapped(
+    RegExp(r'([ap])\s+m\b'),
+    (match) => '${match[1]}m',
+  );
+  DateTime? named(String word) => switch (word) {
+    'noon' || 'midday' => _wall(2000, 1, 1, 12),
+    'midnight' => _wall(2000, 1, 1),
+    _ => null,
+  };
+  // Bare names and upstream twelve-prefixed forms ("12 noon",
+  // "12:00 noon", "12 midnight", "12:00 midday") all name an exact hour.
+  // A non-zero minute part before the name is deliberately not accepted.
+  final special = RegExp(r'^(?:12(?::00(?::00)?)?\s*)?(noon|midday|midnight)$')
+      .firstMatch(compact);
+  if (special != null) return named(special[1]!);
+  final short = RegExp(r'^(\d{1,2})\s*(am|pm)$').firstMatch(compact);
   final match = _plainClock.firstMatch(
-    short == null ? text : '${short[1]}:00${short[2]}',
+    short == null ? compact : '${short[1]}:00${short[2]}',
   );
   if (match == null) return null;
   var hour = int.parse(match[1]!);

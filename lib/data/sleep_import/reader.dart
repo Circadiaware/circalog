@@ -74,9 +74,21 @@ final class SleepOffsetRequired implements Exception {
 }
 
 const maxSleepImportBytes = 16 * 1024 * 1024;
+const maxSleepImportGapsPerRecord = 512;
+const maxSleepImportGaps = 10000;
 const _recordLimit = 10000;
 const _cellLimit = 250000;
 const _maxCellLength = 65536;
+const _recordGapLimitMessage =
+    'A record has more than $maxSleepImportGapsPerRecord interruptions. Split the source file.';
+const _fileGapLimitMessage =
+    'This file has more than 10,000 interruptions. Split the source file.';
+
+/// A file-level source limit that must abort the whole read rather than be
+/// reported as one skipped malformed row or warning.
+final class SleepImportLimitException extends FormatException {
+  const SleepImportLimitException(super.message);
+}
 
 /// Read files without a database, the current host timezone, or a network. An
 /// offset is only applied to otherwise floating source clock dates/times.
@@ -128,6 +140,7 @@ final class _Read {
   final warnings = <String>{};
   final problems = <String, int>{};
   int skipped = 0;
+  int _gapCount = 0;
 
   void recognize(SleepFileFormat expected) {
     if (format != SleepFileFormat.auto && format != expected) {
@@ -150,6 +163,9 @@ final class _Read {
       if (record.end?.utc.isBefore(record.start.utc) ?? false) {
         throw const FormatException('The recorded end precedes the start.');
       }
+    } on SleepImportLimitException {
+      // File-level size limits are fatal and never downgraded to a skipped row.
+      rethrow;
     } on FormatException catch (error) {
       // Parsers use fixed messages; source data never enters diagnostic text.
       skip(error.message);
@@ -160,6 +176,13 @@ final class _Read {
         'This file has more than 10,000 records. Split the source file.',
       );
     }
+    if (record.gaps.length > maxSleepImportGapsPerRecord) {
+      throw const SleepImportLimitException(_recordGapLimitMessage);
+    }
+    if (_gapCount + record.gaps.length > maxSleepImportGaps) {
+      throw const SleepImportLimitException(_fileGapLimitMessage);
+    }
+    _gapCount += record.gaps.length;
     records.add(record);
   }
 

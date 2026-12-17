@@ -4,6 +4,8 @@ typedef _Cell = ({String text, int fill, bool formula});
 typedef _Position = (int, int);
 typedef _Axis = List<({int index, DateTime time})>;
 
+const _graphAxisError =
+    'A diary graph needs contiguous, increasing explicit dates on one axis and at least two increasing clock times on the other.';
 const _emptyCell = (text: '', fill: 0, formula: false);
 final _cellAddress = RegExp(r'^([A-Z]{1,3})([1-9]\d{0,6})$');
 
@@ -433,54 +435,74 @@ int? _elapsedClock(String text) {
 
 void _graph(Map<_Position, _Cell> cells, _Read read) {
   _Cell cell(int row, int column) => cells[(row, column)] ?? _emptyCell;
-  _Axis axis(bool horizontal, bool dates) {
-    final line =
-        cells.keys
-            .where((point) => (horizontal ? point.$1 : point.$2) == 1)
-            .map((point) => horizontal ? point.$2 : point.$1)
-            .toList()
-          ..sort();
+  // Only A1 is a corner. Every other unfilled text cell on a header line is a
+  // header label and must occupy the contiguous run starting at index 2. The
+  // legend's filled swatches are style samples rather than header labels.
+  _Axis? axis(bool horizontal, bool dates) {
+    final line = <int>[];
+    for (final entry in cells.entries) {
+      final (row, column) = entry.key;
+      if (row == 1 && column == 1) continue;
+      if ((horizontal ? row : column) != 1) continue;
+      final value = entry.value;
+      if (value.fill != 0 || value.text.trim().isEmpty) continue;
+      line.add(horizontal ? column : row);
+    }
+    line.sort();
     final result = <({int index, DateTime time})>[];
+    var expected = 2;
     for (final index in line) {
+      if (index != expected++) return null;
       final value = (horizontal ? cell(1, index) : cell(index, 1)).text;
-      final match = dates ? _isoClock.firstMatch(value) : null;
-      final time = dates
-          ? (match == null
-                ? null
-                : _wall(
-                    int.parse(match[1]!),
-                    int.parse(match[2]!),
-                    int.parse(match[3]!),
-                  ))
-          : _timeOnly(value);
-      if (time == null) {
-        if (result.isNotEmpty) break;
-        continue;
+      DateTime? time;
+      try {
+        if (dates) {
+          final match = _isoClock.firstMatch(value.trim());
+          if (match == null) return null;
+          time = _wall(
+            int.parse(match[1]!),
+            int.parse(match[2]!),
+            int.parse(match[3]!),
+          );
+        } else {
+          time = _timeOnly(value);
+        }
+      } on FormatException {
+        // An invalid twelve-hour label is a header parse failure, not a
+        // diagnostic that embeds source text.
+        return null;
       }
-      if (result.isNotEmpty &&
-          (index != result.last.index + 1 || !time.isAfter(result.last.time))) {
-        break;
-      }
+      if (time == null) return null;
+      if (result.isNotEmpty && !time.isAfter(result.last.time)) return null;
       result.add((index: index, time: time));
     }
     return result;
   }
 
-  var dates = axis(false, true);
-  var times = axis(true, false);
+  bool valid(_Axis? dates, _Axis? times) =>
+      dates != null &&
+      times != null &&
+      dates.isNotEmpty &&
+      times.length >= 2 &&
+      dates.length * times.length <= _cellLimit;
+
+  // Try the ordinary orientation first without throwing so transposed graphs
+  // remain detectable; reject only when the selected orientation is invalid.
+  var dateAxis = axis(false, true);
+  var timeAxis = axis(true, false);
   var transposed = false;
-  if (dates.isEmpty || times.length < 2) {
+  if (!valid(dateAxis, timeAxis)) {
+    final alternateDates = axis(true, true);
+    final alternateTimes = axis(false, false);
+    if (!valid(alternateDates, alternateTimes)) {
+      throw const FormatException(_graphAxisError);
+    }
+    dateAxis = alternateDates;
+    timeAxis = alternateTimes;
     transposed = true;
-    dates = axis(true, true);
-    times = axis(false, false);
   }
-  if (dates.isEmpty ||
-      times.length < 2 ||
-      dates.length * times.length > _cellLimit) {
-    throw const FormatException(
-      'A diary graph needs explicit dates on one axis and at least two increasing clock times on the other.',
-    );
-  }
+  final dates = dateAxis!;
+  final times = timeAxis!;
 
   _Position position(int date, int time) =>
       transposed ? (time, date) : (date, time);

@@ -235,6 +235,9 @@ SleepImportRecord _androidRecord(
         phases.add({'stage': closing, 'start_ms': from, 'end_ms': item.millis});
         continue;
       }
+      if (gaps.length >= maxSleepImportGapsPerRecord) {
+        throw const SleepImportLimitException(_recordGapLimitMessage);
+      }
       // At a clock change, the raw UTC labels have no local endpoint offset.
       final minutes = startOffset == endOffset ? startOffset : null;
       gaps.add((
@@ -463,6 +466,9 @@ void _sleepmeter(List<List<String>> rows, _Read read) {
             to > wake.utc.difference(sleep.utc).inMinutes) {
           unplaced.add(gap);
           continue;
+        }
+        if (gaps.length >= maxSleepImportGapsPerRecord) {
+          throw const SleepImportLimitException(_recordGapLimitMessage);
         }
         Instant at(int minute) => read.epoch(
           sleep.utc.millisecondsSinceEpoch +

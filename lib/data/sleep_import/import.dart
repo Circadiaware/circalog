@@ -66,12 +66,15 @@ final class SleepImport {
           'values': record.details,
         },
       });
+      final gaps = [
+        for (final gap in record.gaps)
+          [gap.start?.toJson(), gap.end?.toJson(), gap.minutes],
+      ];
       final revision = _digest([
         record.note,
         details,
         record.inBed?.toJson(),
-        for (final gap in record.gaps)
-          [gap.start?.toJson(), gap.end?.toJson(), gap.minutes],
+        ...gaps,
       ]);
       final id =
           '$eventPrefix${_digest([destination.id.value, diary.format.name, record.sourceId ?? revision])}';
@@ -81,10 +84,12 @@ final class SleepImport {
       } else {
         versions[revision] = (record, type, details);
         payloadBytes +=
-            utf8.encode(details).length + utf8.encode(record.note).length;
+            utf8.encode(details).length +
+            utf8.encode(record.note).length +
+            utf8.encode(_encodeCanonical(gaps)).length;
         if (payloadBytes > 8 * 1024 * 1024) {
           throw const ReviewRequired(
-            'Imported source details exceed 8 MiB. Export a shorter date range and try again.',
+            'Imported source details and interruptions exceed the 8 MiB budget. Split the source file or export a shorter date range and try again.',
           );
         }
       }

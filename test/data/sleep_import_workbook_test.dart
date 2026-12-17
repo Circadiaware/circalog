@@ -312,6 +312,199 @@ void main() {
     ]);
   });
 
+  test('graph reads a full day of upstream clock headers through the next midnight', () {
+    final labels = [
+      'midnight',
+      for (var hour = 1; hour <= 11; hour++) '${hour}am',
+      '12 noon',
+      '1pm',
+      '2pm',
+      '3p m',
+      for (var hour = 4; hour <= 11; hour++) '${hour}pm',
+    ];
+    expect(labels, hasLength(24));
+    int styleAt(int hour) {
+      if (hour <= 5) return 3; // asleep
+      if (hour == 6) return 4; // awake
+      if (hour <= 11) return 3;
+      if (hour == 12) return 4;
+      if (hour <= 14) return 3;
+      if (hour == 15) return 4;
+      if (hour <= 18) return 3;
+      if (hour <= 21) return 4;
+      if (hour == 22) return 3;
+      return 4;
+    }
+
+    final bytes = sleepZip(
+      workbook(
+        row(1, [
+              label('A1', 'Synthetic sleep diary'),
+              for (final (index, text) in labels.indexed)
+                label('${String.fromCharCode(66 + index)}1', text),
+            ]) +
+            row(2, [
+              label('A2', '2024-06-03'),
+              for (var hour = 0; hour < 24; hour++)
+                fill('${String.fromCharCode(66 + hour)}2', styleAt(hour)),
+            ]) +
+            row(5, [fill('A5', 3), label('B5', 'Asleep')]) +
+            row(6, [fill('A6', 4), label('B6', 'Awake')]),
+      ),
+    );
+    final diary = readSleepDiary(bytes, offsetMinutes: 0);
+    expect(diary.records, hasLength(10));
+    expect(
+      diary.records.map(
+        (record) =>
+            (record.kind, record.start.local.hour, record.end!.local.hour),
+      ),
+      [
+        (SleepRecordKind.asleep, 0, 6),
+        (SleepRecordKind.awake, 6, 7),
+        (SleepRecordKind.asleep, 7, 12),
+        (SleepRecordKind.awake, 12, 13),
+        (SleepRecordKind.asleep, 13, 15),
+        (SleepRecordKind.awake, 15, 16),
+        (SleepRecordKind.asleep, 16, 19),
+        (SleepRecordKind.awake, 19, 22),
+        (SleepRecordKind.asleep, 22, 23),
+        (SleepRecordKind.awake, 23, 0),
+      ],
+    );
+    expect(diary.records.last.end!.utc, DateTime.utc(2024, 6, 4));
+    expect(
+      diary.records.map((record) => record.start.local),
+      everyElement(isA<DateTime>()),
+    );
+  });
+
+  test(
+    'graph headers accept case, spacing and twelve-prefixed clock labels',
+    () {
+      final bytes = sleepZip(
+        workbook(
+          row(1, [
+                label('B1', ' 12   MIDNIGHT '),
+                label('C1', '12:00 NOON'),
+                label('D1', '3 P M'),
+              ]) +
+              row(2, [
+                label('A2', '2024-06-03'),
+                fill('B2', 3),
+                fill('C2', 4),
+                fill('D2', 3),
+              ]) +
+              row(5, [fill('A5', 3), label('B5', 'Asleep')]) +
+              row(6, [fill('A6', 4), label('B6', 'Awake')]),
+        ),
+      );
+      final diary = readSleepDiary(bytes, offsetMinutes: 0);
+      expect(
+        diary.records.map(
+          (record) =>
+              (record.kind, record.start.local.hour, record.end!.local.hour),
+        ),
+        [(SleepRecordKind.asleep, 0, 12), (SleepRecordKind.awake, 12, 15)],
+      );
+    },
+  );
+
+  test('graph rejects malformed, gapped or decreasing headers without source text', () {
+    final messages = <String>{};
+    for (final headers in [
+      // Malformed after valid labels used to stop the axis and drop later bands.
+      label('B1', 'midnight') +
+          label('C1', '1am') +
+          label('D1', 'not a clock') +
+          label('E1', '3am'),
+      // Only A1 is a corner; a malformed leading header is not skipped.
+      label('B1', 'not a clock') +
+          label('C1', '1am') +
+          label('D1', '2am') +
+          label('E1', '3am'),
+      // A gap in the header is rejected rather than ending the axis.
+      label('B1', 'midnight') + label('C1', '1am') + label('E1', '3am'),
+      // Clock labels must increase.
+      label('B1', 'midnight') + label('C1', '1am') + label('D1', '12 am'),
+      // Strict 12-hour validation rejects hours outside 1..12.
+      label('B1', '12 midnight') + label('C1', '13 pm') + label('D1', '2 am'),
+    ]) {
+      final bytes = sleepZip(
+        workbook(
+          '<row r="1">$headers</row>'
+          '${row(2, [label('A2', '2024-06-03'), fill('B2', 3), fill('C2', 4), fill('D2', 3), fill('E2', 4)])}'
+          '${row(5, [fill('A5', 3), label('B5', 'Asleep')])}'
+          '${row(6, [fill('A6', 4), label('B6', 'Awake')])}',
+        ),
+      );
+      Object? error;
+      try {
+        readSleepDiary(bytes, offsetMinutes: 0);
+      } on FormatException catch (caught) {
+        error = caught;
+      }
+      expect(error, isA<FormatException>());
+      final message = (error! as FormatException).message.toString();
+      expect(message, isNot(contains('not a clock')));
+      expect(message, isNot(contains('13 pm')));
+      messages.add(message);
+    }
+    expect(messages, hasLength(1));
+
+    // Date headers follow the same contiguity and ordering rules.
+    final dateFixtures = [
+      row(1, [
+            label('B1', '00:00'),
+            label('C1', '01:00'),
+            label('D1', '02:00'),
+          ]) +
+          row(2, [
+            label('A2', '2024-06-03'),
+            fill('B2', 3),
+            fill('C2', 3),
+            fill('D2', 3),
+          ]) +
+          row(4, [
+            label('A4', '2024-06-05'),
+            fill('B4', 3),
+            fill('C4', 3),
+            fill('D4', 3),
+          ]) +
+          row(6, [fill('A6', 3), label('B6', 'Asleep')]),
+      row(1, [
+            label('B1', '00:00'),
+            label('C1', '01:00'),
+            label('D1', '02:00'),
+          ]) +
+          row(2, [
+            label('A2', '2024-06-03'),
+            fill('B2', 3),
+            fill('C2', 3),
+            fill('D2', 3),
+          ]) +
+          row(3, [
+            label('A3', '2024-06-01'),
+            fill('B3', 3),
+            fill('C3', 3),
+            fill('D3', 3),
+          ]) +
+          row(6, [fill('A6', 3), label('B6', 'Asleep')]),
+    ];
+    for (final rows in dateFixtures) {
+      expect(
+        () => readSleepDiary(sleepZip(workbook(rows)), offsetMinutes: 0),
+        throwsA(
+          isA<FormatException>().having(
+            (error) => error.message.toString(),
+            'message',
+            messages.single,
+          ),
+        ),
+      );
+    }
+  });
+
   test(
     'workbook does not follow external XML or evaluate formula-only cells',
     () {

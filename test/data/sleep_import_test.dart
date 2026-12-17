@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:circalog/data/export_service.dart';
 import 'package:circalog/data/import_service.dart';
 import 'package:circalog/data/sleep_import/reader.dart';
@@ -12,6 +14,117 @@ import '../support/fixtures.dart';
 import '../support/sleep_import_files.dart';
 
 void main() {
+  for (final format in ['Sleepmeter', 'Sleep as Android']) {
+    test(
+      '$format preserves multiple interruptions through preview and import',
+      () async {
+        final source = format == 'Sleepmeter'
+            ? sleepText(
+                'wake,sleep,bedtime,holes,type,dreams,aid,hindrances,tags,quality,notes\n'
+                '"2024-10-27T00:00:00+0200","2024-10-26T00:00:00+0200","2024-10-26T00:00:00+0200",'
+                '30-40|60-75,night,,,,,8,Synthetic\n',
+              )
+            : sleepText(
+                '$androidSleepHeader,"Event","Event","Event","Event"\r\n'
+                '"1729985400000","UTC","26. 10. 2024 23:30","27. 10. 2024 02:30","",'
+                '"3.000","4","Synthetic","","","","","","","",'
+                '"AWAKE_START-1729987200000","AWAKE_END-1729987800000",'
+                '"AWAKE_START-1729989000000","AWAKE_END-1729989900000"\r\n',
+              );
+        final db = await diary();
+        final person = await db.createPerson(inezPerson());
+        final parsed = readSleepDiary(source);
+        expect(parsed.records.single.gaps, hasLength(2));
+        final review = db.sleepImport.preview(parsed, person);
+        expect(review.plan.counts.newEvents, 1);
+        review.plan.importApply();
+        final entry = (await db.history(person.id)).single;
+        final interruptions = await db.interruptionsFor(entry.id);
+        expect(interruptions, hasLength(2));
+        expect(interruptions.map((gap) => gap.labelledDuration), [
+          const Duration(minutes: 10),
+          const Duration(minutes: 15),
+        ]);
+        expect(interruptions.map((gap) => gap.start), everyElement(isNotNull));
+        expect(interruptions.map((gap) => gap.end), everyElement(isNotNull));
+      },
+    );
+  }
+
+  test('large UTF-8 notes just below the budget reject bounded interruptions before staging', () async {
+    const budget = 8 * 1024 * 1024;
+    final db = await diary();
+    final person = await db.createPerson(inezPerson());
+    final fullNote = '€' * 65536; // 196,608 UTF-8 bytes, the field maximum.
+    final partialNote = '€' * 21845; // 65,535 UTF-8 bytes.
+    String stamp(int day) {
+      final value = DateTime.utc(2024, 1, 1).add(Duration(days: day));
+      String two(int number) => number.toString().padLeft(2, '0');
+      return '${value.year}-${two(value.month)}-${two(value.day)}'
+          'T00:00:00+0200';
+    }
+
+    String source(String firstHoles) {
+      final lines = <String>[
+        'wake,sleep,bedtime,holes,type,dreams,aid,hindrances,tags,quality,notes',
+        for (var record = 0; record < 43; record++)
+          [
+            stamp(record + 1),
+            stamp(record),
+            stamp(record),
+            record == 0 ? firstHoles : '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '8',
+            record < 42 ? fullNote : partialNote,
+          ].join(','),
+      ];
+      return lines.join('\n');
+    }
+
+    final baseline = readSleepDiary(sleepText(source('')));
+    expect(baseline.records, hasLength(43));
+    final noteBytes = baseline.records.fold<int>(
+      0,
+      (sum, record) => sum + utf8.encode(record.note).length,
+    );
+    expect(noteBytes, 42 * 65536 * 3 + 21845 * 3);
+    expect(noteBytes, inInclusiveRange(budget - 66 * 1024, budget));
+    final withoutGaps = db.sleepImport.preview(baseline, person);
+    expect(withoutGaps.plan.counts.newEvents, 43);
+    expect(await db.history(person.id), isEmpty);
+    expect(db.imports.hasRecovery, isFalse);
+
+    final holes = [for (var i = 0; i < 500; i++) '${i * 2}-${i * 2 + 1}']
+        .join('|');
+    expect(
+      utf8.encode(source(holes)).length,
+      lessThanOrEqualTo(16 * 1024 * 1024),
+    );
+    final withGaps = readSleepDiary(sleepText(source(holes)));
+    expect(withGaps.records.first.gaps, hasLength(500));
+    expect(
+      () => db.sleepImport.preview(withGaps, person),
+      throwsA(
+        isA<ReviewRequired>().having(
+          (error) => error.message,
+          'message',
+          allOf(
+            contains('source details and interruptions'),
+            contains('8 MiB budget'),
+            contains('shorter date range'),
+          ),
+        ),
+      ),
+    );
+    expect(await db.history(person.id), isEmpty);
+    expect(db.imports.hasRecovery, isFalse);
+    expect(db.imports.recovery, isNull);
+  });
+
   test('import stays scoped, survives correction, and previews source edits as conflicts', () async {
     final db = await diary();
     final first = await db.createPerson(inezPerson());
