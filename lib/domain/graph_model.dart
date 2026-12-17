@@ -862,7 +862,7 @@ GraphModel buildGraph(
 void assignGraphLanes(List<GraphMark> marks) {
   final intervals = <GraphMark>[
     for (final mark in marks)
-      if (mark.kind == GraphMarkKind.interval) mark,
+      if (mark.kind == GraphMarkKind.interval && !mark.isDayMilestone) mark,
   ]..sort((a, b) {
       final byStart = a.segmentStartUtc.compareTo(b.segmentStartUtc);
       if (byStart != 0) {

@@ -18,6 +18,8 @@ final class GraphGeometrySegment {
     this.milestoneBandRect,
     this.milestoneStartY,
     this.milestoneEndY,
+    this.milestoneLane = 0,
+    this.milestoneFlagRect,
     required this.labelAnchor,
     required this.isPoint,
     required this.isSleep,
@@ -38,6 +40,8 @@ final class GraphGeometrySegment {
   final Rect? milestoneBandRect;
   final double? milestoneStartY;
   final double? milestoneEndY;
+  final int milestoneLane;
+  final Rect? milestoneFlagRect;
   final Offset labelAnchor;
   final bool isPoint;
   final bool isSleep;
@@ -115,8 +119,15 @@ final class GraphGeometry {
       ];
       var laneCount = 1;
       for (final mark in intervals) {
+        if (mark.isDayMilestone) continue;
         if (mark.lane + 1 > laneCount) {
           laneCount = mark.lane + 1;
+        }
+      }
+      final milestoneLanes = <EventId, int>{};
+      for (final mark in row.marks) {
+        if (mark.isDayMilestone) {
+          milestoneLanes.putIfAbsent(mark.eventId, () => milestoneLanes.length);
         }
       }
       final laneWidth = inner.width / laneCount;
@@ -133,6 +144,9 @@ final class GraphGeometry {
       for (final mark in row.marks) {
         // A day milestone occupies the whole date column as a band, while its
         // own start/end lines mark the recorded instant or interval inside it.
+        final milestoneLane = mark.isDayMilestone
+            ? milestoneLanes[mark.eventId] ?? 0
+            : 0;
         final milestoneBand = mark.isDayMilestone
             ? Rect.fromLTRB(
                 inner.left,
@@ -155,6 +169,17 @@ final class GraphGeometry {
             width: 32,
             height: 32,
           );
+          final flagRect = milestoneBand == null
+              ? null
+              : Rect.fromLTWH(
+                  inner.left + 4,
+                  (inner.bottom - 16 - milestoneLane * 14).clamp(
+                    plotRect.top + 2,
+                    inner.bottom - 14,
+                  ),
+                  (inner.width - 8).clamp(18.0, 28.0),
+                  12,
+                );
           final segment = GraphGeometrySegment(
             mark: mark,
             rect: rect,
@@ -162,8 +187,8 @@ final class GraphGeometry {
             fillRects: <Rect>[rect],
             cutRects: const <Rect>[],
             milestoneBandRect: milestoneBand,
-            milestoneStartY: milestoneBand == null ? null : centerY,
-            milestoneEndY: milestoneBand == null ? null : centerY,
+            milestoneLane: milestoneLane,
+            milestoneFlagRect: flagRect,
             labelAnchor: Offset(rect.center.dx, rect.top - 2),
             isPoint: true,
             isSleep: false,
@@ -228,6 +253,7 @@ final class GraphGeometry {
           milestoneBandRect: milestoneBand,
           milestoneStartY: milestoneBand == null ? null : yStart,
           milestoneEndY: milestoneBand == null ? null : yEnd,
+          milestoneLane: milestoneLane,
           labelAnchor: Offset(rect.center.dx, rect.top + 10),
           isPoint: false,
           isSleep: mark.isSleep,
@@ -288,20 +314,22 @@ final class GraphGeometry {
   ];
 
   /// Every event ID whose painted shape contains [point], front-most first and
-  /// de-duplicated. A split event returns one ID even at the day boundary.
+  /// de-duplicated. Ordinary marks keep their hit priority; a tap on the
+  /// visible milestone band away from ordinary marks returns the milestone
+  /// record (all milestones in a column when several share the band) so it
+  /// selects or opens the chooser instead of starting an empty draft.
   List<EventId> hitTestAll(Offset point) {
-    final ordered = <({GraphGeometrySegment segment, double distance})>[];
+    final ordinary = <({GraphGeometrySegment segment, double distance})>[];
     for (final segment in segments) {
-      if (!segment.hitRect.contains(point)) {
+      if (segment.mark.isDayMilestone || !segment.hitRect.contains(point)) {
         continue;
       }
       final center = segment.rect.center;
       final dx = point.dx - center.dx;
       final dy = point.dy - center.dy;
-      ordered.add((segment: segment, distance: dx * dx + dy * dy));
+      ordinary.add((segment: segment, distance: dx * dx + dy * dy));
     }
-    ordered.sort((a, b) {
-      // Points are preferred over large interval bodies when both overlap.
+    ordinary.sort((a, b) {
       final aPoint = a.segment.isPoint ? 0 : 1;
       final bPoint = b.segment.isPoint ? 0 : 1;
       if (aPoint != bPoint) {
@@ -309,13 +337,33 @@ final class GraphGeometry {
       }
       return a.distance.compareTo(b.distance);
     });
-    final ids = <EventId>[];
-    for (final entry in ordered) {
-      if (!ids.contains(entry.segment.mark.eventId)) {
-        ids.add(entry.segment.mark.eventId);
+    final ordinaryIds = <EventId>[];
+    for (final entry in ordinary) {
+      if (!ordinaryIds.contains(entry.segment.mark.eventId)) {
+        ordinaryIds.add(entry.segment.mark.eventId);
       }
     }
-    return ids;
+    if (ordinaryIds.isNotEmpty) {
+      return ordinaryIds;
+    }
+    final milestones = <({GraphGeometrySegment segment, EventId id})>[];
+    for (final segment in segments) {
+      if (!segment.mark.isDayMilestone) continue;
+      final band = segment.milestoneBandRect;
+      if (band == null || !band.contains(point)) continue;
+      if (milestones.any((entry) => entry.id == segment.mark.eventId)) continue;
+      milestones.add((segment: segment, id: segment.mark.eventId));
+    }
+    milestones.sort((a, b) {
+      final aMark = a.segment.mark;
+      final bMark = b.segment.mark;
+      final byRow = aMark.rowIndex.compareTo(bMark.rowIndex);
+      if (byRow != 0) return byRow;
+      final byStart = aMark.segmentStartUtc.compareTo(bMark.segmentStartUtc);
+      if (byStart != 0) return byStart;
+      return a.id.value.compareTo(b.id.value);
+    });
+    return <EventId>[for (final entry in milestones) entry.id];
   }
 
   EventId? hitTest(Offset point) {
@@ -548,32 +596,57 @@ class GraphPainter extends CustomPainter {
       final band = segment.milestoneBandRect;
       if (band == null) continue;
       final isSelected = mark.eventId == selectedId;
-      final alpha = isSelected || mark.highlighted
-          ? 0.30
-          : geometry.view.points
-          ? 0.24
-          : 0.16;
-      canvas.drawRect(
-        band,
-        Paint()..color = palette.accent.withValues(alpha: alpha),
-      );
+      final lane = segment.milestoneLane;
+      if (lane == 0) {
+        final alpha = isSelected || mark.highlighted
+            ? 0.30
+            : geometry.view.points
+            ? 0.24
+            : 0.16;
+        canvas.drawRect(
+          band,
+          Paint()..color = palette.accent.withValues(alpha: alpha),
+        );
+      }
+      final lineOffset = lane * 3.0;
       final linePaint = Paint()
         ..color = palette.accent
         ..strokeWidth = isSelected ? 3 : 2;
       final startY = segment.milestoneStartY;
       final endY = segment.milestoneEndY;
       if (startY != null) {
-        canvas.drawLine(
-          Offset(band.left, startY),
-          Offset(band.right, startY),
-          linePaint,
-        );
+        final y = (startY + lineOffset).clamp(plot.top, plot.bottom);
+        canvas.drawLine(Offset(band.left, y), Offset(band.right, y), linePaint);
       }
       if (endY != null && endY != startY) {
-        canvas.drawLine(
-          Offset(band.left, endY),
-          Offset(band.right, endY),
-          linePaint,
+        final y = (endY + lineOffset).clamp(plot.top, plot.bottom);
+        canvas.drawLine(Offset(band.left, y), Offset(band.right, y), linePaint);
+      }
+      final flag = segment.milestoneFlagRect;
+      if (flag != null) {
+        final path = Path()
+          ..moveTo(flag.left, flag.top)
+          ..lineTo(flag.right, flag.top)
+          ..lineTo(flag.right - 4, flag.center.dy)
+          ..lineTo(flag.right, flag.bottom)
+          ..lineTo(flag.left, flag.bottom)
+          ..close();
+        canvas.drawPath(path, Paint()..color = palette.text);
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = palette.accent
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = isSelected ? 2.5 : 1.5,
+        );
+        _paintText(
+          canvas,
+          mark.label,
+          Offset(flag.center.dx, flag.top + 1),
+          fontSize: 9,
+          color: palette.background,
+          bold: true,
+          center: true,
         );
       }
       if (isSelected) {
@@ -585,11 +658,11 @@ class GraphPainter extends CustomPainter {
             ..strokeWidth = 2,
         );
       }
-      if (geometry.view.labels) {
+      if (geometry.view.labels && flag == null) {
         _paintText(
           canvas,
           mark.label,
-          Offset(band.left + 4, band.top + 4),
+          Offset(band.left + 4, band.top + 4 + lane * 12),
           fontSize: 10,
           color: palette.text,
           bold: true,

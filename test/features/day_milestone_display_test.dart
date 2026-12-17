@@ -117,6 +117,18 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.textContaining(CircalogStrings.dayMilestone), findsWidgets);
+    final graphState = tester.state<GraphScreenState>(find.byType(GraphScreen));
+    final plot = find.byKey(const Key('graph-plot'));
+    final geometry = graphState.controller.geometryFor(tester.getSize(plot));
+    final milestoneSegment = geometry.segmentsFor(milestone.id).first;
+    final band = milestoneSegment.milestoneBandRect!;
+    final bandOnly = Offset(band.left + 2, band.top + 2);
+    expect(milestoneSegment.rect.contains(bandOnly), isFalse);
+    expect(geometry.hitTest(bandOnly), milestone.id);
+    await tester.tapAt(tester.getTopLeft(plot) + bandOnly);
+    await tester.pumpAndSettle();
+    expect(graphState.controller.draft, isNull);
+    expect(graphState.controller.selectedId, milestone.id);
     await tester.tap(find.byKey(const Key('graph-list-toggle')));
     await tester.pumpAndSettle();
     expect(

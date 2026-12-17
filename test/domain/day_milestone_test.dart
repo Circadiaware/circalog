@@ -101,6 +101,10 @@ void main() {
       geometry.hitTest(milestoneSegments.first.rect.center),
       milestone.id,
     );
+    final band = milestoneSegments.first.milestoneBandRect!;
+    final bandOnly = Offset(band.left + 2, band.top + 2);
+    expect(milestoneSegments.first.rect.contains(bandOnly), isFalse);
+    expect(geometry.hitTest(bandOnly), milestone.id);
 
     final palette = GraphPalette.fromThemeData(ThemeData.light());
     final recorder = ui.PictureRecorder();
@@ -111,4 +115,91 @@ void main() {
     );
     recorder.endRecording().dispose();
   });
+
+  test('milestone intervals keep ordinary lanes, stack labels/lines and expose point flags', () {
+    const pointMilestoneType = EventType(
+      id: EventTypeId('t-flag'),
+      name: 'Flag day',
+      kind: EventTypeKind.instant,
+      isDayMilestone: true,
+    );
+    final sleepType = _recordType();
+    final sleep = _record(
+      id: 'e-sleep',
+      typeId: sleepType.id,
+      start: atUtc(2026, 12, 10, 22, 0, 60, 'Europe/Paris'),
+      end: atUtc(2026, 12, 11, 6, 0, 60, 'Europe/Paris'),
+    );
+    final firstMilestone = _record(
+      id: 'e-vacation-one',
+      typeId: _milestoneType().id,
+      start: atUtc(2026, 12, 10, 13, 0, 60, 'Europe/Paris'),
+      end: atUtc(2026, 12, 10, 18, 0, 60, 'Europe/Paris'),
+    );
+    final secondMilestone = _record(
+      id: 'e-vacation-two',
+      typeId: _milestoneType().id,
+      start: atUtc(2026, 12, 10, 15, 0, 60, 'Europe/Paris'),
+      end: atUtc(2026, 12, 10, 20, 0, 60, 'Europe/Paris'),
+    );
+    final point = _record(
+      id: 'e-point-milestone',
+      typeId: pointMilestoneType.id,
+      start: atUtc(2026, 12, 10, 16, 0, 60, 'Europe/Paris'),
+    );
+    final model = buildGraph(
+      <EventRecord>[sleep, firstMilestone, secondMilestone, point],
+      GraphWindow.noon(
+        startDate: DateTime.utc(2026, 12, 10),
+        dayCount: 1,
+        zone: const GraphZone(offsetMinutes: 60, zoneName: 'Europe/Paris'),
+      ),
+      const GraphFilters(),
+      typeNames: <EventTypeId, String>{
+        sleepType.id: sleepType.name,
+        _milestoneType().id: _milestoneType().name,
+        pointMilestoneType.id: pointMilestoneType.name,
+      },
+      typeKinds: <EventTypeId, EventTypeKind>{
+        sleepType.id: sleepType.kind,
+        _milestoneType().id: _milestoneType().kind,
+        pointMilestoneType.id: pointMilestoneType.kind,
+      },
+      dayMilestoneTypes: <EventTypeId>{
+        _milestoneType().id,
+        pointMilestoneType.id,
+      },
+    );
+    final geometry = GraphGeometry.build(
+      model: model,
+      size: const Size(640, 480),
+    );
+    final sleepSegment = geometry.segmentsFor(sleep.id).single;
+    final band = sleepSegment.milestoneBandRect;
+    expect(band, isNull);
+    final milestoneBand = geometry.segmentsFor(firstMilestone.id).single.milestoneBandRect!;
+    expect(sleepSegment.rect.width, greaterThan(milestoneBand.width * 0.9));
+    final firstSegment = geometry.segmentsFor(firstMilestone.id).single;
+    final secondSegment = geometry.segmentsFor(secondMilestone.id).single;
+    expect(firstSegment.milestoneLane, 0);
+    expect(secondSegment.milestoneLane, 1);
+    final pointSegment = geometry.segmentsFor(point.id).single;
+    expect(pointSegment.milestoneFlagRect, isNotNull);
+    expect(pointSegment.milestoneStartY, isNull);
+    final bandPoint = Offset(
+      milestoneBand.left + 2,
+      milestoneBand.bottom - 3,
+    );
+    final hits = geometry.hitTestAll(bandPoint);
+    expect(
+      hits,
+      containsAll(<EventId>[firstMilestone.id, secondMilestone.id, point.id]),
+    );
+  });
 }
+
+EventType _recordType() => const EventType(
+  id: EventTypeId('t-sleep'),
+  name: 'Sleep',
+  kind: EventTypeKind.interval,
+);
