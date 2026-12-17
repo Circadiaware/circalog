@@ -455,6 +455,11 @@ class GraphScreenState extends State<GraphScreen> {
                   '${CircalogStrings.gapsLabel}: ${gapLabels.join(' · ')}',
                   key: Key('graph-list-gaps-${event.id.value}'),
                 ),
+              if (type?.isDayMilestone ?? false)
+                Text(
+                  CircalogStrings.dayMilestone,
+                  key: Key('graph-list-milestone-${event.id.value}'),
+                ),
             ],
           ),
           trailing: IconButton(
@@ -726,7 +731,9 @@ class _LegendChip extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
       ),
       child: Text(
-        '${markerLabel(type.name)} ${type.name}',
+        type.isDayMilestone
+            ? '${markerLabel(type.name)} ${type.name} · ${CircalogStrings.dayMilestone}'
+            : '${markerLabel(type.name)} ${type.name}',
         style: Theme.of(context).textTheme.bodySmall,
       ),
     );

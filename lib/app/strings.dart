@@ -349,6 +349,8 @@ abstract final class CircalogStrings {
 
   // Analysis: wake views and statistics (M6).
   static const String analysisTitle = 'Analysis';
+  static const String dayMilestonesTitle = 'Day milestones';
+  static const String statsNoDayMilestones = 'No day milestones in this range.';
   static const String analysisGraphZone = 'Graph zone';
   static const String statisticsTitle = 'Statistics';
   static const String statsDurationsTitle = 'Durations';

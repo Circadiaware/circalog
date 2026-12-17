@@ -353,6 +353,32 @@ class _StatsPanel extends StatelessWidget {
           style: theme.textTheme.titleLarge,
         ),
         const SizedBox(height: 8),
+        Text(
+          CircalogStrings.dayMilestonesTitle,
+          key: const Key('stats-milestones-title'),
+          style: theme.textTheme.titleMedium,
+        ),
+        const SizedBox(height: 4),
+        if (controller.dayMilestones.isEmpty)
+          const Text(
+            CircalogStrings.statsNoDayMilestones,
+            key: Key('stats-milestones-empty'),
+          )
+        else
+          for (final event in controller.dayMilestones)
+            ListTile(
+              key: Key('stats-milestone-${event.id.value}'),
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              leading: const Icon(Icons.flag_outlined),
+              title: Text(
+                '${controller.typeFor(event.typeId)?.name ?? CircalogStrings.entry}'
+                ' · ${dateLabel(event.start)} ${clockLabel(event.start)}',
+              ),
+              subtitle: const Text(CircalogStrings.dayMilestone),
+              onTap: () => unawaited(onOpenEntry(event)),
+            ),
+        const SizedBox(height: 8),
         if (stats.contributions.isEmpty) ...<Widget>[
           const Text(CircalogStrings.statsNoEntries),
           const SizedBox(height: 8),

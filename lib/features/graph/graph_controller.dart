@@ -159,6 +159,7 @@ class GraphController extends ChangeNotifier {
   final Map<EventTypeId, String> _typeNames = <EventTypeId, String>{};
   final Map<EventTypeId, EventTypeKind> _typeKinds =
       <EventTypeId, EventTypeKind>{};
+  final Set<EventTypeId> _dayMilestoneTypes = <EventTypeId>{};
   final Map<EventId, List<Interruption>> _interruptions =
       <EventId, List<Interruption>>{};
   final Map<EventId, List<EventStage>> _stages =
@@ -184,6 +185,7 @@ class GraphController extends ChangeNotifier {
       filters,
       typeNames: _typeNames,
       typeKinds: _typeKinds,
+      dayMilestoneTypes: _dayMilestoneTypes,
     );
     _model = empty;
     return empty;
@@ -252,9 +254,13 @@ class GraphController extends ChangeNotifier {
       tags = await store.tags();
       _typeNames.clear();
       _typeKinds.clear();
+      _dayMilestoneTypes.clear();
       for (final type in types) {
         _typeNames[type.id] = type.name;
         _typeKinds[type.id] = type.kind;
+        if (type.isDayMilestone) {
+          _dayMilestoneTypes.add(type.id);
+        }
       }
       final events = await store.eventsInRange(
         person.id,
@@ -312,6 +318,7 @@ class GraphController extends ChangeNotifier {
       answersByEvent: _answers,
       typeNames: _typeNames,
       typeKinds: _typeKinds,
+      dayMilestoneTypes: _dayMilestoneTypes,
     );
   }
 

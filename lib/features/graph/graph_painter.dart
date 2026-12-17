@@ -15,6 +15,9 @@ final class GraphGeometrySegment {
     required this.fillRects,
     required this.cutRects,
     this.outlineRect,
+    this.milestoneBandRect,
+    this.milestoneStartY,
+    this.milestoneEndY,
     required this.labelAnchor,
     required this.isPoint,
     required this.isSleep,
@@ -29,6 +32,12 @@ final class GraphGeometrySegment {
   final List<Rect> fillRects;
   final List<Rect> cutRects;
   final Rect? outlineRect;
+
+  /// Whole-day band and endpoint lines for a day-milestone mark. Null on
+  /// ordinary events, so their geometry and rendering do not change.
+  final Rect? milestoneBandRect;
+  final double? milestoneStartY;
+  final double? milestoneEndY;
   final Offset labelAnchor;
   final bool isPoint;
   final bool isSleep;
@@ -122,6 +131,16 @@ final class GraphGeometry {
       }
 
       for (final mark in row.marks) {
+        // A day milestone occupies the whole date column as a band, while its
+        // own start/end lines mark the recorded instant or interval inside it.
+        final milestoneBand = mark.isDayMilestone
+            ? Rect.fromLTRB(
+                inner.left,
+                plotRect.top,
+                inner.right,
+                plotRect.bottom,
+              )
+            : null;
         if (mark.kind == GraphMarkKind.point) {
           final centerY = yFor(mark.segmentStartUtc);
           final center = Offset(inner.center.dx, centerY);
@@ -142,6 +161,9 @@ final class GraphGeometry {
             hitRect: hitRect,
             fillRects: <Rect>[rect],
             cutRects: const <Rect>[],
+            milestoneBandRect: milestoneBand,
+            milestoneStartY: milestoneBand == null ? null : centerY,
+            milestoneEndY: milestoneBand == null ? null : centerY,
             labelAnchor: Offset(rect.center.dx, rect.top - 2),
             isPoint: true,
             isSleep: false,
@@ -203,6 +225,9 @@ final class GraphGeometry {
               ),
           ],
           outlineRect: outlineRect,
+          milestoneBandRect: milestoneBand,
+          milestoneStartY: milestoneBand == null ? null : yStart,
+          milestoneEndY: milestoneBand == null ? null : yEnd,
           labelAnchor: Offset(rect.center.dx, rect.top + 10),
           isPoint: false,
           isSleep: mark.isSleep,
@@ -515,8 +540,65 @@ class GraphPainter extends CustomPainter {
 
     canvas.save();
     canvas.clipRect(plot);
+    // Paint whole-day milestone bands and their start/end lines behind every
+    // ordinary mark so normal interval and point interaction stays untouched.
     for (final segment in geometry.segments) {
       final mark = segment.mark;
+      if (!mark.isDayMilestone) continue;
+      final band = segment.milestoneBandRect;
+      if (band == null) continue;
+      final isSelected = mark.eventId == selectedId;
+      final alpha = isSelected || mark.highlighted
+          ? 0.30
+          : geometry.view.points
+          ? 0.24
+          : 0.16;
+      canvas.drawRect(
+        band,
+        Paint()..color = palette.accent.withValues(alpha: alpha),
+      );
+      final linePaint = Paint()
+        ..color = palette.accent
+        ..strokeWidth = isSelected ? 3 : 2;
+      final startY = segment.milestoneStartY;
+      final endY = segment.milestoneEndY;
+      if (startY != null) {
+        canvas.drawLine(
+          Offset(band.left, startY),
+          Offset(band.right, startY),
+          linePaint,
+        );
+      }
+      if (endY != null && endY != startY) {
+        canvas.drawLine(
+          Offset(band.left, endY),
+          Offset(band.right, endY),
+          linePaint,
+        );
+      }
+      if (isSelected) {
+        canvas.drawRect(
+          band.deflate(1),
+          Paint()
+            ..color = palette.accent
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2,
+        );
+      }
+      if (geometry.view.labels) {
+        _paintText(
+          canvas,
+          mark.label,
+          Offset(band.left + 4, band.top + 4),
+          fontSize: 10,
+          color: palette.text,
+          bold: true,
+        );
+      }
+    }
+    for (final segment in geometry.segments) {
+      final mark = segment.mark;
+      if (mark.isDayMilestone) continue;
       final isSelected = mark.eventId == selectedId;
       final baseColour = _markColour(mark, geometry.view, palette);
       final onFill = palette.labelOn(baseColour);
