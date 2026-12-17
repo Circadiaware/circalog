@@ -28,9 +28,10 @@ final class PlatformSaveHaptics implements SaveHaptics {
   @override
   Future<SaveHapticCapability> capability() async {
     try {
-      final available = await _channel
-          .invokeMethod<bool>('capability')
-          .timeout(const Duration(seconds: 2));
+      // The channel replies from the native capability check. Avoid an
+      // artificial timeout timer here: optional feedback must never leave a
+      // pending timer behind after a widget test or a fast save.
+      final available = await _channel.invokeMethod<bool>('capability');
       return available == true
           ? SaveHapticCapability.available
           : SaveHapticCapability.unavailable;
