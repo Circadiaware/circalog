@@ -209,6 +209,11 @@ abstract final class CircalogStrings {
   static const String undoWindow = 'Undo window';
   static const String undoWindowHelp =
       'The grace period for Undo last step on a start or an end.';
+  static const String saveHapticsTitle = 'Vibrate after save';
+  static const String saveHapticsHelp =
+      'Optional vibration once a local save succeeds on this device.';
+  static const String saveHapticsNotSaved =
+      'The vibration setting was not saved. Try again.';
 
   static String undoExpired(int minutes) =>
       'The $minutes min Undo window has passed.';

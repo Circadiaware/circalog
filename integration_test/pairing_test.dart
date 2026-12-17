@@ -31,7 +31,7 @@ import '../test/support/fixtures.dart';
 ///     --dart-define=PAIR_COORD_FILE=HOST_WRITABLE_JSON_PATH
 ///
 /// Android join (after the host writes the offer JSON):
-///   flutter test --no-pub -d <assigned-emulator> integration_test/pairing_test.dart \
+///   flutter test --no-pub -d assigned-emulator integration_test/pairing_test.dart \
 ///     --dart-define=PAIR_ROLE=join \
 ///     --dart-define=PAIR_OFFER_PORT=PORT \
 ///     --dart-define=PAIR_COORD_PORT=COORD_PORT

@@ -119,6 +119,25 @@ class _MoreScreenState extends State<MoreScreen> {
           onTap: _editUndoWindow,
         ),
         const Divider(),
+        SwitchListTile(
+          key: const Key('more-save-haptics'),
+          secondary: const Icon(Icons.vibration),
+          title: const Text(CircalogStrings.saveHapticsTitle),
+          subtitle: const Text(CircalogStrings.saveHapticsHelp),
+          value: controller.saveHapticsEnabled,
+          onChanged: (enabled) {
+            final saved = controller.setSaveHapticsEnabled(enabled);
+            if (!saved && mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text(CircalogStrings.saveHapticsNotSaved),
+                ),
+              );
+            }
+            setState(() {});
+          },
+        ),
+        const Divider(),
         const ListTile(
           leading: Icon(Icons.lock_outline),
           title: Text(CircalogStrings.moreLocalOnly),

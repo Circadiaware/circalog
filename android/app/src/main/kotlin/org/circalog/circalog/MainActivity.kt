@@ -9,11 +9,13 @@ class MainActivity : FlutterActivity() {
     private var files: ExchangeFiles? = null
     private var pairingCamera: PairingCamera? = null
     private var pairingKeystore: PairingKeystore? = null
+    private var haptics: Haptics? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         light = AmbientLight(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         files = ExchangeFiles(this, flutterEngine.dartExecutor.binaryMessenger)
+        haptics = Haptics(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         pairingCamera = PairingCamera(this, flutterEngine.dartExecutor.binaryMessenger)
         pairingKeystore = PairingKeystore(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
     }
@@ -52,6 +54,8 @@ class MainActivity : FlutterActivity() {
         pairingCamera = null
         pairingKeystore?.close()
         pairingKeystore = null
+        haptics?.close()
+        haptics = null
         light?.close()
         light = null
         super.cleanUpFlutterEngine(flutterEngine)
