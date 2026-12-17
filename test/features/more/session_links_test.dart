@@ -296,7 +296,8 @@ void main() {
 
     final t1 = at(11, 12).utc;
     final t2 = t1.add(const Duration(minutes: 1));
-    final t4 = t2.add(const Duration(minutes: 2));
+    final t3 = t2.add(const Duration(minutes: 1));
+    final t4 = t3.add(const Duration(minutes: 1));
     final linkOp = LinkSessions(
       operationId: const OperationId('prop-link'),
       personId: sourcePerson.id,
@@ -357,7 +358,46 @@ void main() {
     stale.importApply();
     expect(await target.sessionLinksFor(first.id), isEmpty);
 
-    // A newer relink survives replay of the older unlink snapshot.
+    // A newer relink on the source travels to a target whose local tombstone
+    // is older, and restores the linked wake view.
+    expect(
+      await source.apply(
+        LinkSessions(
+          operationId: const OperationId('prop-source-relink'),
+          personId: sourcePerson.id,
+          requestedAt: t3,
+          earlierId: first.id,
+          laterId: second.id,
+          expectedEarlierRevision: first.revisionId,
+          expectedLaterRevision: second.revisionId,
+        ),
+      ),
+      isA<Committed>(),
+    );
+    final sourceRelinked = await exportSource();
+    target.imports
+        .stage(sourceRelinked.bytes)
+        .importPreview({sourcePerson.id: targetPerson.id})
+        .importApply();
+    expect((await target.sessionLinksFor(first.id)).single.laterId, second.id);
+    await linkedAnalysis.load();
+    expect(linkedAnalysis.wakeSeries.clearSamples.single.kind, WakeKind.linked);
+    expect(linkedAnalysis.wakeSeries.clearSamples.single.wake, second.end);
+
+    // A local unlink followed by a newer relink survives replay of the older
+    // unlink snapshot.
+    expect(
+      await target.apply(
+        UnlinkSessions(
+          operationId: const OperationId('prop-target-unlink'),
+          personId: targetPerson.id,
+          requestedAt: t3.add(const Duration(seconds: 30)),
+          earlierId: first.id,
+          laterId: second.id,
+        ),
+      ),
+      isA<Committed>(),
+    );
     expect(
       await target.apply(
         LinkSessions(
