@@ -437,7 +437,17 @@ class _Receipt extends StatelessWidget {
     final actions = _actions(context, receipt, person);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-      child: Card(
+      child: GestureDetector(
+        key: const Key('log-receipt-longpress'),
+        behavior: HitTestBehavior.opaque,
+        excludeFromSemantics: true,
+        // Touch users can duplicate the Edit action by long-pressing the saved
+        // receipt. The visible Edit button and receipt live region stay the
+        // keyboard and screen-reader routes; buttons inside still receive taps.
+        onLongPress: receipt is Saved && onEditEvent != null
+            ? () => onEditEvent!(receipt.event)
+            : null,
+        child: Card(
         key: const Key('log-receipt'),
         color: Theme.of(context).colorScheme.surface,
         elevation: 0,
@@ -522,6 +532,7 @@ class _Receipt extends StatelessWidget {
                 ),
             ],
           ),
+        ),
         ),
       ),
     );
@@ -1020,6 +1031,11 @@ class _RecentEntries extends StatelessWidget {
                         subtitle: Text(timeLine),
                         trailing: const Icon(Icons.chevron_right),
                         onTap: onEditEvent == null
+                            ? null
+                            : () => onEditEvent!(event),
+                        // Long-press duplicates Edit on saved Log entries; taps,
+                        // keyboard activation and the ListTile semantics remain.
+                        onLongPress: onEditEvent == null
                             ? null
                             : () => onEditEvent!(event),
                       );
