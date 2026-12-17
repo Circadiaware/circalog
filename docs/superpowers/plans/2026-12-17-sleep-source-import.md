@@ -24,7 +24,7 @@ Keep 0.48.0+29 unchanged. Do not download dependencies or run platform builds. N
 
 ## Steps
 
-- [ ] Write and run failing byte-to-record tests in `test/data/sleep_import_formats_test.dart`; implement `readSleepDiary` in `lib/data/sleep_import/` for the text and binary formats plus bounded ZIP members. Confirm each format using synthetic, hand-checked times.
-- [ ] Write and run failing workbook fixtures using small synthetic XML workbooks; implement `readWorkbook` and the table and graph paths. Verify date system, transpose, explicit labels, and missing offsets.
-- [ ] Write and run failing app and SQLite tests for explicit owner selection, replacement conflicts, replay and rollback; stage via `SleepImport.preview` and reuse M8’s existing preview and transaction in `DataScreen`. Display per-entry source details without exposing private data as shared definitions.
-- [ ] Check the full Flutter suite and analyzer without fetching packages, record exact commands and limitations, and hand the branch to the lead for independent review.
+- [x] Write and run failing byte-to-record tests in `test/data/sleep_import_formats_test.dart`; implement `readSleepDiary` in `lib/data/sleep_import/` for the text and binary formats plus bounded ZIP members. Confirm each format using synthetic, hand-checked times.
+- [x] Write and run failing workbook fixtures using small synthetic XML workbooks; implement the workbook, table and graph paths. Verify date system, transpose, explicit labels, and missing offsets.
+- [x] Write and run failing app and SQLite tests for explicit owner selection, replacement conflicts, replay and rollback; stage via `SleepImport.preview` and reuse M8’s existing preview and transaction in `DataScreen`. Display per-entry source details without exposing private data as shared definitions.
+- [x] Check the full Flutter suite and analyzer without fetching packages, record exact commands and limitations, and hand the branch to the lead for independent review. See the [handoff](../../wrap-ups/handoffs/sleep-diary-import.md).

@@ -2,7 +2,7 @@
 
 ## Decision
 
-Chosen: a read-only Dart port of the external sleep file readers, with the existing M8 import transaction. The shipped public baseline at `9c630165ec0799e9a084a80b8a2a121414650b74` (`0.48.0+29`) does not import Sleep as Android data. Its file-open action stages Circalog SQLite snapshots; analysis CSV is an output, and the guided legacy conversion requires explicit entry values. The new **Import a sleep diary** action is independent of those entry points.
+Chosen: a read-only Dart port of the external sleep file readers, with the existing M8 import transaction. The public source baseline at `9c630165ec0799e9a084a80b8a2a121414650b74` (`0.48.0+29`) does not import Sleep as Android data. Its file-open action stages Circalog SQLite snapshots; analysis CSV is an output, and the guided legacy conversion requires explicit entry values. The new **Import a sleep diary** action is independent of those entry points.
 
 ## Candidates
 
