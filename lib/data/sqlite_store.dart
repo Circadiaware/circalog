@@ -776,6 +776,7 @@ final class SqliteStore implements LocalStore {
       StartInterruption() => _applyStartInterruption(operation),
       ResumeSleep() => _applyResumeSleep(operation),
       LinkSessions() => _applyLinkSessions(operation),
+      UnlinkSessions() => _applyUnlinkSessions(operation),
       SetEventNote() => _applySetNote(operation),
       SetEventTags() => _applySetTags(operation),
       SetEventLinks() => _applySetLinks(operation),
@@ -1298,6 +1299,44 @@ final class SqliteStore implements LocalStore {
       ],
     );
     _insertOperation(operation, earlier.id, 'session-link');
+    return Committed(earlier);
+  }
+
+  /// Removes one explicit session link. Both endpoint events keep their
+  /// revisions and timestamps; the recorded gap is never synthesized or moved.
+  CommitResult _applyUnlinkSessions(UnlinkSessions operation) {
+    final earlier = _eventById(operation.earlierId.value);
+    final later = _eventById(operation.laterId.value);
+    if (earlier == null || later == null) {
+      return const Rejected(
+        DiaryIssue('event', 'Both linked entries must be present.'),
+      );
+    }
+    if (earlier.personId != operation.personId ||
+        later.personId != operation.personId) {
+      return const Rejected(
+        DiaryIssue('event', 'Both linked entries must belong to the person.'),
+      );
+    }
+    final existing = _database.select(
+      'SELECT id FROM event_session_links '
+      'WHERE earlier_event_id = ? AND later_event_id = ?',
+      <Object?>[earlier.id.value, later.id.value],
+    );
+    if (existing.isEmpty) {
+      return const Rejected(
+        DiaryIssue('link', 'The sleep link is not present.'),
+      );
+    }
+    _database.execute(
+      'DELETE FROM event_session_links WHERE id = ?',
+      <Object?>[existing.first['id']! as String],
+    );
+    _insertOperation(
+      operation,
+      earlier.id,
+      sessionUnlinkKind(later.id),
+    );
     return Committed(earlier);
   }
 

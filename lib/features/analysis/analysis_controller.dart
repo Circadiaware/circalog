@@ -299,6 +299,15 @@ class AnalysisController extends ChangeNotifier {
     ];
   }
 
+  /// Day-milestone events in the filtered series, in the same committed order
+  /// used by the graph and accessible lists.
+  List<EventRecord> get dayMilestones {
+    return <EventRecord>[
+      for (final event in filteredEvents)
+        if (typeFor(event.typeId)?.isDayMilestone == true) event,
+    ];
+  }
+
   /// Light-therapy sessions in the filtered series. No light reading is
   /// synthesised here; this list contains only recorded events.
   List<EventRecord> get lightSessions {

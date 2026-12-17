@@ -8,6 +8,7 @@ import '../log/log_controller.dart';
 import 'data_screen.dart';
 import 'profiles_screen.dart';
 import 'questions_screen.dart';
+import 'session_links_screen.dart';
 import 'types_screen.dart';
 
 /// More groups local customization and device settings.
@@ -33,8 +34,23 @@ class MoreScreen extends StatefulWidget {
 
 class _MoreScreenState extends State<MoreScreen> {
   @override
+  void initState() {
+    super.initState();
+    _probeHaptics();
+  }
+
+  Future<void> _probeHaptics() async {
+    await widget.controller.refreshSaveHapticsAvailability();
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
+    final hapticsAvailable = controller.saveHapticsAvailable;
+    final hapticsUsable = hapticsAvailable == true;
     return ListView(
       padding: const EdgeInsets.all(16),
       children: <Widget>[
@@ -117,6 +133,58 @@ class _MoreScreenState extends State<MoreScreen> {
           ),
           trailing: const Icon(Icons.chevron_right),
           onTap: _editUndoWindow,
+        ),
+        const Divider(),
+        ListTile(
+          key: const Key('more-session-links'),
+          leading: const Icon(Icons.link),
+          title: const Text(CircalogStrings.sleepLinksTitle),
+          subtitle: const Text(CircalogStrings.sleepLinksSubtitle),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () {
+            final person = controller.displayedPerson;
+            if (person == null) {
+              return;
+            }
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (context) => SessionLinksScreen(
+                  store: controller.store,
+                  person: person,
+                  types: controller.types,
+                  clock: controller.clock,
+                  onChanged: () {
+                    controller.load();
+                  },
+                ),
+              ),
+            );
+          },
+        ),
+        const Divider(),
+        SwitchListTile(
+          key: const Key('more-save-haptics'),
+          secondary: const Icon(Icons.vibration),
+          title: const Text(CircalogStrings.saveHapticsTitle),
+          subtitle: Text(
+            hapticsAvailable == false
+                ? CircalogStrings.saveHapticsUnavailable
+                : CircalogStrings.saveHapticsHelp,
+          ),
+          value: hapticsUsable && controller.saveHapticsEnabled,
+          onChanged: hapticsUsable
+              ? (enabled) {
+                  final saved = controller.setSaveHapticsEnabled(enabled);
+                  if (!saved && mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text(CircalogStrings.saveHapticsNotSaved),
+                      ),
+                    );
+                  }
+                  setState(() {});
+                }
+              : null,
         ),
         const Divider(),
         const ListTile(

@@ -440,6 +440,7 @@ final class GraphMark {
     this.uncertainGapMinutes = 0,
     this.highlighted = false,
     this.isSleep = false,
+    this.isDayMilestone = false,
     this.inBedStartUtc,
     this.inBedEndUtc,
   });
@@ -459,6 +460,11 @@ final class GraphMark {
   final int uncertainGapMinutes;
   final bool highlighted;
   final bool isSleep;
+
+  /// True for an event whose type is configured as a day milestone. The mark
+  /// keeps its event identity and hit target but is painted as a whole-day
+  /// band with start and end lines instead of an ordinary duration block.
+  final bool isDayMilestone;
 
   /// Optional outline for time in bed. It is only set when explicit stages
   /// describe both the bed span and a sleep fill; no onset is ever inferred.
@@ -638,6 +644,7 @@ GraphModel buildGraph(
   Map<EventTypeId, String> typeNames = const <EventTypeId, String>{},
   Map<EventTypeId, EventTypeKind> typeKinds =
       const <EventTypeId, EventTypeKind>{},
+  Set<EventTypeId> dayMilestoneTypes = const <EventTypeId>{},
 }) {
   DateTime? readStage(List<EventStage>? stages, StageKind kind) {
     if (stages == null) {
@@ -691,6 +698,7 @@ GraphModel buildGraph(
       final typeKind = typeKinds[event.typeId];
       final stages = stagesByEvent[event.id];
       final isSleep = typeName.toLowerCase() == 'sleep';
+      final isDayMilestone = dayMilestoneTypes.contains(event.typeId);
       final inBed = readStage(stages, StageKind.inBed);
       final outOfBed = readStage(stages, StageKind.outOfBed);
       final sleepStart = readStage(stages, StageKind.sleepStart);
@@ -719,6 +727,7 @@ GraphModel buildGraph(
             rowIndex: rowIndex,
             highlighted: filters.highlights(tagsByEvent[event.id] ?? const <String>{}),
             isSleep: false,
+            isDayMilestone: isDayMilestone,
           ),
         );
         continue;
@@ -800,6 +809,7 @@ GraphModel buildGraph(
           uncertainGapMinutes: uncertainMinutes,
           highlighted: filters.highlights(tagsByEvent[event.id] ?? const <String>{}),
           isSleep: isSleep,
+          isDayMilestone: isDayMilestone,
           inBedStartUtc: clippedInBedStart,
           inBedEndUtc: clippedInBedEnd,
         ),
@@ -852,7 +862,7 @@ GraphModel buildGraph(
 void assignGraphLanes(List<GraphMark> marks) {
   final intervals = <GraphMark>[
     for (final mark in marks)
-      if (mark.kind == GraphMarkKind.interval) mark,
+      if (mark.kind == GraphMarkKind.interval && !mark.isDayMilestone) mark,
   ]..sort((a, b) {
       final byStart = a.segmentStartUtc.compareTo(b.segmentStartUtc);
       if (byStart != 0) {
@@ -898,6 +908,7 @@ GraphMark _withLane(GraphMark mark, int lane) {
     uncertainGapMinutes: mark.uncertainGapMinutes,
     highlighted: mark.highlighted,
     isSleep: mark.isSleep,
+    isDayMilestone: mark.isDayMilestone,
     inBedStartUtc: mark.inBedStartUtc,
     inBedEndUtc: mark.inBedEndUtc,
   );

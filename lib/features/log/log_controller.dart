@@ -18,6 +18,7 @@ import '../../domain/person.dart';
 import '../../domain/question.dart';
 import '../../domain/type_order.dart';
 import '../../domain/undo.dart';
+import '../../platform/haptics.dart';
 import '../../platform/light_sensor.dart';
 import '../light/light_capture.dart';
 
@@ -102,13 +103,18 @@ class LogController extends ChangeNotifier {
     required this.store,
     required this.clock,
     LightSensor Function()? lightSensor,
+    this.haptics,
   }) : _capture = lightSensor == null ? null : LightCapture(store, clock, lightSensor);
 
   final LocalStore store;
   final Clock clock;
+  final SaveHaptics? haptics;
 
   static const _lightSetting = 'auto_light';
   final LightCapture? _capture;
+  bool saveHapticsEnabled = true;
+  bool hapticsSettingNotSaved = false;
+  bool? saveHapticsAvailable;
   bool _foreground = true;
   bool? _lightEnabled;
   bool get supportsLightSetting => _capture != null;
@@ -140,6 +146,64 @@ class LogController extends ChangeNotifier {
   void setForeground(bool active) {
     _foreground = active;
     if (!active) _capture?.cancelAll();
+  }
+
+  /// Persists the optional save-haptics preference. A failed write keeps the
+  /// last durable value and reports the failure instead of pretending it saved.
+  bool setSaveHapticsEnabled(bool enabled) {
+    final previous = saveHapticsEnabled;
+    try {
+      store.settings.saveHaptics = enabled;
+      saveHapticsEnabled = enabled;
+      hapticsSettingNotSaved = false;
+      _notify();
+      return true;
+    } catch (_) {
+      saveHapticsEnabled = previous;
+      hapticsSettingNotSaved = true;
+      _notify();
+      return false;
+    }
+  }
+
+  /// Probes the injected adapter for the More settings surface. The persisted
+  /// preference stays untouched; an unavailable platform simply shows the
+  /// preference as unavailable and disabled instead of presenting a no-op on.
+  Future<void> refreshSaveHapticsAvailability() async {
+    final adapter = haptics;
+    if (adapter == null) {
+      saveHapticsAvailable = false;
+      _notify();
+      return;
+    }
+    try {
+      saveHapticsAvailable =
+          (await adapter.capability()) == SaveHapticCapability.available;
+    } catch (_) {
+      saveHapticsAvailable = false;
+    }
+    _notify();
+  }
+
+  /// Confirms one committed save only when the preference is on and the
+  /// adapter reports a usable capability. Capability and channel failures are
+  /// absorbed because optional feedback must never disturb a saved entry.
+  Future<void> _confirmSaveHaptic() async {
+    final adapter = haptics;
+    if (adapter == null || !saveHapticsEnabled || _disposed) {
+      return;
+    }
+    try {
+      final capability = await adapter.capability();
+      if (capability != SaveHapticCapability.available ||
+          !saveHapticsEnabled ||
+          _disposed) {
+        return;
+      }
+      await adapter.confirmSave();
+    } catch (_) {
+      // Optional feedback is best-effort after durable success.
+    }
   }
 
   Future<CommitResult> _applyLogOperation(
@@ -227,6 +291,13 @@ class LogController extends ChangeNotifier {
           _lightEnabled = false;
           lightSettingNotSaved = true;
         }
+      }
+      try {
+        saveHapticsEnabled = store.settings.saveHaptics;
+        hapticsSettingNotSaved = false;
+      } catch (_) {
+        saveHapticsEnabled = false;
+        hapticsSettingNotSaved = true;
       }
       final selectedId = store.settings.selectedPerson;
       var selected = loadedPerson;
@@ -651,6 +722,10 @@ class LogController extends ChangeNotifier {
         final saved = write.onSaved(event);
         _receipt = saved;
         _notify();
+        // The receipt's live region carries the single screen-reader
+        // announcement. Optional haptics are a separate channel and fire only
+        // here, after durable commit, never for draft, rejection or failure.
+        await _confirmSaveHaptic();
         final type = write.promptType;
         if (saved is Saved && type != null && _ownsReceipt(operation)) {
           try {
@@ -984,6 +1059,7 @@ class LogController extends ChangeNotifier {
       StartInterruption() => operation.start,
       ResumeSleep() => operation.end,
       LinkSessions() => null,
+      UnlinkSessions() => null,
       SetEventNote() => null,
       SetEventTags() => null,
       SetEventLinks() => null,

@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, UIDocumentPickerDelegate {
   private var files: FlutterMethodChannel?
+  private var haptics: FlutterMethodChannel?
   private var pending: FlutterResult?
   private var output: (String, Data)?
 
@@ -17,6 +18,22 @@ import UniformTypeIdentifiers
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let hapticsRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "CircalogHaptics") {
+      haptics = FlutterMethodChannel(name: "org.circalog/haptics", binaryMessenger: hapticsRegistrar.messenger())
+      haptics?.setMethodCallHandler { call, result in
+        switch call.method {
+        case "capability":
+          result(true)
+        case "confirmSave":
+          let generator = UIImpactFeedbackGenerator(style: .medium)
+          generator.prepare()
+          generator.impactOccurred()
+          result(nil)
+        default:
+          result(FlutterMethodNotImplemented)
+        }
+      }
+    }
     guard let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "CircalogExchange") else { return }
     files = FlutterMethodChannel(name: "org.circalog/exchange", binaryMessenger: registrar.messenger())
     files?.setMethodCallHandler { [weak self] call, reply in

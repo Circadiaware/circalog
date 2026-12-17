@@ -452,6 +452,19 @@ class _Receipt extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
+              // Touch users can duplicate Edit by long-pressing the receipt
+              // content. The action buttons stay outside this gesture so their
+              // own tap/long-hold paths are never intercepted by the parent.
+              GestureDetector(
+                key: const Key('log-receipt-longpress'),
+                behavior: HitTestBehavior.opaque,
+                excludeFromSemantics: true,
+                onLongPress: receipt is Saved && onEditEvent != null
+                    ? () => onEditEvent!(receipt.event)
+                    : null,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
               Row(
                 key: statusKey,
                 children: <Widget>[
@@ -481,6 +494,16 @@ class _Receipt extends StatelessWidget {
                   ),
                 ],
               ),
+              if (receipt is Saved &&
+                  controller.types.any(
+                    (type) =>
+                        type.id == receipt.event.typeId && type.isDayMilestone,
+                  ))
+                Text(
+                  CircalogStrings.dayMilestone,
+                  key: const Key('receipt-day-milestone'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
               if (receipt is Saved || receipt is Noted)
                 if (controller.lightNotSaved)
                   const Text(CircalogStrings.lightSaveError)
@@ -498,6 +521,9 @@ class _Receipt extends StatelessWidget {
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ],
+                  ],
+                ),
+              ),
               if (actions.isNotEmpty)
                 Align(
                   alignment: AlignmentDirectional.centerEnd,
@@ -711,6 +737,11 @@ class _TypeTile extends StatelessWidget {
       );
     } else if (!isInterval) {
       subtitle = CircalogStrings.oneTap;
+    }
+    if (type.isDayMilestone) {
+      subtitle = subtitle == null
+          ? CircalogStrings.dayMilestone
+          : '${CircalogStrings.dayMilestone} · $subtitle';
     }
     final openGap = active == null ? null : _openInterruption(active);
     final person = controller.displayedPerson?.displayName ?? '';
@@ -1017,9 +1048,24 @@ class _RecentEntries extends StatelessWidget {
                           '${person.displayName} · '
                           '${type?.name ?? CircalogStrings.entry}',
                         ),
-                        subtitle: Text(timeLine),
+                        subtitle: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(timeLine),
+                            if (type?.isDayMilestone ?? false)
+                              Text(
+                                CircalogStrings.dayMilestone,
+                                key: Key('recent-milestone-${event.id.value}'),
+                              ),
+                          ],
+                        ),
                         trailing: const Icon(Icons.chevron_right),
                         onTap: onEditEvent == null
+                            ? null
+                            : () => onEditEvent!(event),
+                        // Long-press duplicates Edit on saved Log entries; taps,
+                        // keyboard activation and the ListTile semantics remain.
+                        onLongPress: onEditEvent == null
                             ? null
                             : () => onEditEvent!(event),
                       );

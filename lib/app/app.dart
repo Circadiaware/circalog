@@ -17,6 +17,7 @@ import '../features/log/log_screen.dart';
 import '../features/more/more_screen.dart';
 import '../features/more/profiles_screen.dart';
 import '../platform/exchange_files.dart';
+import '../platform/haptics.dart';
 import '../platform/light_sensor.dart';
 import '../platform/platform_light_sensor.dart';
 import 'navigation_shell.dart';
@@ -33,6 +34,7 @@ class CircalogApp extends StatefulWidget {
     this.clock = const SystemClock(),
     this.exchangeFiles = const ExchangeFiles(),
     this.lightSensor = PlatformLightSensor.new,
+    this.saveHaptics = const PlatformSaveHaptics(),
     this.pairingRuntime,
     this.onResetPairingCustody,
   });
@@ -42,6 +44,7 @@ class CircalogApp extends StatefulWidget {
   final Clock clock;
   final ExchangeFiles exchangeFiles;
   final LightSensor Function() lightSensor;
+  final SaveHaptics saveHaptics;
   final PairingRuntime? pairingRuntime;
   final Future<void> Function()? onResetPairingCustody;
 
@@ -91,6 +94,7 @@ class _CircalogAppState extends State<CircalogApp> with WidgetsBindingObserver {
         store: store,
         clock: widget.clock,
         lightSensor: widget.lightSensor,
+        haptics: widget.saveHaptics,
       );
       await controller.load();
       final lifecycle = WidgetsBinding.instance.lifecycleState;
